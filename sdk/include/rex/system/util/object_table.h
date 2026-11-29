@@ -18,6 +18,7 @@
 #include <rex/system/xobject.h>
 #include <rex/system/xtypes.h>
 #include <rex/thread/mutex.h>
+#include <rex/thread/shared_spin_lock.h>
 
 namespace rex::stream {
 class ByteStream;
@@ -102,7 +103,9 @@ class ObjectTable {
   // object holds the global critical region as before and this lock too, only around the write itself (no call out
   // while holding it), so a lookup sees a whole entry and retains its object before a removal can release it.
   // Order: the global critical region, then this.
-  std::mutex table_mutex_;
+  // aw-nx (2026-11-29, kernel_handle_lookup_shared): a reader-writer lock; the lookups are its readers, every
+  // writer above its writer.
+  rex::thread::SharedSpinLock table_mutex_;
   uint32_t table_capacity_ = 0;
   ObjectTableEntry* table_ = nullptr;
   uint32_t last_free_entry_ = 0;

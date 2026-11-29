@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <shared_mutex>
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -32,10 +33,12 @@ REXCVAR_DEFINE_BOOL(kernel_handle_lookup_own_lock, true, "Kernel",
                     "finding the global region taken). false: the global critical region, as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
-REXCVAR_DEFINE_BOOL(kernel_handle_lookup_spin, true, "Kernel",
-                    "blur-nx (the Renut audit's #9, exact): a handle lookup finding the handle table's own lock taken "
-                    "(kernel_handle_lookup_own_lock) tries it global_lock_spin times more, a CPU yield between tries, "
-                    "before it blocks in the kernel, as the global region's lookups did. false: it blocks at once")
+REXCVAR_DEFINE_BOOL(kernel_handle_lookup_shared, true, "Kernel",
+                    "aw-nx (exact): the handle table's own lock (kernel_handle_lookup_own_lock) is a one-word "
+                    "reader-writer lock that never sleeps in the kernel, and lookups take its reader's side: they no "
+                    "longer wait for each other, only for a handle being added or removed (Advanced Warfare, Seoul: "
+                    "25,500 lookups a second, 991 finding the mutex taken, the main thread 3.9 % of its samples "
+                    "blocked there). false: lookups take the writer's side, one at a time as with the mutex")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace rex::system::util {
@@ -54,7 +57,7 @@ void ObjectTable::Reset() {
   ObjectTableEntry* old_table;
   uint32_t old_capacity;
   {
-    std::lock_guard<std::mutex> table_lock(table_mutex_);
+    std::lock_guard<rex::thread::SharedSpinLock> table_lock(table_mutex_);
     old_table = table_;
     old_capacity = table_capacity_;
     table_capacity_ = 0;
@@ -107,7 +110,8 @@ X_STATUS ObjectTable::FindFreeSlot(uint32_t* out_slot) {
 bool ObjectTable::Resize(uint32_t new_capacity) {
   uint32_t new_size = new_capacity * sizeof(ObjectTableEntry);
   uint32_t old_size = table_capacity_ * sizeof(ObjectTableEntry);
-  std::lock_guard<std::mutex> table_lock(table_mutex_);  // blur-nx (2026-11-13, #56): realloc may move the table
+  // blur-nx (2026-11-13, #56): realloc may move the table
+  std::lock_guard<rex::thread::SharedSpinLock> table_lock(table_mutex_);
   auto new_table = reinterpret_cast<ObjectTableEntry*>(realloc(table_, new_size));
   if (!new_table) {
     return false;
@@ -139,7 +143,7 @@ X_STATUS ObjectTable::AddHandle(XObject* object, X_HANDLE* out_handle) {
     // Stash.
     if (XSUCCEEDED(result)) {
       {
-        std::lock_guard<std::mutex> table_lock(table_mutex_);  // blur-nx (2026-11-13, #56)
+        std::lock_guard<rex::thread::SharedSpinLock> table_lock(table_mutex_);  // blur-nx (2026-11-13, #56)
         ObjectTableEntry& entry = table_[slot];
         entry.object = object;
         entry.handle_ref_count = 1;
@@ -226,7 +230,7 @@ X_STATUS ObjectTable::RemoveHandle(X_HANDLE handle) {
   if (entry->object) {
     auto object = entry->object;
     {
-      std::lock_guard<std::mutex> table_lock(table_mutex_);  // blur-nx (2026-11-13, #56)
+      std::lock_guard<rex::thread::SharedSpinLock> table_lock(table_mutex_);  // blur-nx (2026-11-13, #56)
       entry->object = nullptr;
     }
     assert_zero(entry->handle_ref_count);
@@ -271,7 +275,7 @@ void ObjectTable::PurgeAllObjects() {
   // blur-nx (2026-11-13, #56): the entries cleared under table_mutex_, their objects released after.
   std::vector<XObject*> purged;
   {
-    std::lock_guard<std::mutex> table_lock(table_mutex_);
+    std::lock_guard<rex::thread::SharedSpinLock> table_lock(table_mutex_);
     for (uint32_t slot = 0; slot < table_capacity_; slot++) {
       auto& entry = table_[slot];
       if (entry.object && !entry.object->is_host_object()) {
@@ -320,28 +324,19 @@ XObject* ObjectTable::LookupObject(X_HANDLE handle, bool already_locked) {
   XObject* object = nullptr;
   // blur-nx (2026-11-13, #56, kernel_handle_lookup_own_lock): the table's own lock (see table_mutex_); a lookup
   // finding it taken counts as kObjBlocked, as one finding the global region taken did.
+  // aw-nx (2026-11-29, kernel_handle_lookup_shared): its reader's side, which only a writer makes wait.
   static const bool own_lock = REXCVAR_GET(kernel_handle_lookup_own_lock);
+  static const bool shared = REXCVAR_GET(kernel_handle_lookup_shared);
   std::unique_lock<std::recursive_mutex> region;
-  std::unique_lock<std::mutex> table_lock;
-  if (own_lock) {
-    table_lock = std::unique_lock<std::mutex>(table_mutex_, std::try_to_lock);
-    if (!table_lock.owns_lock()) {
+  std::shared_lock<rex::thread::SharedSpinLock> shared_lock;
+  std::unique_lock<rex::thread::SharedSpinLock> table_lock;
+  if (own_lock && shared) {
+    if (!table_mutex_.lock_shared()) {
       REX_SYS_COUNT(rex::syscount::kObjBlocked, 1);
-      // blur-nx (2026-11-17, the Renut audit's #9, kernel_handle_lookup_spin): the bounded spin the global region's
-      // lookups had (global_lock_spin tries, a CPU yield between them) before the kernel wait: the lock is held for
-      // a few loads and a retain, and Horizon's mutex hands a released lock to the waiter it wakes (Blur's race: 296
-      // of 14,193 lookups a second found it taken).
-      static const bool spin = REXCVAR_GET(kernel_handle_lookup_spin);
-      bool got = false;
-      if (spin) {
-        for (int32_t i = REXCVAR_GET(global_lock_spin); i > 0 && !got; --i) {
-          CpuRelax();
-          got = table_lock.try_lock();
-        }
-      }
-      if (!got)
-        table_lock.lock();
     }
+    shared_lock = std::shared_lock<rex::thread::SharedSpinLock>(table_mutex_, std::adopt_lock);
+  } else if (own_lock) {
+    table_lock = std::unique_lock<rex::thread::SharedSpinLock>(table_mutex_);
   } else if (!already_locked) {
     region = AcquireGlobalSpin(global_critical_region_.mutex(), rex::syscount::kObjBlocked);
   }
@@ -465,7 +460,7 @@ X_STATUS ObjectTable::RestoreHandle(X_HANDLE handle, XObject* object) {
 
   if (table_capacity_ > slot) {
     {
-      std::lock_guard<std::mutex> table_lock(table_mutex_);  // blur-nx (2026-11-13, #56)
+      std::lock_guard<rex::thread::SharedSpinLock> table_lock(table_mutex_);  // blur-nx (2026-11-13, #56)
       table_[slot].object = object;
     }
     object->Retain();
