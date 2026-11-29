@@ -450,3 +450,115 @@ The render thread's own top is the vertex conversion (`ExpandElement<2>`, `Conve
 mutexes above first, then the recompiled code itself (2.5 times too slow at 1020 MHz, flat); (2) the render thread's
 vertex conversion of streams written every frame; (3) the picture's tone against the emulated path, and the single
 differing frames; (4) the four shaders SPIRV-Cross refuses; (5) a run on the stock boot entry, and docked.
+
+## The game's threads: locks, the register diet, and what the PC profile shows (29 November 2026, night)
+
+**How often the game asks the kernel** (PC, `--banjo_diag_runtime_census=true`, the loop's Seoul script, 545 s,
+cumulative): `NtSetEvent` 15.4 million calls, `KeTlsGetValue` 10.0 million, `NtWaitForSingleObjectEx` 7.0 million,
+`NtClearEvent` 4.5 million, `KeDelayExecutionThread` 1.6 million; in play 31,900 events set, 9,400 waits and 50,600
+handle lookups a second. Of the single-object waits 2.63 million were polls (no timeout), 2.34 million of them timing
+out. On the console (`r6d`, `r7-1A`) 23,100 signals a second found nobody blocked and 26,900 handles were looked up.
+
+**What was changed** (both exact, both on):
+
+1. `kernel_handle_lookup_shared`: the handle table's own lock is a one-word reader-writer lock
+   (`rex/thread/shared_spin_lock.h`) and lookups take its reader's side, so they wait only for a handle being added or
+   removed, never for each other, and nobody sleeps in the kernel for it. Test: `tools\run_sdk_tests.bat shared_spin`
+   (exclusion, the table's retain against removal and reallocation: 0 failures in 40 million lookups).
+2. `thread_event_noop_lockfree`: an event's calls that change nothing take no mutex: a Set of a signalled event, a
+   Reset of an unsignalled one, a wait on a signalled manual-reset event, a poll of an unsignalled one. Test:
+   `tools/test_address_event.cpp` (every test with the key off and on, a queue fed by four producers, a manual-reset
+   handshake under polling threads: ALL OK). On the console the signals that find nobody blocked fall from 23,100 to
+   690 to 960 a second with it: almost every Set the game makes is of an event that is signalled already.
+
+**On the console** (`loop.sh hw campaign --abba`, one NRO `81ce5ad397`, the keys off (A) and on (B); OLED in the
+hand, CPU 1020.0, GPU 460.8, memory 1331.2 MHz read back in every run; boot entry not confirmed: provisional):
+
+| Run | fps (slowest tenth) | GPU ms | render thread ms | draws | main / Server, ms of CPU a frame | all threads, % of 400 |
+|---|---|---|---|---|---|---|
+| `r7-1A` | 25.2 (18) | 14.0 | 19.8 | 1,136 | 20.4 / 16.1 | 296 |
+| `r7-2B` | 24.3 (18) | 16.7 | 23.9 | 1,680 | 23.2 / 17.7 | 312 |
+| `r7-3B` | 26.1 (20) | 15.5 | 21.5 | 1,311 | 21.8 / 16.5 | 312 |
+| `r7-4A` | 24.9 (19) | 15.7 | 23.2 | 1,330 | 21.2 / 16.6 | 310 |
+
+A 25.05 fps, B 25.20: **the same** (a run differs from itself by 1.8). The locks were time lost by single threads,
+not what limits the frame: the three game cores are full either way (about 300 % of 400 with the system core half
+idle), so the frame is the sum of the work of main, Server, the three Workers, Backend and Database. Less work is
+what raises it.
+
+**The register diet** (`app/renut_config.toml`: `non_volatile_as_local`, `elide_lr_stores`,
+`non_argument_as_local`). The tree ran without them: every function saved and restored its callee-saved registers
+through the `__savegprlr` / `__restgprlr` helpers and kept every register in the context. The audits, on scratch
+code (`out/audit`, not committed):
+
+| Check | Result |
+|---|---|
+| `read_before_write.py --noreturn=826D6ED0`, code generated with `non_volatile_as_local` | 27 functions, all setjmp (`sub_826D7240`) and its callers saving CR / XER / CTR into the jump buffer; no split piece reads its parent's registers, so no `share_registers` |
+| `non_argument_audit.py --noreturn=826D6ED0`, code without the options | ENTRY 1,041 (218 save / restore helpers; 816 unwind funclets and stack helpers reading r12; `sub_82610184` taking r11; six resamplers reading v57 to v63), RET 1 (`sub_826EC9F0`): 824 functions in `config/renut_nonarg_keep.toml` |
+| The same with the options (`--with-option`) | 29,475 functions localize them; HANDOVER 15, all of them calls of setjmp's callers, whose saves of r0, r11, r12 and f0 into the jump buffer count as reads (registers no value crosses a call in) |
+| `read_before_write.py` with all three | the setjmp lines and 7 more: `subfe rN,rN,rN` and `xor rN,rN,rN` (the value does not matter), the resampler `sub_826759D8`'s shift register (v29), and `sub_826ED494`, one instruction of the C runtime's exception dispatch |
+| The link register's readers | 20,954 prologue saves, setjmp, longjmp, and five exception helpers of the C runtime that the runtime never runs |
+
+v64 to v127 stay in the context, as in the base. PC: both renderers play Seoul with it (`out/pc_runs/ex1`, `ex2`,
+`tn4` to the hotel floor). Console, the same scenario (`r7-diet`, NRO `f2c78ff078`): **28.3 fps** (slowest tenth 21),
+GPU 15.9 ms, render thread 23.2 ms, 1,383 draws; main 19.4 ms and Server 13.8 ms of CPU a frame.
+
+**The PC profile** (`--banjo_pc_profile_s=10`, Seoul in play, 90 s, all threads; before the diet; the renderer did
+not start in that run, so it is the game's threads only): 17.0 % of the busy samples are inside
+`NtWaitForSingleObject` and 3.0 % in `NtDelayExecution` (the polls above), the ten hottest guest functions hold 28.7 %
+(`sub_825B9BD8` 4.7, `sub_8259B330` 4.6, the Worker loop `sub_825E1AB0` 4.3, `sub_822CC380` 3.1, `sub_825B9928` 2.8,
+`sub_825BA7E8` 2.6, `sub_8272FD70` 2.2, `sub_8264C168` 1.6, `sub_82737188` 1.4, the vector save helper `sub_826D5100`
+1.4), the first hundred 53 %. The same functions lead on the main thread, the Server and the Workers: the frame's
+work is the job system's, run by whichever thread waits. `tools/pc_hot_bulk.py` takes 1,286 functions of that profile
+as machine copies (`out/pf1_bulk.txt`); no list is written yet (`app/src/cpu/hot/*.txt` are empty), and by the base's
+rule a hand-written native needs a console profile of a build whose copies are in.
+
+**The build.** Every NRO so far was `-O3` without link-time optimisation and without a profile
+(`BANJO_SWITCH_LTO=OFF`, `BANJO_PGO` empty).
+
+**The picture's tone is not a conversion fault.** Against the emulated path with the same pad script
+(`out/pc_runs/ex1` and `ex2`): the studio movies, the menus, their backdrops and the Exo Type card are the same
+(the title screen's mean luminance 58.1 against 58.0). The game loads its display ramp twice at start, the second
+time the identity (`banjo_renut_game_gamma`: "[64]=255 [128]=513 [255]=1023"). With the textures' gamma decode off
+(`sasrt_renut_texture_signs=false`, `tn5`) or the gamma target's encode off (`halo3_renut_target_gamma_bias=false`,
+`tn6`) the pod is no nearer the reference, and neither is it with the view-sync keys
+(`dmc_renut_view_sync_write_seq`, `blur_renut_edram_inherit`, `deadpool_edram_inherit_view_sync`: `tn1` to `tn4`; the
+warning "Resolve through a view of format 06 of EDRAM last drawn as 06" stays). What differs is inside the level:
+the soldiers in the pod and the city's buildings get less light than in the emulated path (`ref1/sheet.jpg`,
+`ref2/sheet.jpg` against `rn21`, `tn4`), the exposure then opens and the sky burns out, and single frames come out
+white. The lighting's inputs are the place to look (the models' constants written into the command stream, the
+sun's shadow map), one draw group at a time. No change made.
+
+**The diet again, with the sampler's stacks** (`r7-diet-stacks`, `switch_profile_stacks=true`): 27.4 fps (slowest
+tenth 20), GPU 15.7 ms, render thread 22.9 ms, 1,326 draws; main 19.4 ms and Server 14.0 ms a frame. So two runs of
+the diet at 28.3 and 27.4 against 25.05 and 25.20 without it. With that build's ELF
+(`tools/profile_by_thread.py`, `hw/builds/f2c78ff078/renut.elf`): the main thread is 92 % generated code and 7.8 %
+host code, its top `sub_8259B330` 9.3 %, `sub_825B9BD8` 4.6 %, `sub_826D5300` 3.6 % (a vector save helper: v64 to
+v127 are still saved through it), `sub_825E15D0` 3.3 %; the Server `sub_8259B330` 4.4 %, `sub_82442C78` 3.5 %,
+`sub_8252D4F0` 3.5 %, `sub_82366480` 3.4 %. 20 % of the main thread's samples and 38 % of the Server's wait in the
+kernel. Renut's render thread: `FastDrawLocked` 15.9 %, `ConvertVertices` 8.5 %, `PagesClean` 6.0 %, the hash 5.4 %,
+`memcpy` 5.4 %, `FillTextures` 5.4 %.
+
+**Not finished.** (1) Link-time optimisation and a profile: an NRO with LTO alone (`81ce5ad397`, before the diet) and
+the instrumented NRO of `d13956174d` (`hw/builds/d13956174d-pgogen`, 231 MB) are built. The LTO NRO's one run
+(`r7-lto`) has no report of the measured part and its cause was not looked at; the instrumented NRO was not played.
+So there is no figure for either. The steps left: play the
+instrumented NRO through the loop's scenario, fetch `sdmc:/switch/aw-rebase/pgo/*.stream`, `sw_pgo_merge.sh` in WSL,
+then a folder with `-DBANJO_PGO=use -DBANJO_SWITCH_LTO=ON`. (2) The machine copies (1,286 candidates) before that
+profile is trained, each batch through `tools/run_pc_verify.ps1`. (3) The lighting above.
+
+The PC's Direct3D 12 device was refused several times this evening ("D3D12 device creation failed", the emulated
+path's "Failed to create a Direct3D 12 feature level 11_0 device") and given the next time: a run whose folder has no
+picture is to be run again. The Switch build folders are on D: now (`D:\recomp\SwitchRebase\wslbuild`,
+`sw_build7.sh`): the WSL disk is on C:, which the builds had filled.
+
+### The builds put on the console (the line at the bottom of the screen for the first two minutes)
+
+| Line | File on the card | What it is |
+|---|---|---|
+| `AW Rebase (test) switch build e11a31acaa 2026-11-29` | `sdmc:/switch/aw-rebase/aw-rebase.nro` until the evening | SwitchRebase6's: vibration strength, the exposure at the lock, the full shader package |
+| `... switch build 81ce5ad397 2026-11-29` | `aw-rebase-ab.nro` (measured only) | the handle table's reader-writer lock and the events' no-mutex calls, both with keys; with and without LTO |
+| `... switch build f2c78ff078 2026-11-29` | `aw-rebase-ab.nro` (measured), then `aw-rebase.nro` | the same and the register diet: 28.3 and 27.4 fps in Seoul against 25.1 |
+| `... switch build d13956174d 2026-11-29` | `aw-rebase-ab.nro` (to be played for the profile) | instrumented for PGO: slower, not for playing |
+
+
