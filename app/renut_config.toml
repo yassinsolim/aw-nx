@@ -6,6 +6,7 @@
 includes = [
 "config/renut_funcs.toml",
 "config/renut_hooks.toml",
+"config/renut_nonarg_keep.toml",
 "overrides.toml",
 ]
 
@@ -29,11 +30,24 @@ fp_copy_forwarding = true
 div_inline = true
 fp_moves_modeless = true
 
-# The register "diet" keys (non_volatile_as_local, elide_lr_stores, non_argument_as_local) are NOT on yet: each needs
-# this game's own audit first (tools/read_before_write.py, tools/non_argument_audit.py; the base's Katamari config
-# lists what its audit found). aw-recomp ran this executable with XenonRecomp's non_volatile_as_local and
-# non_argument_as_local, which is evidence that the title allows them, not an audit of ReXGlue's forms. They come back
-# one at a time in step R8 (docs/ultimate-rebase-plan.md).
+# The register "diet" keys (2026-11-29), each after this game's own audit on scratch code (out/audit, not committed;
+# docs/aw-ultimate-notes.md, "The register diet"):
+#   - non_volatile_as_local (r14-r31, f14-f31, v14-v31 as C++ locals; the __savegprlr / __restgprlr helpers and their
+#     stack traffic go): tools/read_before_write.py --noreturn=826D6ED0 on code generated WITH the option lists 27
+#     functions, all of them setjmp (sub_826D7240) and its callers saving CR / XER / CTR into the jump buffer, which
+#     the generator handles; no function reads a non-volatile register its caller set up, so no share_registers.
+#     v64-v127 stay in the context, as in the base (a codec that parks constants there across calls would lose them;
+#     Bink is guest code here).
+#   - elide_lr_stores: the link register is read by prologue saves (20,954 `mflr r12`), setjmp and longjmp, and the C
+#     runtime's exception helpers (sub_826DE900, sub_826ED2B0, sub_826ED3F0, sub_826ED49C, sub_826ED4C0), which the
+#     runtime never runs (the base's audit of the same runtime).
+#   - non_argument_as_local (r0, r2, r11, r12, f0, v32-v63 as locals): tools/non_argument_audit.py
+#     --noreturn=826D6ED0: ENTRY 1,041 (218 save / restore helpers, kept by name; 823 functions kept in
+#     config/renut_nonarg_keep.toml), RET 1 (kept), HANDOVER 0.
+non_volatile_as_local = true
+non_volatile_as_local_keep = ["v64-v127"]
+elide_lr_stores = true
+non_argument_as_local = true
 # The C runtime's setjmp and longjmp (Com_Error leaves an error by longjmp), from aw-recomp's config/AW.toml, found
 # there by tools/port_hooks.py from MW2's executable (each helper matches once).
 setjmp_address = 0x826D7240
