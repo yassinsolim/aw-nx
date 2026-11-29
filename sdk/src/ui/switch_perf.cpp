@@ -1036,7 +1036,7 @@ void Report(u64 elapsed_ticks, u64 tick_freq, u64 counters_last[kCounterCount],
                delta(44) / seconds, delta(45) / seconds, delta(46) / seconds, delta(47) / seconds,
                delta(48) / seconds, delta(49) / seconds, delta(50) / seconds, delta(51) / seconds,
                delta(52) / seconds, delta(53) / seconds, delta(54) / seconds, delta(55) / seconds,
-               delta(56) / seconds, delta(57) / seconds);
+               delta(56) / seconds, delta(59) / seconds);
   if (frames > 0) {
     std::fprintf(f,
                  "     per frame: %.0f draws | scissor %.1f screens | %.1f submits | "

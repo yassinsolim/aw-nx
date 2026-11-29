@@ -38,9 +38,10 @@ enum : unsigned {
   kAudioMismatch = 54,    // ... validate mode mismatches (app)
   kCritSecWait = 55,      // RtlEnterCriticalSection fell into a full host wait
   kSignalIdle = 56,       // event / semaphore signals that found nobody blocked: no wake syscall (thread_signal_skip_idle)
-  // aw-nx (2026-11-29): the Switch's alone (counted only there: off the Switch this id is the census's first).
-  kEventNoLock = 57,      // event Sets, Resets and waits that changed nothing and took no mutex (thread_event_noop_lockfree)
-  kCount = 58,
+  // aw-nx (2026-11-29): the Switch's alone (counted only there: off the Switch the ids from 57 are the census's; on
+  // the Switch 57 and 58 are the audio output's, switch_audio_system.cpp).
+  kEventNoLock = 59,      // event Sets, Resets and waits that changed nothing and took no mutex (thread_event_noop_lockfree)
+  kCount = 57,
   // Census only (REX_SYS_CENSUS: never counted on the Switch).
   kCensusCritSecEnter = 57,   // RtlEnterCriticalSection calls
   kCensusCritSecRecursive = 58,  // ... that already owned the section
