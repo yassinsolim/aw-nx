@@ -8,6 +8,12 @@
 // a manual-reset Set then Reset at once (every blocked thread released), interrupts (woken, not the 100 ms net), and
 // a random mix of Sets, Resets, timeouts and interrupts with the conservation check (successes <= Sets) and the
 // counters back at 0. Exit code 0 when every test passed.
+//
+// aw-nx (2026-11-29, thread_event_noop_lockfree): the Event's calls that change nothing take no mutex, as in
+// threading_posix.cpp; every test runs with the key off and on, and three are for it: a queue fed by several
+// producers (an item, then Set) whose consumer must get every item (a Set skipped wrongly strands one), a
+// manual-reset handshake under polling threads where each side checks the state it has just made, and the counts of
+// calls that took no mutex.
 #include <windows.h>
 #include <synchapi.h>
 
@@ -42,10 +48,16 @@ struct WinArbiter {
 
 enum class R { kSuccess, kTimeout };
 
+bool g_lockfree = false;  // thread_event_noop_lockfree; changed only between tests
+std::atomic<unsigned long long> g_nolock{0};
 class Event {
  public:
   explicit Event(bool manual) : manual_(manual) {}
   void Set() {
+    if (g_lockfree && __atomic_load_n(&signal_, __ATOMIC_ACQUIRE)) {
+      g_nolock.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
     int32_t wake;
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -55,6 +67,10 @@ class Event {
     if (wake) core_.Wake(wake);
   }
   void Reset() {
+    if (g_lockfree && !__atomic_load_n(&signal_, __ATOMIC_ACQUIRE)) {
+      g_nolock.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     signal_ = false;
   }
@@ -68,6 +84,13 @@ class Event {
   }
   // timeout_ms < 0: infinite
   R Wait(int timeout_ms, const std::atomic<bool>* interrupt = nullptr) {
+    if (g_lockfree) {
+      const bool signalled = __atomic_load_n(&signal_, __ATOMIC_ACQUIRE);
+      if (signalled ? manual_ : timeout_ms == 0) {
+        g_nolock.fetch_add(1, std::memory_order_relaxed);
+        return signalled ? R::kSuccess : R::kTimeout;
+      }
+    }
     const bool infinite = timeout_ms < 0;
     const auto deadline = infinite ? steady_clock::time_point::max() : steady_clock::now() + milliseconds(timeout_ms);
     std::unique_lock<std::mutex> lock(mutex_);
@@ -288,15 +311,111 @@ static bool RandomMix(bool manual, int C, int P, bool sleeps) {
   return counters && conserve;
 }
 
+// Several producers each put an item in the queue and then Set the auto-reset event; the consumer waits, then takes
+// everything queued. Every item must arrive: a Set that was skipped although the consumer had already taken the
+// signal and emptied the queue would leave an item with nobody woken for it.
+static bool QueueFeed() {
+  constexpr int P = 4, N = 300000;
+  Event e(false);
+  std::atomic<long long> queued{0};
+  long long taken = 0;
+  std::atomic<bool> done{false};
+  std::thread consumer([&] {
+    while (taken < static_cast<long long>(P) * N) {
+      e.Wait(-1);
+      taken += queued.exchange(0);
+    }
+    done = true;
+  });
+  std::vector<std::thread> producers;
+  for (int p = 0; p < P; ++p)
+    producers.emplace_back([&] {
+      for (int i = 0; i < N; ++i) {
+        queued.fetch_add(1);
+        e.Set();
+        if ((i & 1023) == 0) std::this_thread::yield();
+      }
+    });
+  for (auto& t : producers) t.join();
+  if (!WaitUntil(done, 30)) {
+    std::printf("queue feed: HUNG with items queued and the consumer asleep\n");
+    std::_Exit(2);
+  }
+  consumer.join();
+  std::printf("queue feed: %d producers, %lld items, all taken, ok\n", P, taken);
+  return true;
+}
+
+// Two manual-reset events, a strict handshake, each side checking by a poll the state it has just made, while other
+// threads poll both events all the time (their waits change nothing).
+static bool ManualHandshake() {
+  constexpr int N = 200000, Pollers = 3;
+  Event go(true), back(true);
+  std::atomic<bool> done{false}, stop{false};
+  std::atomic<int> wrong{0};
+  std::atomic<long long> polls{0};
+  std::vector<std::thread> pollers;
+  for (int k = 0; k < Pollers; ++k)
+    pollers.emplace_back([&] {
+      long long n = 0;
+      while (!stop.load(std::memory_order_relaxed)) {
+        go.Wait(0);
+        back.Wait(0);
+        n += 2;
+      }
+      polls.fetch_add(n);
+    });
+  std::thread b([&] {
+    for (int i = 0; i < N; ++i) {
+      go.Wait(-1);
+      if (go.Wait(0) != R::kSuccess) wrong.fetch_add(1);
+      go.Reset();
+      go.Reset();
+      if (go.Wait(0) != R::kTimeout) wrong.fetch_add(1);
+      back.Set();
+    }
+  });
+  std::thread a([&] {
+    for (int i = 0; i < N; ++i) {
+      go.Set();
+      back.Wait(-1);
+      if (back.Wait(0) != R::kSuccess) wrong.fetch_add(1);
+      back.Reset();
+      if (back.Wait(0) != R::kTimeout) wrong.fetch_add(1);
+    }
+    done = true;
+  });
+  if (!WaitUntil(done, 120)) {
+    std::printf("manual handshake: HUNG\n");
+    std::_Exit(2);
+  }
+  stop = true;
+  a.join();
+  b.join();
+  for (auto& t : pollers) t.join();
+  std::printf("manual handshake: %d round trips under %lld polls, %d wrong states: %s\n", N, polls.load(),
+              wrong.load(), wrong.load() ? "FAILED" : "ok");
+  return wrong.load() == 0;
+}
+
 int main() {
   bool ok = true;
-  ok &= PingPong();
-  ok &= MultiRelease(false);
-  ok &= MultiRelease(true);
-  ok &= Interrupts();
-  ok &= RandomMix(false, 6, 3, true);
-  ok &= RandomMix(false, 16, 4, false);
-  ok &= RandomMix(true, 16, 4, false);
+  for (const bool lockfree : {false, true}) {
+    g_lockfree = lockfree;
+    g_nolock = 0;
+    std::printf("== thread_event_noop_lockfree %s\n", lockfree ? "on" : "off");
+    ok &= PingPong();
+    ok &= MultiRelease(false);
+    ok &= MultiRelease(true);
+    ok &= Interrupts();
+    ok &= QueueFeed();
+    ok &= ManualHandshake();
+    ok &= RandomMix(false, 6, 3, true);
+    ok &= RandomMix(false, 16, 4, false);
+    ok &= RandomMix(true, 16, 4, false);
+    std::printf("calls that took no mutex: %llu\n", g_nolock.load());
+    ok &= lockfree ? g_nolock.load() != 0 : g_nolock.load() == 0;
+  }
   const uint64_t safety = AddressEventCore<WinArbiter>::safety_releases();
   std::printf("grants > blocked seen: %d; released at a safety re-check without a wake: %llu\n",
               Event::violations.load(), (unsigned long long)safety);

@@ -123,10 +123,11 @@ REXCVAR_DEFINE_BOOL(thread_signal_skip_idle, true, "Threading",
                     "condition variable's notify (on Horizon always a syscall, svcSignalProcessWideKey, even with "
                     "nobody waiting): the waiters of each condition are counted under its own mutex. false = notify "
                     "on every signal, as before");
-REXCVAR_DEFINE_BOOL(thread_event_noop_lockfree, false, "Threading",
-                    "aw-nx (off until a console run has measured it): setting an event that is signalled already, "
-                    "or resetting one that is not, takes no mutex (nothing changes). false = the event's mutex on "
-                    "every Set and Reset, as before")
+REXCVAR_DEFINE_BOOL(thread_event_noop_lockfree, true, "Threading",
+                    "aw-nx: the calls on an event that change nothing take no mutex: a Set of one that is signalled "
+                    "already, a Reset of one that is not, a wait on a signalled manual-reset event, and a poll (a "
+                    "wait with no timeout) of one that is not signalled. false = the event's mutex on every call, "
+                    "as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // renut-ultimate (2026-11-20, port 192): TFU-nx's of 2026-11-13, as S4ep1-nx carries it (github.com/FurryLilManChild/
 // S4ep1-nx, GPL-3.0, 0.5.1). TFU's Switch test 8 had 11 % of the game's main thread inside NtReleaseSemaphore (the host
@@ -845,8 +846,12 @@ class PosixCondition<Event> : public PosixConditionBase {
     // (nobody is blocked on a signalled event: a wait takes the signal or returns at once), so it takes no mutex.
     // On Horizon a released mutex is handed to the thread waiting for it, which may have no core yet: Advanced
     // Warfare's main thread stood 11 % of its samples in this mutex inside NtSetEvent (the console's sampler, Seoul),
-    // the Server 5 %. As if the Set had come just before the next wait; a Reset of an unsignalled event likewise.
+    // the Server 5 %. The event was signalled at the moment of the read, which lies inside this call: the result is
+    // the one the mutex would have given had it been taken at that moment. signal_ is a byte written only under
+    // mutex_ and read here as one atomic load; a thread that has seen (through a lock or an atomic) something done
+    // after a change of the event sees that change.
     if (NoopLockfreeOn() && __atomic_load_n(&signal_, __ATOMIC_ACQUIRE)) {
+      CountNoLock();
       return true;
     }
 #if defined(__SWITCH__)
@@ -882,6 +887,7 @@ class PosixCondition<Event> : public PosixConditionBase {
 
   void Reset() {
     if (NoopLockfreeOn() && !__atomic_load_n(&signal_, __ATOMIC_ACQUIRE)) {
+      CountNoLock();
       return;  // aw-nx (thread_event_noop_lockfree): not signalled already
     }
     auto lock = std::unique_lock<std::mutex>(mutex_);
@@ -891,6 +897,16 @@ class PosixCondition<Event> : public PosixConditionBase {
 #if defined(__SWITCH__)
   // sasrt-nx (2026-11-10; port 65, thread_event_address_wait): the blocked part on address_ (address_event_core.h).
   WaitResult Wait(std::chrono::milliseconds timeout, const std::atomic<bool>* interrupt = nullptr) override {
+    // aw-nx (2026-11-29, thread_event_noop_lockfree): the two waits that change nothing. A signalled manual-reset
+    // event is not consumed by its waiter; a poll of an unsignalled event times out whether or not a callback is
+    // queued (the locked path below answers kTimeout for both), and a thread that does not block can get no grant.
+    if (NoopLockfreeOn()) {
+      const bool signalled = __atomic_load_n(&signal_, __ATOMIC_ACQUIRE);
+      if (signalled ? manual_reset_ : timeout.count() == 0) {
+        CountNoLock();
+        return signalled ? WaitResult::kSuccess : WaitResult::kTimeout;
+      }
+    }
     if (!AddressWaitOn()) {
       return PosixConditionBase::Wait(timeout, interrupt);
     }
@@ -985,6 +1001,11 @@ class PosixCondition<Event> : public PosixConditionBase {
   static bool NoopLockfreeOn() {
     static const bool on = REXCVAR_GET(thread_event_noop_lockfree);
     return on;
+  }
+  static void CountNoLock() {
+#if defined(__SWITCH__)
+    REX_SYS_COUNT(rex::syscount::kEventNoLock, 1);
+#endif
   }
   bool signal_;
   const bool manual_reset_;
