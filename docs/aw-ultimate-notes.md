@@ -750,4 +750,127 @@ its samples); (4) the 3 differing copies' causes, and a longer scenario for the 
 | `... switch build d6e7c837-gen 2026-11-30` | the same file (played for the profile) | instrumented, 1,247 copies in place: not for playing |
 | **`AW Rebase (test) switch build dd1ef87b 2026-11-30`** (read from the run's log, `[build]` line; not off the screen) | **`sdmc:/switch/aw-rebase/aw-rebase.nro`** (SHA-256 `8173e28ef7d6a120…`); the same file is `aw-rebase-ab/aw-rebase-ab.nro` | 1,245 guard-verified machine copies in place, LTO and its own profile (`r9-train`); the card's `katamari.toml` has `banjo_system_core = 2` and now `switch_profile_stacks = true`: 37.2 fps in Seoul's pod + fall against 33.2 |
 
+## The sampler's "+12 %" was the report's own arithmetic; where the cores go; three exact cuts (30 November 2026, SwitchRebase10)
+
+OLED in the hand; CPU 1020.0, GPU 460.8, memory 1331.2 MHz read back in every report; boot entry not confirmed:
+provisional. Test builds in `sdmc:/switch/aw-rebase-ab/`.
+
+### The stack sampler never made the game faster
+
+The profile report (`rex_profile.log`) divided the frames and each thread's CPU time by the time from the end of
+one report to the start of the next, while both counters ran through the report's own writing: 0.25 s of every 10 s
+normally, **1.3 s with the stack sampler on** (it sorts and writes the samples). So "fps" and "CPU %" were 2.7 % too
+high in every report, and 13 % too high with the sampler: 47 reports in 538 s instead of 53. The renderer's own
+10 s lines (`[renut] 10.0 s: N game frames`, counted by the render thread) of SwitchRebase9's four runs:
+
+| Run | Sampler | fps, the profile report | fps, the renderer's lines (pod) | "CPU % of 400" |
+|---|---|---|---|---|
+| `r9-final-1` | off | 34.5 | 34.0 | 337 |
+| `r9-final-2` | on | 38.5 | 34.4 | 393 |
+| `r9-final-3` | on | 39.4 | 33.4 | 394 |
+| `r9-final-4` | off | 35.2 | 34.8 | 343 |
+
+34.4 against 33.9: nothing. The same NRO with the sampler's pause and resume alone (`switch_requeue = 2`, new)
+gave 34.6 against 34.7. The report now takes its interval from one reading of the counters to the next
+(`switch_perf.cpp`; after the fix 54 reports in 537 s and 36.3 against the renderer's 36.8). **Every fps figure of
+the sections above read from the profile report is 2.7 % high** (the sampler rows 13 %); the comparisons between
+builds stand, the sampler rows do not. From here the frame rate is the renderer's (`hw/tools/seq10.py`,
+`fps10.py`); the threads' ms a frame were ratios of two figures inflated alike and stand.
+
+### Where a thread's time goes when it does not run (`switch_wait_stats`, new)
+
+Every kernel call a thread can block in is wrapped at the linker (`svcWaitForAddress`, the condition variable's
+wait, `svcArbitrateLock`, `svcWaitSynchronization`, `svcSendSyncRequest`, `svcSleepThread`): per thread and kind
+the calls, the time inside, how long after the signaller's stamp on the same address (or after the due time of a
+sleep or a timed-out wait) the thread ran again, and what is left of the second after its CPU time and its time
+inside calls: ready, no core. And every core's idle time (the profiler thread visits each core once a report).
+The pod, `1903213b` (the build of the section above with the wraps), ms of each second (`hw/tools/waits10.py`):
+
+| Thread | running | inside calls | of it late after the wake or the due time (worst) | ready, no core |
+|---|---|---|---|---|
+| Main | 654 | 77 | 26 (12 ms) | 270 |
+| Server | 496 | 275 | 127 (26 ms) | 229 |
+| Worker0, Worker1 | 240, 245 | 637, 624 | 452, 438 (31 ms): 195 sleeps a second each, 1.7 ms late each | 123, 132 |
+| Worker2 | 332 | 516 | 282 | 151 |
+| Backend | 210 | 376 | 155 | 414 |
+| Database, the two Bink threads, the sound mix | 118, 99, 98, 70 | | 287, 69, 89, 100 | 32, 19, 15, 17 |
+
+Wake-ups a second later than 3 ms: events 139, condition variables 175, mutexes 38, sleeps 242. **The cores are
+not idle while this happens: each of the four is 0.2 to 2.4 % idle in nine of the pod's twelve reports and 4 to
+10 % in three** (`cores idle:` in the report, `r10-fb-3`); the process has 340 to 350 % of 400 and the system's
+own processes the rest. So there is no lost wake-up, no wrong time unit and no parked core: the game's threads
+want more than the four cores, and a thread that is woken waits behind one of its own priority (Horizon does not
+let it take the core) until one blocks.
+What was tried on that, each one run against 34.7 (`1903213b`, the pod, the renderer's fps):
+
+| Change (a key, no code) | fps | What happened |
+|---|---|---|
+| `switch_wake_boost = 31` (new: a 0x3B thread is 0x3A while blocked, so it takes a core at once when woken, and 0x3B again before it runs on) | 32.2 | late after wake 2,776 to 313 ms a second, ready-no-core 1,509 to 3,491: the wait moved, and the polling threads poll twice as often (a Worker's sleeps 197 to 401 a second) |
+| `switch_thread_priorities = "Main=0x3A"` | 32.4 | the main thread never waits (33 ms a second) and is not sliced: it runs 875 ms of each second, 26 ms a frame against 18.3, polling for the jobs the others now do later |
+| `switch_requeue = 2` (the sampler's pause and resume alone) | 34.6 | nothing |
+| `switch_thread_cores = "BinkAsy=0x8"` (`dd1ef87b`) | 31.6 against 34.4 | worse |
+
+None is kept (the keys stay, off). With the cores full, the frame rate follows the CPU work a frame, on any thread.
+
+### Three cuts that keep every result (`70386154`)
+
+1. **The job worker's spin** (`tools/aw_worker_spin.py`, key `aw_worker_spin_yield`, on). The campaign's worker
+   loop `sub_825E1AB0` starts its pass over the 37 queues again at once while the queue the shared hint names is
+   closed to it: no kernel call, no spin hint; 42 % of Worker2's samples, a seventh of a core. A post-codegen step
+   puts a yield (`svcSleepThread(0)`: to a thread queued on that core, else straight on) on the backward branch
+   of a pass that found nothing. Timing only. Off against on, one run each on the same NRO: 35.5 against 37.4.
+2. **`vpkd3d128` type 2 as NEON** (`tools/vpkd3d_neon.py`, 67 sites, 140 in the copies). The generator packs four
+   floats to 2:10:10:10 lane by lane: eight scalar compares, four with a branch. In the skinning (`sub_825BB460`
+   with `sub_825B9BD8` inside it, 12 packs a vertex) `fcmpe` alone was 931 of the function's samples, second
+   after its loads (`hw/tools/hotpc10.sh` on `r9-final-2`). Now two vector compares, two selects, a mask, a shift
+   by lane and an OR across lanes. Bit-exact: `tools/test_vpkd3d_neon.cpp` under qemu-aarch64, 8,008,192 vectors
+   (the bounds and their neighbours, NaNs with payloads, denormals, both flush modes), 0 different. Not guard-run
+   on the console. The rest of that function is already in the base's fast forms (fused multiply-add, estimates
+   with Newton steps, one-instruction byte swaps); what is left is spills of its 64 live vector registers.
+3. **The final composite without its loop** (`tools/aw_composite_glsl.py`). `ps_C27125024F8A4212` is the last
+   full-screen pass at 1280x720: scene, two layers and depth (4 fetches), a blend by depth, a colour curve from a
+   1D table (3 fetches), the tint. Its microcode has two jumps, so the translator wrote a state machine
+   (`for (;;) switch`, every path's code repeated per case: 2,350 lines, 16 fetches in the text). Only two paths
+   can run and they differ in one expression. Written straight with the original statements in the original order
+   (786 lines, 7 fetches): the specialised DKSH 14,080 bytes to 2,816. **GPU: 4.36 to 1.03 ms a frame for that
+   draw, 24.9 to 21.4 ms a frame in all** (`r9-shaders` against `r10-gpu`, 150 to 320 s, every other row the
+   same). Pictures, the same view: `hw/r10/gpu/play_1903213b.jpg` (before), `play_70386154.jpg` (after),
+   `side_by_side.jpg`: the same tone and colours (mean colour 100/87/92 against 97/83/89 with the camera a little
+   elsewhere); no pixel comparison of one frame was possible. 74 more pixel shaders have such a loop; none is in
+   the profile's first 22 rows. A `deko3d_glsl.bin` beside the NRO replaces the built-in package, so a shader
+   change needs no build.
+
+### The build, measured (`70386154`: the three cuts, LTO, its own console profile `r10-train`)
+
+A = `1903213b` (the section above's tree with the wraps, the old profile), B = `70386154`, the order A B B' B'' B A
+(B' with `aw_worker_spin_yield = false`, B'' with `switch_wait_stats = true`); the frame rate is the renderer's
+(`hw/r10/final_abba.md`):
+
+| | pod fps (slowest 10 s) | pod + fall fps | main / Server / Workers / render ms a frame | GPU ms | CPU % of 400 |
+|---|---|---|---|---|---|
+| A, two runs | 34.3 (32), 35.0 (32) | 32.7, 33.4 | 18.3 / 14.1 / 23.0 / 17.7 | 24.0 (24.8 with the fall) | 341 |
+| B, two runs | 37.4 (36), 36.4 (33) | 35.2, 34.5 | 17.4 / 13.6 / 19.2 / 18.1 | 20.8 (21.6) | 337 |
+| B', the worker's yield off | 35.5 (32) | 33.6 | 17.1 / 13.5 / 21.9 / 18.0 | 21.0 | 333 |
+| B'', the wait statistics on | 36.8 (34) | 34.7 | 17.2 / 13.6 / 19.3 / 18.2 | 21.1 | 341 |
+
+**36.9 against 34.65 in the pod (+6.5 %), 34.85 against 33.05 with the fall (+5.4 %); the GPU 24.0 to 20.8 ms.** The
+worker's yield is about 4 % of it (one run), the pack and the shader the rest; the fall's slowest 10 s is 26 to 28
+fps in every run of either build. For 60 the frame has 16.6 ms: the GPU is at 20.8 to 21.6, and the game's threads
+with Renut's do about 68 ms of work a frame (main 17.4, Server 13.6, Workers 19.2, render 18.1) on four full cores.
+
+**Next, in order:** (1) CPU work a frame, on any thread, since the cores are full: the render thread's vertex
+conversion of streams "written lately" (about 39 % of its 18 ms), the Workers' and the Server's polls (a Worker
+sleeps 195 times a second, the Server 36), the Bink threads (two, 6 ms a frame for the pod's glass); (2) the GPU's
+16.6: the scene's fill at 1024x600 with 2x MSAA (`msaa_level = 1`: 2.9 ms, a picture change, the owner's call),
+the two depth resolves (1.8 ms), the scene's blended `ps_CE2A43BE7C0FE99A` (2.6 ms, 187 draws); (3) a console
+guard run of `70386154`'s copies (the pack's new form is in 140 places of them).
+
+### Changelog of the builds on the console (continued)
+
+| Line | File on the card | What it is |
+|---|---|---|
+| `... switch build 1903213b 2026-11-30` | `aw-rebase-ab/aw-rebase-ab.nro` (measured only) | `dd1ef87b`'s code with the wait statistics, the wake boost and the re-queue behind keys; the old profile |
+| `... switch build 93e79d00-gen 2026-11-30` | the same file (played for the profile) | instrumented: not for playing |
+| **`AW Rebase (test) switch build 70386154 2026-11-30`** (read from the run's log, `[build]` line; not off the screen) | **`sdmc:/switch/aw-rebase/aw-rebase.nro`** (SHA-256 `cda380fb9cf0ef1f…`, read back from the card; `aw-rebase-ab/` holds `1903213b`, the last run's) | the worker's yield, the 2:10:10:10 pack as NEON, the composite without its loop, the report's interval put right; LTO and its own profile. `switch_profile_stacks` taken out of the card's `katamari.toml` (it never helped); `banjo_system_core = 2` stays: 36.9 fps in Seoul's pod against 34.65, by the renderer's count. Its composite's variant is compiled on the console at first sight and kept in that folder's cache |
+
 
