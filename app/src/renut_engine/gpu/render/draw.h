@@ -520,6 +520,7 @@ void PrefetchTextureMemoLocked(u32 va, const d3d::TextureFetchConstant &fetch);
 // banjo-nx (2026-10-26, API-level stage 2): the 10 s "[renut] whole buffers" line; resets its counts.
 std::string WholeBuffersReport();
 std::string ConvertReuseReport();  // banjo-nx (2026-10-26, banjo_renut_convert_reuse)
+std::string FillCensusReport();  // aw-nx (2026-11-30, aw_renut_diag_convert_census)
 
 // Once per guest Swap: ages the converted vertex stream cache and drops the
 // streams no draw has read for a while.

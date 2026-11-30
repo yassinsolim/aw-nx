@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include <plume_render_interface.h>
@@ -119,6 +120,9 @@ void ConvertVertices(const HostVertexStream &stream, const u8 *guest, u32 guest_
 // arena instead of a copy of the stream's vector, a heap allocation per fill).
 void ConvertVertices(const HostVertexElement *elements, u32 element_count, u32 host_stride, const u8 *guest,
                      u32 guest_stride, u32 vertex_count, u32 endian, u8 *host);
+// aw-nx (2026-11-30, aw_renut_diag_convert_census): the 10 s line of the conversions by form; empty with the key off.
+std::string ConvertCensusReport();
+std::string FusedVerifyReport();  // aw-nx (2026-11-30, aw_renut_fused_convert_verify); empty with the key off
 
 const char *UsageSemantic(u8 usage);
 bool VertexInputLocation(u8 usage, u8 usage_index, u32 &location);  // deadpool-nx
