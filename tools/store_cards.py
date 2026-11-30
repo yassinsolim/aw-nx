@@ -121,7 +121,14 @@ MACROS = MARKER + '''
 #endif
 #define REX_STVLX_C(ea, v) do { REX_STVLX(ea, v); REX_CARD(ea); } while (0)
 #define REX_STVRX_C(ea, v) do { REX_STVRX(ea, v); REX_CARD(ea); } while (0)
-#define REX_GUEST_CAS_C(ea, p, e, d) (REX_CARD(ea), REX_GUEST_CAS(p, e, d))
+// aw-nx (2026-11-30): a swap that stores the value it compares with stores nothing (tools/guest_cas.py's
+// REX_GUEST_CAS_READS: it is done as a read), so it marks no card: a card store there was a write to a line every
+// core polling the same word shares.
+#ifndef REX_GUEST_CAS_READS
+#define REX_GUEST_CAS_READS(p, e, d) false
+#endif
+#define REX_GUEST_CAS_C(ea, p, e, d) \\
+  (REX_GUEST_CAS_READS(p, e, d) ? REX_GUEST_CAS(p, e, d) : (REX_CARD(ea), REX_GUEST_CAS(p, e, d)))
 #endif  // REX_CARD
 ''' + END
 

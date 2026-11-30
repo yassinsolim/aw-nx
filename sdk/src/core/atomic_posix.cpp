@@ -17,4 +17,7 @@ unsigned char g_rex_atomic_legacy_barrier = 0;
 // 1 = a full dmb ish for lwsync and eieio.
 unsigned char g_rex_guest_cas_seq_cst = 0;
 unsigned char g_rex_guest_fence_full = 0;
+// aw-nx (2026-11-30): a guest compare-and-swap that stores the value it compares with is a read and a compare
+// (tools/guest_cas.py); 1 = the swap as before (the app's key aw_guest_cas_same_reads off).
+unsigned char g_rex_guest_cas_same_writes = 0;
 }
