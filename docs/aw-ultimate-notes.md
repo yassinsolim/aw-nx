@@ -631,4 +631,123 @@ scene's resolution and passes: shadow maps, the post chain), then main and Serve
 | `... switch build c9fb3db8e2-copies 2026-11-30`, `c9fb3db8e2-copies-gen` | `aw-rebase-ab.nro` (the guard run; played for the profile) | the machine copies' guard build, and their instrumented build: not for playing |
 | **`... switch build copies-pgo 2026-11-30`** [the line was not read off the screen] | **`sdmc:/switch/aw-rebase/aw-rebase.nro`** (SHA-256 `c614b84b0a7fdc0d…`), `aw-rebase-ab.nro` deleted | the tree of the commit after `c9fb3db8` (1,444 machine copies in place), LTO and its own profile; `banjo_system_core = 2` added to the card's `katamari.toml` (this NRO's compiled-in default is still 1): 34.0 fps in Seoul's scripted part |
 
+## The copies checked, the GPU by pass, and where the game threads wait (30 November 2026, SwitchRebase9)
+
+Test builds and their own shader cache now live in `sdmc:/switch/aw-rebase-ab/` (a copy of the 531 MB DKSH cache;
+the Install Disc's packages are read from the other folder with `renut_dlc_folder = "/switch/aw-rebase/dlc"`: with
+the `sdmc:` prefix the path is taken as relative and the menu says "Insert Install Disc"). OLED in the hand; CPU
+1020.0, GPU 460.8, memory 1331.2 MHz read back in every report; boot entry not confirmed: provisional.
+
+**How runs are compared from here** (`hw/tools/seq9.py`). The section above took seconds 150 to 430 as "the same
+frames in every run". They are not: the pod's lever prompt repeats a different number of times, so the hatch opens
+263 to 373 s in (twice it never opened in 540 s). The figures below are by the level's own events in the log: **pod**
+= 13 to 123 s after the first open of `drop_pod_glass_reboot.bik`, **fall** = 50 s from
+`drop_pod_glass_evacuate.bik`, "both" weighted by time. The earlier runs read this way: `copies-pgo` 33.7 and 33.5,
+`c9fb3db8e2-pgo` 32.1 (and 33.7 with the Server on core 3).
+
+### The machine copies: which are verified
+
+The PC verify was not run (no PC host build: the console guard covers the same hooks). Two guard runs of the loop's
+scenario with `banjo_hot_guard_calls=4000 banjo_hot_guard_period=64 banjo_hot_bulk_lines=true` (a line per copy):
+
+| Run | Build | Reached | Calls compared | Result |
+|---|---|---|---|---|
+| `r9-guard` | SwitchRebase8's guard ELF (1,449 hooks) | 1,255 | 9.36 M (5.70 M more up to their first outside call) | the same differences as `r8-guard` but `sub_82596C88` (4 of the 5); 194 copies not reached |
+| `r9-guard2` | `1c-guard` (commit `d6e7c837`'s tree: 1,247 on) | all 1,247 | 10.36 M (6.07 M more up to their first outside call) | **0 differences**; 1,392 stored NaNs differing in sign only |
+
+1. **`sub_825B9BD8` and `sub_825BB460` are back on.** Their difference was the default NaN's sign in four stored
+   lanes (`7fc00000` against `ffc00000`, read off the log: the guard now prints the words). A copy is the function's
+   own statements; the sign of a NaN an operation makes is the compiler's choice (`vnmsubfp` folded or not), which
+   the base's guard already takes as the same in registers (`banjo_cpu_verify_nan_sign`). The memory compare now
+   does too, for a 4-byte word at a 4-byte address that is a NaN in both (`banjo_hot_guest.cpp`); every other byte is
+   compared as before. With it `sub_825B9BD8` compared 5,140 calls and `sub_825BB460` 14,421 without a difference.
+   It matters: marked off, `sub_825B9BD8` alone was 15.8 % of the main thread's samples, 12.7 % of the Server's and
+   21 to 35 % of each Worker's (`hw/r9/gpuprof/by_thread.txt`).
+2. **Off (they stay generated code): 204 of 1,449.** The 3 of `r8-guard` whose difference is real or unexplained
+   (`sub_825B7168`, `sub_822D7360`, `sub_82596C88`), 194 the scenario never reaches (unchecked, so not trusted), and
+   7 whose stores before their first outside call differed once or twice (`sub_826ABFC0`, `sub_826AC700`,
+   `sub_822D58B8`, `sub_8259A180`, `sub_82454570`, `sub_825E1F40`, `sub_825E2260`: a stack byte or a shared counter;
+   the guard does not act on these, the list now does).
+3. **On: 1,245**, each reached by `r9-guard2` with no difference. What that does and does not show: 869 of them had
+   whole calls compared (registers and every stored byte); the other 376 only make calls the guard cannot repeat
+   (they call outside themselves), so for those the stores up to the first such call were compared and the rest of
+   the function was not. That is the limit of the base's guard, on the PC as here.
+
+### The GPU by pass (`renut_gpu_profile=10`, `copies-pgo`, 150 to 430 s, ms a frame)
+
+| Work | ms | Draws a frame | With `msaa_level=1` |
+|---|---|---|---|
+| The scene, 1024x600 with the game's own 2x MSAA | 11.1 | 1,085 | 10.2 |
+| The 1280x720 target (the composite and the HUD) | 4.0 | 6 | 4.8 |
+| Quarter-size passes, 256x150 | 2.1 | 6 | 2.3 |
+| Depth resolves | 1.8 | | 1.1 |
+| Sun shadow maps, 1024x2048 and 512x2048 | 1.35 | 327 | 1.4 |
+| Colour resolves | 1.05 | | 0.74 |
+| Present and overlays, 16x16 luminance, uploads | 1.0 | | 0.9 |
+| **All** | **22.4 to 22.7** | | **21.5** |
+
+By pixel shader (`banjo_renut_diag_gpu_shaders`, `hw/r9/shaders`): the largest single item is **one full-screen draw
+with `ps_C27125024F8A4212` into 1280x720, 4.7 ms each time it is drawn** (0.7 times a frame over the window: the
+game's final composite, 16 fetches inside a translated loop); then the scene's blended `ps_CE2A43BE7C0FE99A` (1.7 ms,
+123 draws), the depth-only draws (1.0 ms, 218 draws), `ps_CA2870385FCAB6BB` (0.9 ms), and three quarter-size passes at
+0.5 to 0.6 ms a draw. The shadow maps are 1.3 ms: not where the time is.
+
+`msaa_level = 1` (the scene single-sampled; the same view before and after: `hw/r9/gpuprof/play.jpg`,
+`hw/r9/shots/msaa1_play.jpg`, no difference seen at the screenshot's size, edges not compared) took the GPU from 24.9
+to 22.0 ms in pod + fall and the frame rate from 33.4 to 34.0, one run: **the GPU is not what limits the frame
+now**, so it is not made the default. No option that keeps the picture and cuts a pass was found; the composite's
+shader and the scene's fill are the game's own work at this resolution.
+
+### The game threads: what the profile of `copies-pgo` shows
+
+Main 18.6, Server 14.5, the three Workers 25, Renut's render thread 20 ms of CPU a frame, the GPU 25 ms, and a frame
+takes 30 ms: no thread is busy for a whole frame. Hottest generated functions (main / Server, % of the thread's
+samples): `sub_825B9BD8` 15.8 / 12.7 (item 1 above), `sub_825E15D0` 5.2 / -, `sub_825BA7E8` 4.8 / 4.3,
+`sub_8259B330` 4.2 / 2.4, `sub_825B9928` 3.2 / 2.5, `sub_82366480` - / 4.5, `sub_822CC380` - / 4.4, `sub_82442C78`
+- / 3.8 (not a copy). Worker2 is 37.5 % in the job loop `sub_825E1AB0` itself. Renut's render thread: `ConvertVertices`
+22.7 %, `FastDrawLocked` 13.5 %, `memcpy` 9.2 %, `PagesClean` 7.2 % (62,000 stream ranges in 10 s converted again as
+"written lately").
+
+**The threads lose time waiting, not working.** With the stack sampler on (`switch_profile_stacks`, which pauses
+and resumes one game thread every millisecond) the same NRO gave 37.1 and 37.6 fps against 33.4 (33.6, 33.2, 32.9),
+with the same ms of CPU a frame per thread and 392 % of 400 used instead of 345; at one thread every 4 ms
+(`switch_profile_stacks_ms=4`) 35.8. The GPU profile alone does not do it (32.9, 33.8). So a thread that is ready
+waits behind another of its priority, and being paused and resumed puts threads back in the queue sooner
+[INFERENCE: the mechanism was not isolated]. Each Worker also sleeps about 200 times a second in sleeps of "up to
+1 ms" that last 1.7 ms. Tried: `switch_yield_backoff = false` 32.4 (no gain); raised priorities for the frame's
+threads (`switch_thread_priorities`: main and Server 0x39, Workers and Backend 0x3A) **hung the game at the pod**
+(the log stops there): not to be used.
+
+### The verified build, measured (`dd1ef87b`: 1,245 copies in place, LTO, its own console profile)
+
+A B B A on the one NRO, A = as built with `banjo_system_core=2`, B = the same and `switch_profile_stacks=true`
+(`hw/r9/final_abba.md`; the hatch never opened in the third run, so its "both" is missing and the pod is compared):
+
+| | pod fps (slowest report) | pod + fall fps | main / Server / Workers / render ms a frame | GPU ms | CPU % of 400 |
+|---|---|---|---|---|---|
+| `copies-pgo` (SwitchRebase8's, 1,444 copies of which 199 unverified), 3 runs | 35.5, 35.1, - | 33.6, 33.2, 32.9 | 18.9 / 14.7 / 25.3 / 20.2 | 24.9 | 345 |
+| A: `dd1ef87b` | 34.5 (32), 35.2 (32) | 32.8, 33.5 | 19.0 / 14.6 / 25.1 / 19.9 | 25.3 | 343 |
+| B: `dd1ef87b`, sampler on | 38.5 (31), 39.4 (32) | 37.2, - | 18.4 / 14.6 / 26.3 / 21.2 | 25.0 | 391 |
+
+The verified build is the same speed as the one it replaces (33.15 against 33.2): `sub_825B9BD8` as a copy did not
+make the main thread cheaper. With the sampler +11.8 % in the pod (38.95 against 34.85). The sampler is a profiler
+used as a stopgap (it writes `logs/rex/rex_profile.log`): the card's `katamari.toml` has the line, the NRO's default
+is unchanged. The proper form is a small thread that does the re-queueing alone, once the mechanism is known.
+
+**Next, in order:** (1) why a paused-and-resumed thread runs sooner (the 0x3B round-robin, the Workers' 1.7 ms
+sleeps, the record lock `RecordMutex::lock` that main, Server and the Workers all stand in), and a re-queue without
+the profiler; (2) the GPU: the composite `ps_C27125024F8A4212` (4.7 ms a draw) and the scene's fill, which need the
+resolution (`banjo_renut_render_height_handheld` works only once the composite is listed in
+`banjo_renut_smaa_after_ps`) or the game's own post settings, both picture changes for the owner to choose;
+`msaa_level = 1` is 2.9 ms; (3) the render thread's vertex conversion of streams "written lately" (about 39 % of
+its samples); (4) the 3 differing copies' causes, and a longer scenario for the 194 unreached.
+
+### Changelog of the builds on the console (continued)
+
+| Line | File on the card | What it is |
+|---|---|---|
+| `... switch build 1c-guard 2026-11-30` | `aw-rebase-ab/aw-rebase-ab.nro` (the guard run) | the guard build of `d6e7c837`'s tree with the stored-NaN rule: not for playing |
+| `... switch build d6e7c837-gen 2026-11-30` | the same file (played for the profile) | instrumented, 1,247 copies in place: not for playing |
+| **`AW Rebase (test) switch build dd1ef87b 2026-11-30`** (read from the run's log, `[build]` line; not off the screen) | **`sdmc:/switch/aw-rebase/aw-rebase.nro`** (SHA-256 `8173e28ef7d6a120…`); the same file is `aw-rebase-ab/aw-rebase-ab.nro` | 1,245 guard-verified machine copies in place, LTO and its own profile (`r9-train`); the card's `katamari.toml` has `banjo_system_core = 2` and now `switch_profile_stacks = true`: 37.2 fps in Seoul's pod + fall against 33.2 |
+
 
