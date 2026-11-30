@@ -436,6 +436,28 @@ void VecBatch1(Tally& t) {
       ExpectVec(t, "LvlxSplat", int(a), got, want);
     }
   }
+  // aw-nx (2026-11-30, tools/vec_lvlrx_load.py): lvlx at EA, lvrx at EA + 16 and their OR (the generator's forms:
+  // each block's load, its VectorMaskL / VectorMaskR row, zero for an aligned lvrx) against the one unaligned load,
+  // at every offset of EA in its block.
+  {
+    alignas(16) uint8_t mem[48];
+    for (int i = 0; i < 48; ++i) mem[i] = uint8_t(0x1D * (i + 3) ^ (i << 4));
+    for (uint32_t a = 0; a < 16; ++a) {
+      const uint32_t b = a + 16;
+      const simde__m128i left = simde_mm_shuffle_epi8(
+          Opaque(simde_mm_load_si128(reinterpret_cast<const simde__m128i*>(mem + (a & ~0xFu)))),
+          simde_mm_load_si128(reinterpret_cast<const simde__m128i*>(&rex::ppc::VectorMaskL[(a & 0xF) * 16])));
+      const simde__m128i right =
+          b & 0xF ? simde_mm_shuffle_epi8(
+                        Opaque(simde_mm_load_si128(reinterpret_cast<const simde__m128i*>(mem + (b & ~0xFu)))),
+                        simde_mm_load_si128(reinterpret_cast<const simde__m128i*>(&rex::ppc::VectorMaskR[(b & 0xF) * 16])))
+                  : simde_mm_setzero_si128();
+      Vec want, got;
+      want.v = simde_mm_or_si128(left, right);
+      got.v = rex::ppc::LoadVectorUnaligned(Opaque(static_cast<const uint8_t*>(mem + a)));
+      ExpectVec(t, "LvlrxOr", int(a), got, want);
+    }
+  }
 }
 
 // blur-nx (2026-11-11, CPU batch 2): the resampler natives' table pairs (hot/blur_gather.h: the NEON form against the

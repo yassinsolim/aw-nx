@@ -201,6 +201,9 @@ def main():
     run(tool('vec_cvt_fixed.py'), '--gen', gen)      # vcfsx / vcfux with a scale: one SCVTF / UCVTF #n
     run(tool('vec_prefetch_line.py'), '--gen', gen)  # a guest dcbt prefetches the whole 128-byte line
     run(tool('vec_lvlx_splat.py'), '--gen', gen)     # lvlx + vspltw 0: one 4-byte load (where the lvlx is dead after)
+    # aw-nx (2026-11-30): lvlx + lvrx + vor (the 360's unaligned vector load) as one 16-byte load where the two loads'
+    # registers are dead after the vor (exact; the forms self-check's "LvlrxOr"; REX_LVLRX_SPLIT: the two lookups).
+    run(tool('vec_lvlrx_load.py'), '--gen', gen)
     run(tool('vec_shift_whole.py'), '--gen', gen)    # vsrw / vsraw as one vector shift; vslw without the dead clamp
     # banjo-nx (2026-10-16, CPU codegen agent): the read-only constants ro_constants.py could not see because a label
     # stood between the base register's constant and the load (loop heads): followed over the control-flow graph.

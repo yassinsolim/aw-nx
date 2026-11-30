@@ -131,4 +131,21 @@ inline void Dcbz128(void* p) {
   std::memset(p, 0, 128);
 }
 
+// --- aw-nx (2026-11-30): lvlx EA + lvrx EA+16 + vor, the 360's unaligned 16-byte load -------------------------------
+// lvlx puts the bytes EA .. (EA | 15) at the vector's guest bytes 0 .., zeros after; lvrx at EA + 16 puts the bytes
+// (EA + 16) & ~15 .. EA + 15 at the vector's last guest bytes, zeros before (nothing when EA + 16 is aligned); their
+// OR is the 16 bytes EA .. EA + 15 in guest order. A register holds guest byte j in u8[15 - j], so the value is the
+// 16 host bytes reversed (tools/vec_lvlrx_load.py writes the statement; the app's forms self-check compares this
+// with the generator's two table lookups at every alignment on the device).
+inline simde__m128i LoadVectorUnaligned(const uint8_t* host) {
+#if defined(__aarch64__)
+  const uint8x16_t r = vrev64q_u8(vld1q_u8(host));
+  return simde__m128i_from_neon_u8(vextq_u8(r, r, 8));
+#else
+  alignas(16) uint8_t b[16];
+  for (int j = 0; j < 16; ++j) b[15 - j] = host[j];
+  return simde_mm_load_si128(reinterpret_cast<const simde__m128i*>(b));
+#endif
+}
+
 }  // namespace rex::ppc
