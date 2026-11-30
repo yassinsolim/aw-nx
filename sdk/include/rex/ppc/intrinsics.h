@@ -194,10 +194,23 @@ inline simde__m128i simde_mm_perm_epi8_(simde__m128i a, simde__m128i b, simde__m
 #if defined(REX_VMX_HELPERS_NEON)
   // Result byte i = (bit 4 of c[i] ? b : a)[15 - (c[i] & 15)]: with a and b as one 32-byte table that is entry
   // (c[i] & 0x1F) ^ 0x0F (the XOR is the 15 - x of the low four bits and leaves bit 4).
-  const uint8x16x2_t table = {{simde__m128i_to_neon_u8(a), simde__m128i_to_neon_u8(b)}};
   const uint8x16_t index =
       veorq_u8(vandq_u8(simde__m128i_to_neon_u8(c), vdupq_n_u8(0x1F)), vdupq_n_u8(0x0F));
+#if defined(REX_VPERM_TBL2)
+  const uint8x16x2_t table = {{simde__m128i_to_neon_u8(a), simde__m128i_to_neon_u8(b)}};
   return simde__m128i_from_neon_u8(vqtbl2q_u8(table, index));
+#else
+  // aw-nx (2026-11-30): two one-register lookups. TBL with two table registers needs them in consecutive registers,
+  // and GCC 15 builds that pair in memory (a store of each half to the stack and an ldp of both: in the skinning
+  // loops, sub_825B9BD8 and its kin, a zero half stored as two 8-byte words and read back as one 16-byte register,
+  // which the A57 cannot forward). Entry `index` of {a, b}: a[index] where index < 16 (TBL gives 0 for the others),
+  // then b[index ^ 16] where index >= 16 (TBX leaves the others, whose index ^ 16 is 16 or more, as they are). The
+  // same byte for every index 0..31. REX_VPERM_TBL2: the two-register lookup.
+  // sdk/tests/vmx_helpers_neon_test.cpp compares both with the x86 form.
+  const uint8x16_t from_a = vqtbl1q_u8(simde__m128i_to_neon_u8(a), index);
+  return simde__m128i_from_neon_u8(
+      vqtbx1q_u8(from_a, simde__m128i_to_neon_u8(b), veorq_u8(index, vdupq_n_u8(0x10))));
+#endif
 #else
   simde__m128i d = simde_mm_set1_epi8(0xF);
   simde__m128i e = simde_mm_sub_epi8(d, simde_mm_and_si128(c, d));

@@ -72,6 +72,11 @@ void CheckPerm(const uint8_t* a, const uint8_t* b, const uint8_t* c) {
   std::memcpy(want, &x86, 16);
   ++g_checked;
   if (std::memcmp(neon, want, 16) != 0) Report("vperm", c, neon, want);
+  // aw-nx (2026-11-30): the header's form since then, two one-register lookups (TBL of a, TBX of b with index ^ 16).
+  uint8_t split[16];
+  simde_vst1q_u8(split, simde_vqtbx1q_u8(simde_vqtbl1q_u8(simde_vld1q_u8(a), index), simde_vld1q_u8(b),
+                                         simde_veorq_u8(index, simde_vdupq_n_u8(0x10))));
+  if (std::memcmp(split, want, 16) != 0) Report("vperm (TBL + TBX)", c, split, want);
 }
 
 // banjo-nx (from sasrt-nx, 2026-10-14): the one-source vperm (simde_mm_perm1_epi8_, tools/vperm_one_source.py): its
