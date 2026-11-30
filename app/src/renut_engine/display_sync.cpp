@@ -574,7 +574,33 @@ uint64_t NextRelease(uint64_t now, uint64_t previous, uint64_t frame_ns, bool *a
   const uint64_t period = g_period.load(std::memory_order_relaxed);
   if (!vsync || !period || now > vsync + kGridStaleNs)
     return 0;
-  const uint64_t refreshes = std::max<uint64_t>(1, uint64_t(std::llround(double(frame_ns) / double(period))));
+  const double ratio = double(frame_ns) / double(period);
+  // aw-nx (2026-11-30, a 40 fps cap at 60 Hz): a frame that is not a whole number of refreshes (25 ms: one and a
+  // half) keeps its own clock, and each release goes to the refresh plus the phase nearest to that clock's time:
+  // images held two refreshes and one in turn (33.3, 16.7 ms) while the frame's work fits a refresh, 40 a second on
+  // average. A frame that ends after its refresh goes at once and the clock runs on (work of 17 to 25 ms: still 40
+  // a second, the display shows each at its next refresh). Rounded to whole refreshes, as before, a 40 cap was a
+  // 30 cap. The game's thread only (the clock below).
+  if (std::abs(ratio - std::round(ratio)) > 0.05 && ratio > 1.0) {
+    static uint64_t ideal = 0;
+    if (!previous || now >= ideal + frame_ns) {
+      ideal = now;  // the first frame, or one that ended after its time: at once, the clock from here
+      return now;
+    }
+    ideal += frame_ns;
+    const uint64_t grid = vsync + g_phase.load(std::memory_order_relaxed);
+    const int64_t from = int64_t(ideal - period / 2) - int64_t(grid);
+    const int64_t n = from <= 0 ? -((-from) / int64_t(period)) : (from + int64_t(period) - 1) / int64_t(period);
+    const uint64_t release = uint64_t(std::max<int64_t>(int64_t(grid) + n * int64_t(period), int64_t(now)));
+    if (release - now > frame_ns + period) {
+      g_release_clamped.fetch_add(1, std::memory_order_relaxed);
+      ideal = now;
+      return now;
+    }
+    *anchored = release > now;
+    return release;
+  }
+  const uint64_t refreshes = std::max<uint64_t>(1, uint64_t(std::llround(ratio)));
   const uint64_t frame = refreshes * period;
   // A frame that ended after its time: at once, as the timer did (no waiting for a later refresh: no 20 fps).
   if (previous && now >= previous + frame)

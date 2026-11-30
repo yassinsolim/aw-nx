@@ -45,6 +45,7 @@ void Enable();  // blur-nx (2026-11-17, #220; renut-ultimate port 151): src/blur
 //#include <rex/discord_rpc.h>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <string>
 
@@ -61,6 +62,8 @@ extern void (*rex_switch_capture_combo)();
 REXCVAR_DECLARE(bool, banjo_mesa_disk_cache_off);
 REXCVAR_DECLARE(bool, masseffect_nvk_cache_per_stage);
 REXCVAR_DECLARE(bool, banjo_gpu_boost);
+REXCVAR_DECLARE(int32_t, switch_overclock_cpu_mhz);  // cpu/banjo_enhancements.cpp
+REXCVAR_DECLARE(int32_t, switch_overclock_gpu_mhz);
 #if BANJO_RENUT_RENDERER
 REXCVAR_DECLARE(bool, banjo_renut_linked_stages);  // renut_engine/gpu/banjo_renut_tuning.cpp
 #endif
@@ -69,6 +72,8 @@ REXCVAR_DECLARE(bool, banjo_gpu_zcull_greater);
 extern "C" {
 void RexSwitchApmRequestGpuMhz(int mhz);  // sdk/src/ui/switch_apm.cpp
 void RexSwitchApmApply(void);
+void RexSwitchClocksManual(unsigned cpu_mhz, unsigned gpu_mhz);  // sdk/src/ui/switch_sysclk.cpp
+void RexSwitchClocksRelease(void);
 }
 #endif
 
@@ -211,6 +216,21 @@ public:
         if (banjo::EnhancementActive(banjo::EnhancementGroup::kNonCpu, REXCVAR_GET(banjo_gpu_boost))) {
             RexSwitchApmRequestGpuMhz(460);
             RexSwitchApmApply();
+        }
+        // aw-nx (2026-11-30): the overclock profile the player asked for (0, 0: stock, the default, nothing asked). The
+        // override outlives a game closed from HOME, so a flag file beside the settings says one is set, and the next
+        // start without the keys releases it: stock stays stock.
+        {
+            const std::filesystem::path flag = config_path().parent_path() / "clocks_override.flag";
+            const int cpu = REXCVAR_GET(switch_overclock_cpu_mhz), gpu = REXCVAR_GET(switch_overclock_gpu_mhz);
+            std::error_code ec;
+            if (cpu > 0 || gpu > 0) {
+                std::ofstream(flag) << cpu << ' ' << gpu << '\n';
+                RexSwitchClocksManual(unsigned(cpu > 0 ? cpu : 0), unsigned(gpu > 0 ? gpu : 0));
+            } else if (std::filesystem::exists(flag, ec)) {
+                RexSwitchClocksRelease();
+                std::filesystem::remove(flag, ec);
+            }
         }
 #endif
 #if BANJO_RENUT_RENDERER

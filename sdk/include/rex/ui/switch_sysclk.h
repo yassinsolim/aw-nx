@@ -27,10 +27,20 @@ void FollowMode(bool effective_docked, bool docked_real);
 // Turns all of this on or off (the game passes it from its cvar). Turning it off releases the clocks.
 void Enable(bool enabled);
 
+// aw-nx (2026-11-30): asks the clock sysmodule already on the console (sys-clk or a fork: Horizon OC's hoc:clk) for a
+// CPU and a GPU clock with its manual override, the command its own overlay sends; 0 leaves that clock alone. The
+// sysmodule keeps its own limits (without an overclock loader it stays within the stock tables). Released when the
+// game exits cleanly; after a crash it stays until the overlay is touched or the console restarts.
+void SetManual(unsigned cpu_mhz, unsigned gpu_mhz);
+// Releases both (a start without a profile after a session that set one and was closed from HOME).
+void ReleaseManual();
+
 #else
 
 inline void FollowMode(bool, bool) {}
 inline void Enable(bool) {}
+inline void SetManual(unsigned, unsigned) {}
+inline void ReleaseManual() {}
 
 #endif  // REX_PLATFORM_SWITCH
 

@@ -120,6 +120,14 @@ its form, so with the defaults these steps make and use `pgo-inplace/`; with `IN
 2. **Merge** on the PC that built it (the streams name its folders): `python tools/pgo_merge.py <folder with the
    streams> pgo-inplace` fills `pgo-inplace/` (the second argument `pgo`, or none, for a hooked session; it stops if
    the folder already has `.gcda` files: move them aside first).
+   **Both builds from the same source folder** (aw-nx, 2026-11-30): the build folder may differ
+   (`-fprofile-prefix-path`), the checkout's path may not. GCC names a function without external linkage (static or in
+   an anonymous namespace: most of Renut's renderer and the SDK) in the profile by a checksum that holds its source
+   file's path, and no prefix-map option changes that (tried with devkitA64's GCC 15.2: `-ffile-prefix-map`,
+   `-fprofile-prefix-map`). A use build from another folder drops those functions' counts without a word: AW's control
+   build ran 33.5 fps against 37.1, Renut's render thread 21.8 ms a frame against 18.2. The instrumented configure
+   writes the source folder to `pgo-inplace.source-dir` (`pgo.source-dir`) and the use configure stops on another
+   one; a symlink or a bind mount gives a second checkout the trained path.
 3. **Optimised:** `-DBANJO_PGO=use -DBANJO_SWITCH_LTO=ON -DBANJO_RENUT_RELEASE_SHADERS=ON` (`tools/build_switch_release.bat`,
    in place; its configure stops while `pgo-inplace/` has no profile, and `IN_PLACE=OFF` builds the hooked form with
    `pgo/`). It carries no game shader and reads `deko3d_glsl.bin` beside itself. `pgo/` in this repository is the

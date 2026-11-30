@@ -224,6 +224,21 @@ REXCVAR_DEFINE_BOOL(banjo_gpu_boost, true, "Banjo/Enhancements",
                     "Handheld: ask for the official 460.8 MHz GPU profile (memory clock checked unchanged, else "
                     "reverted); docked: nothing")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// aw-nx (2026-11-30, the owner: 50 to 60 fps): overclock profiles through the clock sysmodule already on the console
+// (sys-clk or Horizon OC's hoc:clk; renut_app.h OnPreSetup, sdk/src/ui/switch_sysclk.cpp SetManual). Exact: clocks, not
+// settings. 0: nothing is asked (stock, the default). The report's `clocks:` line reads back what the console runs at.
+REXCVAR_DEFINE_INT32(switch_overclock_cpu_mhz, 0, "Banjo/Enhancements",
+                     "Switch: the CPU clock asked of the console's clock sysmodule (sys-clk, Horizon OC), in MHz: 1224, "
+                     "1581, 1785, 1963 (above 1785 needs an overclock loader). 0: stock (1020), nothing asked. More "
+                     "heat and battery drain; the sysmodule keeps its own limits")
+    .range(0, 2400)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(switch_overclock_gpu_mhz, 0, "Banjo/Enhancements",
+                     "Switch: the GPU clock asked of the console's clock sysmodule, in MHz: 614, 768, 921, 998, 1075 "
+                     "(the sysmodule's limits by mode and charger apply). 0: stock (handheld 460, docked 768), nothing "
+                     "asked")
+    .range(0, 1600)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // Measurement-only work that costs time during play; the "enhancement" is turning it off (play config: false).
 REXCVAR_DECLARE(bool, masseffect_native_diag_reuse);      // CPU: content fingerprints of every new texture (ring)
 // Profiling keys (switch_profile_stacks below, masseffect_gpu_marks_categories in the renderer) are plain cvars, kept

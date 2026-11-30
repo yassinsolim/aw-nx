@@ -404,10 +404,47 @@ void Enable(bool enabled) {
   }
 }
 
+// aw-nx (2026-11-30, the owner's overclock profiles): see the header.
+void SetManual(unsigned cpu_mhz, unsigned gpu_mhz) {
+  if ((!cpu_mhz && !gpu_mhz) || !Open()) {
+    return;
+  }
+  const uint32_t hz[2] = {cpu_mhz * 1000000u, gpu_mhz * 1000000u};
+  for (unsigned m = 0; m < 2; ++m) {
+    if (!hz[m]) {
+      continue;
+    }
+    const Result rc = PutOverride(m, hz[m]);
+    if (R_SUCCEEDED(rc)) {
+      g_set[m] = true;  // released by Drop when the game exits cleanly
+    }
+    std::fprintf(stderr, "[clocks] asked the sysmodule for %s %u MHz: result 0x%X\n", m ? "GPU" : "CPU",
+                 hz[m] / 1000000u, (unsigned)rc);
+  }
+}
+
+void ReleaseManual() {
+  if (!Open()) {
+    return;
+  }
+  PutOverride(0, 0);
+  PutOverride(1, 0);
+  g_set[0] = g_set[1] = false;
+  Warning("[clocks] the overclock a session before this one left set is released");
+}
+
 }  // namespace rex::ui::switch_sysclk
 
 extern "C" void RexSwitchClocksReverseEnable(int enabled) {
   rex::ui::switch_sysclk::Enable(enabled != 0);
+}
+
+extern "C" void RexSwitchClocksManual(unsigned cpu_mhz, unsigned gpu_mhz) {
+  rex::ui::switch_sysclk::SetManual(cpu_mhz, gpu_mhz);
+}
+
+extern "C" void RexSwitchClocksRelease(void) {
+  rex::ui::switch_sysclk::ReleaseManual();
 }
 
 #endif  // REX_PLATFORM_SWITCH

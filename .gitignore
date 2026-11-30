@@ -52,3 +52,6 @@ pgo-inplace/*
 # github.com/renderbag/dxc-bin (lib/x64, bin/x64) as docs/aw-ultimate-notes.md says: the base's tree has only inc/.
 app/thirdparty/reblue-XenosRecomp/thirdparty/dxc-bin/bin/
 app/thirdparty/reblue-XenosRecomp/thirdparty/dxc-bin/lib/
+
+# The PGO profile's source-folder stamp (app/CMakeLists.txt, BANJO_PGO=generate)
+*.source-dir

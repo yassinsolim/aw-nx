@@ -919,10 +919,19 @@ if(REXGLUE_PLATFORM_SWITCH)
     get_filename_component(_banjo_pgo_dir "${_banjo_pgo_profile}" ABSOLUTE)
     file(TO_NATIVE_PATH "${_banjo_pgo_dir}" _banjo_pgo_dir)
     file(TO_NATIVE_PATH "${CMAKE_BINARY_DIR}" _banjo_pgo_prefix)
+    # aw-nx (2026-11-30): the profile is tied to the SOURCE folder too. GCC names a function without external linkage
+    # (static, anonymous namespace: most of Renut's renderer and the SDK) in the profile by a checksum of its source
+    # file's path as the compiler was given it (coverage_compute_profile_id; -fprofile-prefix-path, -ffile-prefix-map
+    # and -fprofile-prefix-map do not enter it: tried with devkitA64's GCC 15.2). A use build from another checkout
+    # folder silently drops those functions' counts: the console's control build lost 3.6 of 37.1 fps that way. So the
+    # instrumented configure writes the source folder beside the profile and the use configure stops on another one
+    # (build both from one path: a symlink or a bind mount of the checkout does it).
+    set(_banjo_pgo_source_stamp "${_banjo_pgo_profile}.source-dir")
     if(BANJO_PGO STREQUAL "generate")
         set(_banjo_pgo "-fprofile-generate=${_banjo_pgo_dir}" "-fprofile-prefix-path=${_banjo_pgo_prefix}"
                        -fno-profile-values -fprofile-update=single -fprofile-info-section=gcov_info)
         target_compile_definitions(renut PRIVATE BANJO_PGO_GENERATE=1)
+        file(WRITE "${_banjo_pgo_source_stamp}" "${CMAKE_SOURCE_DIR}")
     elseif(BANJO_PGO STREQUAL "use")
         # Port 81: a folder without .gcda files is no profile either (pgo-inplace/ before its first session).
         file(GLOB _banjo_pgo_gcda "${_banjo_pgo_profile}/*.gcda")
@@ -934,6 +943,15 @@ if(REXGLUE_PLATFORM_SWITCH)
                         "and its profile in ${BANJO_PGO_DIR}")
             else()
                 message(FATAL_ERROR "BANJO_PGO=use: no profile in ${_banjo_pgo_profile}")
+            endif()
+        endif()
+        if(EXISTS "${_banjo_pgo_source_stamp}")
+            file(READ "${_banjo_pgo_source_stamp}" _banjo_pgo_trained_in)
+            if(NOT _banjo_pgo_trained_in STREQUAL "${CMAKE_SOURCE_DIR}")
+                message(FATAL_ERROR "BANJO_PGO=use: the profile in ${_banjo_pgo_profile} was trained with the sources "
+                        "in ${_banjo_pgo_trained_in}; this configure reads them from ${CMAKE_SOURCE_DIR}. The static "
+                        "functions' counts would be dropped (their ids hold the path). Build from the same path "
+                        "(symlink or bind mount), or train a profile here")
             endif()
         endif()
         # -fprofile-correction: the counts were taken without atomic updates (-fprofile-update=single) while several
