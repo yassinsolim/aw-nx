@@ -999,3 +999,57 @@ Bink's jump tables (`e387785c`, below). **None of it is in the NRO on the consol
    display, audio, files), not something to switch off. The probe left its thread on core 3 when it ended and the
    Homebrew Menu after it did not answer sys-botbase until HOME was pressed: `main.c` must put the core mask back
    before it returns.
+
+## A profile that is used, the merged work measured, overclock keys, a 40 cap (30 November 2026, SwitchRebase12)
+
+**Why a profile was lost between folders.** Not the build folder (`-fprofile-prefix-path` covers it): the source
+folder. GCC's id of a function without external linkage in the profile is a checksum over its source file's path as
+the compiler was given it (`hw/r12/idt/t.sh`: two copies of one file, the public function's id the same, the static
+and the anonymous-namespace ones' different; `-ffile-prefix-map` and `-fprofile-prefix-map` change nothing), and the
+SDK's object names hold the path too (`rexruntime.dir/root/nx/r11/tree/sdk/...`). Renut's renderer and the SDK are
+mostly such functions; the generated game code is public and kept its counts. So the control build read the game's
+profile and dropped the renderer's (`FastDrawLocked` 0xb500 bytes against 0xc9b8; in this section's build 0xc8e0).
+`app/CMakeLists.txt` now writes the source folder beside the profile at the instrumented configure and stops a use
+configure from another one (`docs/building.md`). A second trap: **ninja does not see a new profile**, so a use build
+in a folder that was built before recompiles only what the sources changed (136 of 1,112 steps the first time
+here); the folder has to be emptied when the profile changes. A full use build is 9 minutes at `-j8`.
+
+**The merged work, with its own profile** (`r12-train`, instrumented `e387785c`; tree `/root/nx/r11/tree`, folder
+`/root/nx/r11/build/use`). `2bd08834` is `114a4862` plus this section's keys (off). OLED in the hand, CPU 1020.0, GPU
+460.8, memory 1331.2 MHz read back in every report; A B B A, `r12-abba`:
+
+| Build | pod fps (slowest 10 s) | fall fps | main / Server / Workers / render ms a frame (pod) | GPU ms |
+|---|---|---|---|---|
+| `70386154` | 36.9 (36), 36.2 (35) | 30.2, 28.8 | 17.3 / 13.5 / 19.4 / 18.4 | 20.9 |
+| `2bd08834` | 38.5 (34), 39.1 (36) | 31.3, 31.7 | 15.0 / 13.3 / 20.2 / 14.7 | 21.2 |
+
++2.2 fps in the pod, +2.0 in the fall: the render thread 3.7 ms a frame less (the fused conversion), main 2.3 less
+(the CAS read, the loops' yield, vperm, the unaligned load). Every core is still under 1 % idle.
+
+**Picture options at stock** (`r12-pic`, `70386154`, pod): MSAA off (`msaa_level = 1`) 38.6 against 37.4 fps, the GPU
+18.1 ms a frame against 20.8. **The internal resolution keys do nothing in AW**: the log's own count is "0 composites
+scaled" (the composite's shader hash is N&B's), and the game draws its 3D at 1024x600 with 2 samples by itself, in
+the hand and docked, then scales it to 1280x720 under the HUD; `banjo_renut_render_height_handheld = 600` ran 35.9
+fps with the same targets. `asura_renut_scale_without_composite_list` with an empty `banjo_renut_smaa_after_ps`
+is the untried way to scale them (HUD included). Shadow maps are the game's 1024x2048 and 512x2048; no key makes
+them smaller (`renut_shadow_resolution` only multiplies). At stock the frame rate is the CPU's, so none of these is
+worth its picture there.
+
+**Skinning: not moved, not rewritten.** It already runs on every game thread (the job system: Workers 352 of its 623
+ms a second, main 136, Server 95, Backend 40) and the four cores are 0.2 to 0.9 % idle, so there is no idle worker
+time to move it into; only less work helps. The four kernels are quaternion skinning of quantised vertices (two
+bones: shortest-arc blend, `vrsqrtefp` normalise, rotate position, normal and tangent, pack 2:10:10:10), about 600
+guest instructions for four vertices; an exact hand-written form means writing 2,400 guest instructions' worth
+again operation for operation, and a GPU form needs the vertex, weight and bone layouts decoded and the renderer's
+streams fed from a compute pass. Neither was started.
+
+**Overclock keys** `switch_overclock_cpu_mhz`, `switch_overclock_gpu_mhz` (0: stock, the default): the manual override
+of the clock sysmodule on the card (`hoc:clk`, Horizon OC 0.41, API 1; `sdk/src/ui/switch_sysclk.cpp` SetManual). A
+game closed from HOME leaves the override set, so a flag file beside the settings makes the next start without the
+keys release it (seen: the run after the overclocked one read back 1020.0 / 460.8). The battery and charger are
+read first and logged; under 30 % without a full-power charger the overclock is not asked for.
+
+**A 40 cap that is 40.** With the display's grid a cap was rounded to whole refreshes, so 40 was 30. A cap that is
+not a whole number of refreshes now keeps its own clock and each frame goes at the refresh nearest to it (held 2
+and 1 refreshes in turn while the frame's work fits a refresh; a frame that ends after its refresh goes at once).
+Simulated (`frame work 10 to 24.5 ms: 40.0 fps`); the game menu offers 30, 40, 60, Off.
