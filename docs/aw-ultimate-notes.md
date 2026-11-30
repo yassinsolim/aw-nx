@@ -926,3 +926,56 @@ instructions: no fewer in loops that have no register left for the constants); t
 queue: it has atomics, so the copy tool refuses it).
 
 
+
+## Three agents' commits merged, measured with a stale profile; what the cores are spent on (30 November 2026, SwitchRebase11)
+
+OLED in the hand; CPU 1020.0, GPU 460.8, memory 1331.2 MHz read back in every report; boot entry not confirmed:
+provisional. The frame rate is the renderer's count. **The pod's window is now 13 to 103 s after the pod starts**
+(`hw/tools/seq11.py`): the hatch opened 107 s in in two runs, inside the old 123 s window. Runs: `r11-*` under
+`C:\Users\solim\SwitchLoop-work\runs\hw\campaign`; `hw/tools/tab11.py`, `rt11.py`, `lines11.py`.
+
+**On `rebase` now** (after `08124ae8`): the job loops' yield in two more loops (`b294087e`, mine), SwitchMain's
+compare-and-swap of the same value as a read, vperm as TBL+TBX, lvlx+lvrx+vor as one load (`96939d41`, `12d3fcd7`,
+`a587233d`), SwitchRender's fused skinned-vertex conversion and its census (`f741663e`, `d0eb2739`), and three of
+Bink's jump tables (`e387785c`, below). **None of it is in the NRO on the console**, which is still `70386154`.
+
+| Build, keys | pod fps (slowest 10 s) | main / Server / Workers / render ms a frame | GPU ms |
+|---|---|---|---|
+| `70386154` (the console's), 4 runs | 37.1 (34), 37.1 (36), 37.2 (36), 35.7 (33) | 17.3 / 13.5 / 19.3 / 18.2 | 20.9 |
+| the same, `banjo_renut_warm_helper = false`, 2 runs | 36.5, 36.3 | 17.6 / 13.6 / 19.4 / 18.3 | 21.0 |
+| the same, `banjo_deko3d_command_stage_poll_us = 0` | 37.1 | 17.3 / 13.5 / 19.4 / 18.2 | 20.8 |
+| `96939d41` (the CAS read and the two loops' yield), **old profile**, 2 runs | 33.8 (30), 34.6 (30) | 15.7 / 14.4 / 21.3 / 21.9 | 21.2 |
+| the same, `aw_guest_cas_same_reads = false` | 34.6 (30) | 15.8 / 14.1 / 21.1 / 21.3 | 20.8 |
+| the same, `aw_assist_spin_yield = false` | 32.9 (28) | 17.9 / 14.4 / 20.2 / 22.0 | 21.4 |
+
+1. **A build with changed functions and the old profile is slower, and says nothing about the change.** `96939d41`
+   is 3 fps under the build it is made from, and Renut's render thread, whose source is the same, costs 21.5 ms a
+   frame against 18.2 at the same draws (its functions come out other sizes: `FastDrawLocked` 46,364 bytes against
+   51,640). `docs/building.md` says it: a function changed since the instrumented build keeps no profile, and the
+   whole-program inlining moves with it. So the per-commit figures of this section are not gains or losses of the
+   commits; inside the one NRO the CAS key shows no difference, and the waiting loop's yield is +1 to +1.5 fps
+   (the main thread 17.9 to 15.7 ms a frame, its "ready, no core" 309 to 428 ms a second). **Every candidate needs
+   its own trained profile before its A B B A** (instrumented build, the loop's scenario once, `sw_pgo_merge.sh`,
+   the use build: about 50 minutes). The instrumented build of `e387785c` was being built when this was written;
+   the vperm, load and fused-conversion commits have no console figure yet.
+2. **Where the four cores go in the pod** (`r11-prof`, `70386154`, the stack sampler; ms of each second at 35.6 fps):
+   the skinning `sub_825BB460` alone is 623 (main 136, Server 95, the Workers 352, Backend 40): 17.5 ms a frame,
+   the largest single block, and it runs on every game thread because a waiting thread does jobs. Renut's render
+   thread 590, main 612, Server 474 (about 300 of it does not follow the frame rate), Workers 716, Backend 223, the
+   two Bink threads 192, Database 110, sound and XMA 120, Renut's stage and warm helpers on core 3 96.
+   **The system's own processes take 42 % of a core in the menus and 55 to 58 % in play** (400 less our threads
+   less each core's idle time): more than the Server's fixed part. Which process was not found; a probe NRO
+   (`hw/r11/sysload`, idle time per core and the process list with no game running) is written and was queued.
+3. **The job scan** (`sub_825E15D0`, 6.0 % of main's samples): its hot spot is the exclusive load and store of the
+   hint word for every empty queue, 37 a pass; SwitchMain's commit makes that a load. Workers 0 and 1 wait on the
+   job event with a 1 ms timeout (125 to 190 wakes a second each): not CPU.
+4. **TLB** (`banjo_tlb_test_s = 60`, `r11-a-6`): game memory is on 2 MB blocks and a miss costs nothing there
+   (scattered against grouped: +0.6, -0.9, +0.5, -1.2, +5.0, 0.0 ns by view). **The NRO's own code and data do
+   show a cost: text read +6.3, text run +4.5, read-only data +5.5, data and bss +6.3 ns**, although the log says
+   the code blocks are in place ("text 49,260 KB and read-only data 150,732 KB ... on a copy in line with 2 MB
+   blocks"). Not looked into.
+5. **Three of Bink's jump tables were generated too small** (`tools/switch_check.py`: 11 cases each at
+   `0x8271FF40`, `0x82722828`, `0x82723E94`; the switches had 8, 8 and 4, the rest trapped). That is the illegal
+   instruction of SwitchRender's PC run (`exception C000001D` in `sub_82722770`, a Bink thread, at the switch's
+   default): in the tree before its change, and it can stop the console's game the same way. Fixed in
+   `app/overrides.toml`, generated again; `switch_check`: 0 truncated. Not yet run.
