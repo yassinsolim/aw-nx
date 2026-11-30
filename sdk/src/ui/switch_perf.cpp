@@ -98,6 +98,7 @@ Result __real_svcArbitrateLock(u32 wait_tag, u32* tag_location, u32 self_tag);
 Result __real_svcArbitrateUnlock(u32* tag_location);
 Result __real_svcWaitSynchronization(s32* index, const Handle* handles, s32 handleCount, u64 timeout);
 Result __real_svcSendSyncRequest(Handle session);
+Result __real_svcSetThreadCoreMask(Handle handle, s32 preferred_core, u32 affinity_mask);  // threading_switch.cpp wraps it
 }
 
 // banjo-nx (as futari-nx): declared here rather than through rex/cvar.h (this file is built without fmt's include path).
@@ -187,6 +188,32 @@ constexpr u32 kWaitStatsBit = 1u << 31;
 std::atomic<u32> g_wait_modes{0};
 std::vector<std::string> g_boost_skip;  // switch_wake_boost_skip: name prefixes of threads never boosted
 bool WaitStatsOn() { return (g_wait_modes.load(std::memory_order_relaxed) & kWaitStatsBit) != 0; }
+
+// aw-nx (2026-11-30): with switch_wait_stats, every core's idle time over the report's interval. A core's idle count
+// can only be asked from that core, so the profiler thread (0x2A) visits each of the process's cores once a report.
+double g_core_idle_pct[4] = {-1.0, -1.0, -1.0, -1.0};
+void SampleCoresIdle() {
+  static u64 last_idle[4], last_at[4];
+  s32 preferred = -2;
+  u64 mask = 0, process_mask = 0;
+  if (R_FAILED(svcGetThreadCoreMask(&preferred, &mask, CUR_THREAD_HANDLE)) ||
+      R_FAILED(svcGetInfo(&process_mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)))
+    return;
+  for (int core = 0; core < 4; ++core) {
+    g_core_idle_pct[core] = -1.0;
+    if (!((process_mask >> core) & 1) || R_FAILED(__real_svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core)) ||
+        int(svcGetCurrentProcessorNumber()) != core)
+      continue;
+    u64 idle = 0;
+    if (R_FAILED(svcGetInfo(&idle, InfoType_IdleTickCount, INVALID_HANDLE, u64(core)))) continue;
+    const u64 at = armGetSystemTick();
+    if (last_at[core] != 0 && at > last_at[core])
+      g_core_idle_pct[core] = 100.0 * double(idle - last_idle[core]) / double(at - last_at[core]);
+    last_idle[core] = idle;
+    last_at[core] = at;
+  }
+  __real_svcSetThreadCoreMask(CUR_THREAD_HANDLE, preferred, u32(mask));
+}
 
 struct Slot {
   std::atomic<u32> handle{0};
@@ -1033,6 +1060,9 @@ void Report(u64 elapsed_ticks, u64 tick_freq, u64 counters_last[kCounterCount],
         last_at = at;
       }
     }
+    if (WaitStatsOn())  // aw-nx (2026-11-30): SampleCoresIdle
+      std::fprintf(f, "     cores idle: 0 %.1f%%, 1 %.1f%%, 2 %.1f%%, 3 %.1f%% (-1: not known)\n", g_core_idle_pct[0],
+                   g_core_idle_pct[1], g_core_idle_pct[2], g_core_idle_pct[3]);
   }
   // libnx calls: per second, with the ms per second the calling threads spend inside.
   {
@@ -1689,6 +1719,7 @@ void ProfilerMain(void*) {
       // races at the handheld clocks, stack sampling off, had a ~105 ms worst frame in 5 of 7 windows before the move and
       // 17-28 ms in every window after (different builds and drivers, not a same-build A/B). Its earlier long frames
       // every 10 s with screenshots were the test bot's own (sys-botbase's pixelPeek stalls the game ~250 ms a capture).
+      if (WaitStatsOn()) SampleCoresIdle();  // aw-nx (2026-11-30): at 0x2A still, so each core is reached at once
       s32 report_core = -2;
       u64 report_mask = 0;
       const int system_core = RexSwitchSystemCore();
@@ -1696,7 +1727,14 @@ void ProfilerMain(void*) {
                          R_SUCCEEDED(svcGetThreadCoreMask(&report_core, &report_mask, CUR_THREAD_HANDLE)) &&
                          R_SUCCEEDED(svcSetThreadCoreMask(CUR_THREAD_HANDLE, system_core, 1ull << system_core));
       svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3B);
-      Report(now - report_start, tick_freq, counters_last, kModes[mode_index].name);
+      // aw-nx (2026-11-30): the interval is from one report's reading of the counters to the next one's. It was from
+      // the end of a report to the start of the next, while the counters (frames, each thread's CPU time) ran through
+      // the report's own writing: 0.25 s of a 10 s report, and 1.3 s with the stack sampler on (it sorts and writes
+      // the samples), so every "fps" and "CPU %" was 2.7 % too high, and 13 % with the sampler: the whole of the
+      // "+12 % with the sampler on" (the renderer's own 10 s lines had 34.4 and 33.4 fps in those runs against 34.0
+      // and 34.8 without; 47 reports in 538 s instead of 53).
+      const u64 read_at = armGetSystemTick();
+      Report(read_at - report_start, tick_freq, counters_last, kModes[mode_index].name);
       if (moved) svcSetThreadCoreMask(CUR_THREAD_HANDLE, report_core, report_mask);
       svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2A);
       if (g_ab_active.load(std::memory_order_relaxed)) {
@@ -1707,7 +1745,7 @@ void ProfilerMain(void*) {
           g_ab_active.store(false, std::memory_order_relaxed);
         }
       }
-      report_start = armGetSystemTick();
+      report_start = read_at;
     }
   }
 }
