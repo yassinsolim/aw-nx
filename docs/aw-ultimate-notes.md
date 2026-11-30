@@ -1053,3 +1053,15 @@ read first and logged; under 30 % without a full-power charger the overclock is 
 not a whole number of refreshes now keeps its own clock and each frame goes at the refresh nearest to it (held 2
 and 1 refreshes in turn while the frame's work fits a refresh; a frame that ends after its refresh goes at once).
 Simulated (`frame work 10 to 24.5 ms: 40.0 fps`); the game menu offers 30, 40, 60, Off.
+
+**Left to run (the console went flat at 10:55, battery 1 % at 11:08, then off the network).** One overclocked run
+exists: CPU 1785.0 / GPU 921.6 MHz read back, **53.1 fps in the pod** (slowest 10 s 52; main 10.9, Server 10.0,
+Workers 13.4, render 13.0 ms a frame, GPU 16.5 ms; `r12-ocp-1`, five 10 s lines), and the stock run after it 38.4.
+The console had been on a hub port of about 2.5 W for 90 minutes; it went off seconds after the next overclock
+request. `e8994d22` (`hw/builds/e8994d22`, the same profile; `2bd08834` plus the battery check) is built and not yet
+run. With the console on a real charger and above 30 %: `bash hw/tools/oc12.sh` runs, 260 s each, 1785/921,
+1963/1075, both with MSAA off (the second with a 60 cap), a 40 cap at 1785/921, a 30 cap at stock, GPU 768 alone
+(the docked clocks), CPU 1785 alone, the whole-frame scale at 600 lines, and the fused conversion's verify run, then
+prints the frame-rate and pacing tables (`tools/tab11.py`, `tools/pace12.py`). Then promote: `python hw/nx.py put
+hw/builds/e8994d22/aw-rebase-ab.nro sdmc:/switch/aw-rebase/aw-rebase.nro` and read its hash back. The card still
+holds `70386154` in `sdmc:/switch/aw-rebase/` and `2bd08834` in `aw-rebase-ab/`.
