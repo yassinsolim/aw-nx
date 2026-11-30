@@ -1065,3 +1065,33 @@ run. With the console on a real charger and above 30 %: `bash hw/tools/oc12.sh` 
 prints the frame-rate and pacing tables (`tools/tab11.py`, `tools/pace12.py`). Then promote: `python hw/nx.py put
 hw/builds/e8994d22/aw-rebase-ab.nro sdmc:/switch/aw-rebase/aw-rebase.nro` and read its hash back. The card still
 holds `70386154` in `sdmc:/switch/aw-rebase/` and `2bd08834` in `aw-rebase-ab/`.
+
+**The runs, after the battery** (13:02 to 13:58, the console on a full-power charger, battery 46 to 87 %; `e8994d22`,
+pod, 260 s each, `r12-oc-*`, `r12-bat`; clocks as read back):
+
+| Clocks CPU / GPU MHz, keys | pod fps (slowest 10 s) | main / Server / Workers / render ms | GPU ms | 50th / 90th / 99th frame ms |
+|---|---|---|---|---|
+| 1020 / 460.8 (stock) | 39.5 (39) | 14.8 / 13.1 / 20.1 / 14.5 | 21.3 | |
+| 1020 / 768 (the docked GPU clock, in the hand) | 41.4 (40) | 14.2 / 12.6 / 20.1 / 14.2 | 16.5 | 23.3 / 36.3 / 45.9 |
+| 1785 / 921.6 | 53.4 (52) | 11.0 / 10.0 / 13.4 / 12.6 | 16.9 | 18.0 / 26.5 / 35.6 |
+| 1963.5 / 1075.2 | 53.7 (51); fall 41.8 (one line) | 10.9 / 9.8 / 12.5 / 12.5 | 16.8 | 18.1 / 25.6 / 35.3 |
+| 1785 / 921.6, MSAA off | 57.8 (55) | 10.3 / 9.2 / 12.5 / 11.6 | 13.7 | 16.6 / 24.6 / 32.9 |
+| 1785 / 768, MSAA off (see the fault below) | 57.2 (55) | 10.5 / 9.2 / 12.5 / 11.7 | 14.8 | 16.8 / 25.2 / 33.6 |
+| 1963.5 / 1075.2, MSAA off, 60 cap | 57.7 (55); fall 47.4 (one line) | 10.3 / 9.2 / 12.6 / 11.6 | 13.6 | 16.7 / 23.1 / 30.3 |
+| 1785 / 921.6, MSAA off, whole frame at 603 lines | 54.6 (53) | 10.2 / 8.3 / 11.4 / 10.5 | 11.1 | 17.6 / 28.8 / 37.3 |
+| 1785 / 921.6, MSAA off, 40 cap | 39.1 (37) | | 13.4 | 23.8 / 34.1 / 37.6 |
+| stock, 30 cap | 29.0 (27) | | 21.8 | 33.4 / 38.5 / 51.6 |
+
+1. **1785 / 921.6 with MSAA off is 55 to 58 fps in the pod**; 1963.5 / 1075.2 adds nothing over it there (53.7 against
+   53.4 with MSAA on, 57.7 against 57.8 off), and the memory clock stayed at 1331.2 in every run. The whole-frame
+   scale lowers the GPU's time (11.1 ms) and the frame rate with it (54.6): not the limit, and the HUD is scaled too.
+2. **The caps hold their rate**: 40 gives 39.1 (the limiter 880 ms a second), 30 gives 29.0, 60 gives 57.7 with a
+   shorter tail (99th 30.3 ms against 32.9). The stock 30 cap still has frames of 38 to 52 ms: the stock rate dips
+   under 30 in places.
+3. **A fault in the keys, not fixed**: a key left at 0 does not release that clock, so the run with only the CPU key
+   after the run with GPU 768 kept GPU 768 (the row above). Both released only when both keys are 0.
+4. **The fused conversion's verify run on the console** (`aw_renut_fused_convert_verify`, `r12-oc-10`): 550,046 streams
+   of 1,109,708,112 vertices compared against the element loops, 0 different. Stock with the verify on was 33.3 fps.
+
+On the console: `sdmc:/switch/aw-rebase/aw-rebase.nro` is `AW Rebase (test) switch build e8994d22 2026-11-30`,
+SHA-256 `dacd43f555175f50…8e3c3b92`, read back from the card (the same as `hw/builds/e8994d22`).
