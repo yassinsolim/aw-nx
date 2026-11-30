@@ -60,3 +60,33 @@
 # ends in a terminator and reads no register that is undefined at a function entry. The comment says
 # where the pointer is stored ("pointer at") or built ("built at", inside the code range).
 "0x8231CA78" = { }  # 7 instructions, pointer at 0x8201DFE4
+
+# SwitchRebase11 (2026-11-30): three of Bink's jump tables the generator sized too small (11 cases each: its switches had 8, 8
+# and 4 and trapped on the others: the PC run of SwitchRender, exception C000001D in sub_82722770). tools/switch_check.py.
+
+# sub_8271FE88: absolute table at 0x8271FF44, 11 cases (bound at 0x8271FF44); generated 8 cases (tools/switch_check.py)
+[[switch_tables]]
+address = 0x8271FF40
+register = 19
+labels = [
+    0x8271FF70, 0x8271FF98, 0x82720180, 0x82720368, 0x82720550, 0x82720738, 0x82720920, 0x82720B08,
+    0x82720CF0, 0x82720F24, 0x82721158,
+]
+
+# sub_82722770: absolute table at 0x8272282C, 11 cases (bound at 0x8272282C); generated 8 cases (tools/switch_check.py)
+[[switch_tables]]
+address = 0x82722828
+register = 20
+labels = [
+    0x82722858, 0x82722868, 0x827229F4, 0x82722B80, 0x82722D0C, 0x82722E98, 0x82723024, 0x827231B0,
+    0x8272333C, 0x827234EC, 0x8272369C,
+]
+
+# sub_82723DE8: absolute table at 0x82723E98, 11 cases (bound at 0x82723E98); generated 4 cases (tools/switch_check.py)
+[[switch_tables]]
+address = 0x82723E94
+register = 10
+labels = [
+    0x82723EC4, 0x82723ED8, 0x82723F28, 0x82723F78, 0x82723FC8, 0x82724018, 0x82724060, 0x827240B0,
+    0x82724100, 0x8272417C, 0x827241F8,
+]
