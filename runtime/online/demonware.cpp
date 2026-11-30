@@ -436,6 +436,36 @@ namespace
     // which closes "Fetching Online Profile"): social.cfg and
     // playlists.aggr. The others -- the message of the day, the fast file of
     // the day, the heat map -- are asked for once and done without.
+    //
+    // Advanced Warfare's title update 17 asks for them as social_tu20.cfg and
+    // playlists_tu20.aggr, and for nothing under the disc's names. Answered
+    // "no such file", it asks again every few seconds, and choosing Xbox Live
+    // ends in EXE_DEMONWARE_DISCONNECT: "The Call of Duty: Advanced Warfare
+    // service is not available at this time".
+    //
+    // Its aggregate is another version, 2 where the disc's is 1 (the test at
+    // 8245D020, the disc's at 8248FEB0; with 1 the title stops at "Couldn't
+    // decompress aggregate playlist file into buffer", 82466060), and its
+    // fourth word, the disc's spare, is how many recipes follow (82459DC0).
+    // The title copies those out, from the first one's start to the last
+    // one's end, without asking whether there is one: with none the length
+    // is the difference of two unset bounds, some gigabytes, and the copy
+    // runs over the title's own data (seen as "Attempted to overrun string
+    // in call to va()" from the sound streams, 823BFDD0). So it gets one
+    // recipe of no bytes; its table has room for fourteen.
+#if defined(AW_TITLE_TU17)
+    constexpr char kSocialFile[] = "social_tu20.cfg";
+    constexpr char kPlaylistsFile[] = "playlists_tu20.aggr";
+    constexpr uint16_t kAggregateVersion = 2;
+    constexpr size_t kAggregateRecipes = 1;
+    constexpr bool kAggregateCountsRecipes = true;
+#else
+    constexpr char kSocialFile[] = "social.cfg";
+    constexpr char kPlaylistsFile[] = "playlists.aggr";
+    constexpr uint16_t kAggregateVersion = 1;
+    constexpr size_t kAggregateRecipes = 256;
+    constexpr bool kAggregateCountsRecipes = false;
+#endif
 
     // social.cfg is `set <dvar> <number>` lines (823CCB20) that turn on what
     // the publisher's other servers carry. None of them is here, so each is
@@ -466,25 +496,34 @@ namespace
     }
 
     // The title takes its playlists only as playlists.aggr (8228B510): a header
-    // of big-endian 16-bit words -- 1, where the playlists start and their
-    // size, a spare, then where and how long each of the game-type recipes a
-    // playlist can name is (8228B790) -- and the playlists as a zlib stream,
-    // which it inflates into 0x3C000 bytes (8228B720). There are no recipes
-    // here, and all 256 a `recipe` line can name are given as empty, so that
+    // of big-endian 16-bit words -- the version (kAggregateVersion), where the
+    // playlists start and their size, a spare (title update 17 of Advanced
+    // Warfare: the number of recipes), then where and how long each of
+    // the game-type recipes a playlist can name is (8228B790) -- and the
+    // playlists as a zlib stream, which it inflates into 0x3C000 bytes
+    // (8228B720). There are no recipes
+    // here, and all 256 a `recipe` line can name are given as empty (the
+    // update's one too), so that
     // naming one reads nothing rather than the playlists as a recipe. The
     // stream is stored, not compressed: nothing else in the game needs a
     // compressor, and the list is small. The whole file must fit the title's
     // 0xF000 bytes; false when the text is too long for that.
     bool PlaylistAggregate(const Bytes& text, Bytes& file)
     {
-        constexpr size_t kRecipes = 256, kHeader = 8 + 4 * kRecipes, kLargest = 0xF000, kBlock = 0xFFFF;
+        constexpr size_t kHeader = 8 + 4 * kAggregateRecipes, kLargest = 0xF000, kBlock = 0xFFFF;
         constexpr size_t kStream = 2 + 5 + 4;   // zlib's header, one stored block's, the checksum
         if (text.empty() || text.size() > kBlock || kHeader + kStream + text.size() > kLargest) return false;
         const auto big16 = [&](size_t value) { file.push_back(uint8_t(value >> 8)); file.push_back(uint8_t(value)); };
         file.clear();
-        big16(1);
+        big16(kAggregateVersion);
         big16(kHeader);
         big16(kStream + text.size());
+        if (kAggregateCountsRecipes)
+        {
+            // Where the one recipe is: at the end of the header, and empty.
+            big16(kAggregateRecipes);
+            big16(kHeader);
+        }
         file.resize(kHeader, 0);
         file.push_back(0x78);   // deflate, a 32 KB window
         file.push_back(0x01);   // no dictionary; makes the pair a multiple of 31
@@ -506,12 +545,12 @@ namespace
 
     bool PublisherFile(const std::string& name, Bytes& bytes)
     {
-        if (name == "social.cfg")
+        if (name == kSocialFile)
         {
             bytes.assign(kSocial, kSocial + sizeof kSocial - 1);
             return true;
         }
-        if (name != "playlists.aggr") return false;
+        if (name != kPlaylistsFile) return false;
         const Bytes text = PlaylistText();
         if (PlaylistAggregate(text, bytes)) return true;
         LOGW("dw: the playlists are %zu bytes, more than the title takes; Find Game has nothing to offer", text.size());
@@ -535,7 +574,7 @@ namespace
         Listing listing(in);
         answer.note = listing.filter;
         if (!in.Ok()) { answer.error = kParamParseError; return; }
-        for (const char* name : { "playlists.aggr", "social.cfg" })
+        for (const char* name : { kPlaylistsFile, kSocialFile })
             if (Bytes bytes; PublisherFile(name, bytes)) listing.Add(name, 0, bytes.size(), answer);
     }
 

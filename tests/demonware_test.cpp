@@ -9,7 +9,11 @@
 //     from the folder of the player logged on and no other.
 //   * The publisher's files: social.cfg, and the playlists as the aggregate the
 //     title inflates -- checked by inflating it here, by the format and not by
-//     the code under test.
+//     the code under test -- under the names the executable asks for: Advanced
+//     Warfare's title update 17 (AW_TITLE_TU17, demonware-aw17-test) asks for
+//     social_tu20.cfg and playlists_tu20.aggr and gets nothing for the disc's,
+//     and its aggregate counts its recipes, of which there must be one: the
+//     title copies from the first to the last without asking (82459DC0).
 //   * Bytes that are not the protocol: a stream that does not open as one, a
 //     length no message has and an encrypted message end the connection; a
 //     task whose parameters are cut short or name a path is refused, and
@@ -30,6 +34,18 @@
 
 namespace fs = std::filesystem;
 using Bytes = std::vector<uint8_t>;
+
+#if defined(AW_TITLE_TU17)
+constexpr char kSocialFile[] = "social_tu20.cfg", kPlaylistsFile[] = "playlists_tu20.aggr";
+constexpr char kOtherSocialFile[] = "social.cfg", kOtherPlaylistsFile[] = "playlists.aggr";
+constexpr char kTestDirectory[] = "mw2-demonware-aw17-test";
+constexpr size_t kAggregateVersion = 2;   // the first word of its playlists_tu20.aggr
+#else
+constexpr char kSocialFile[] = "social.cfg", kPlaylistsFile[] = "playlists.aggr";
+constexpr char kOtherSocialFile[] = "social_tu20.cfg", kOtherPlaylistsFile[] = "playlists_tu20.aggr";
+constexpr char kTestDirectory[] = "mw2-demonware-test";
+constexpr size_t kAggregateVersion = 1;
+#endif
 
 namespace
 {
@@ -69,6 +85,16 @@ namespace
 
 online::Service* online::Get() { return g_relay; }
 bool online::Live() { return true; }
+#if defined(AW_TITLE_MP)
+#include "kernel/kernel.h"
+// Advanced Warfare's matchmaking asks the kernel for the console's address,
+// marks a found host's with the peer it came from and keeps the sessions'
+// lag; none of it is under test here.
+void kernel::TitleXnAddr(void* out36) { std::memset(out36, 0, 36); }
+void kernel::SetXnAddrPeer(void*, uint64_t) {}
+void kernel::NoteSessionLag(const void*, uint32_t) {}
+void kernel::ForgetSessionLags() {}
+#endif
 
 namespace
 {
@@ -195,7 +221,7 @@ namespace
 
         // The same stream a byte at a time gives the same answers.
         Bytes parameters;
-        String(parameters, "social.cfg");
+        String(parameters, kSocialFile);
         Bytes stream = kHello;
         stream.insert(stream.end(), logon.begin(), logon.end());
         const Bytes task = Task(10, 7, parameters, true);
@@ -302,9 +328,29 @@ namespace
         if (size + 6 != reply.objects.size() || size > 0xF000) return {};
         const auto big16 = [&](size_t at) { return size_t(file[at] << 8 | file[at + 1]); };
         const size_t offset = big16(2), length = big16(4);
-        if (big16(0) != 1 || offset + length != size || offset < 8 + 4 * 256) return {};
+        if (big16(0) != kAggregateVersion || offset + length != size) return {};
+#if defined(AW_TITLE_TU17)
+        // The update's fourth word counts the recipes, and the title copies
+        // the bytes from the lowest start to the highest end into 0x1000
+        // bytes, its bounds unset (the end of its 0xF000 bytes, and nothing)
+        // when there is no recipe: at least one, at most the fourteen its
+        // table holds, all inside the file.
+        const size_t recipes = big16(6);
+        if (recipes < 1 || recipes > 14 || offset < 8 + 4 * recipes) return {};
+        size_t first = 0xF000, last = 0;
+        for (size_t recipe = 0; recipe < recipes; recipe++)
+        {
+            const size_t start = big16(8 + 4 * recipe), end = start + big16(10 + 4 * recipe);
+            if (start < 8 + 4 * recipes || end > size) return {};
+            if (start < first) first = start;
+            if (end > last) last = end;
+        }
+        if (last != first) return {};   // every recipe is empty
+#else
+        if (offset < 8 + 4 * 256) return {};
         for (size_t at = 8; at < offset; at++)
             if (file[at]) return {};   // every recipe is empty
+#endif
         Bytes text;
         if (!Inflate(file + offset, length, text)) return {};
         return std::string(text.begin(), text.end());
@@ -314,14 +360,14 @@ namespace
     {
         auto lobby = LoggedOn(files);
         Bytes name;
-        String(name, "social.cfg");
+        String(name, kSocialFile);
         Reply reply = Ask(*lobby, 10, 7, name);
         const std::string social(reply.objects.begin(), reply.objects.end());
         Check(reply.whole && reply.error == 0 && reply.results == 1 && social.find("set facebook_active 0\n") != std::string::npos,
-              "social.cfg is served");
+              std::string(kSocialFile) + " is served");
 
         name.clear();
-        String(name, "playlists.aggr");
+        String(name, kPlaylistsFile);
         Check(Playlists(Ask(*lobby, 10, 7, name)) == std::string(reinterpret_cast<const char*>(kPlaylists), kPlaylistsSize),
               "without a relay the playlists are the build's, as the aggregate the title inflates");
 
@@ -338,6 +384,16 @@ namespace
         String(name, "motd-english.txt");
         reply = Ask(*lobby, 10, 7, name);
         Check(reply.whole && reply.error == 1000, "a publisher's file nothing here has is BD_NO_FILE");
+
+        // The other executable's names: each asks for its own, and for nothing
+        // under the other's.
+        for (const char* other : { kOtherSocialFile, kOtherPlaylistsFile })
+        {
+            name.clear();
+            String(name, other);
+            reply = Ask(*lobby, 10, 7, name);
+            Check(reply.whole && reply.error == 1000, std::string(other) + " is not this executable's and is BD_NO_FILE");
+        }
 
         reply = Ask(*lobby, 12, 6, {});
         Check(reply.whole && reply.error == 0 && reply.results == 1 && reply.objects.size() == 5 && reply.objects[0] == 8,
@@ -394,7 +450,7 @@ namespace
 
 int main()
 {
-    const fs::path root = fs::temp_directory_path() / "mw2-demonware-test";
+    const fs::path root = fs::temp_directory_path() / kTestDirectory;
     std::error_code ec;
     fs::remove_all(root, ec);
     const fs::path files = root / "online" / "user";

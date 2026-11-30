@@ -119,6 +119,16 @@ add_executable(demonware-test
     "${MW2_RUNTIME}/kernel/durable.cpp")
 target_include_directories(demonware-test PRIVATE "${MW2_RUNTIME}" "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
 add_test(NAME demonware COMMAND demonware-test)
+# The same as Advanced Warfare's title update 17 builds it, which asks for the
+# publisher's files under names of its own (social_tu20.cfg,
+# playlists_tu20.aggr).
+add_executable(demonware-aw17-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/demonware_test.cpp"
+    "${MW2_RUNTIME}/online/demonware.cpp"
+    "${MW2_RUNTIME}/kernel/durable.cpp")
+target_include_directories(demonware-aw17-test PRIVATE "${MW2_RUNTIME}" "${CMAKE_CURRENT_SOURCE_DIR}/stubs")
+target_compile_definitions(demonware-aw17-test PRIVATE AW_TITLE_MP=1 AW_TITLE_TU17=1)
+add_test(NAME demonware-aw17 COMMAND demonware-aw17-test)
 
 # ---- the pipeline cache between runs ---------------------------------------
 # Whether the driver's pipeline cache is kept for the next run, by GPU and Mali
@@ -142,5 +152,6 @@ if(WIN32)
     target_link_options(volume-test PRIVATE -static)
     target_link_options(version-test PRIVATE -static)
     target_link_options(demonware-test PRIVATE -static)
+    target_link_options(demonware-aw17-test PRIVATE -static)
     target_link_options(pipeline-cache-test PRIVATE -static)
 endif()

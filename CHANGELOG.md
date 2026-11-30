@@ -5,6 +5,20 @@ port's changes, which this fork shares its runtime with, are in
 [docs/CHANGELOG-android.md](docs/CHANGELOG-android.md) and in
 [aw-recomp](https://github.com/yassinsolim/aw-recomp/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+- **Xbox LIVE with title update 17 (`awmp17.nro`) ended in "The Call of Duty:
+  Advanced Warfare service is not available at this time" about a minute after
+  the menu opened** (`EXE_DEMONWARE_DISCONNECT` in the log). The updated
+  multiplayer asks for its playlists and settings under other names than the
+  disc's (`playlists_tu20.aggr`, `social_tu20.cfg`) and reads another version of
+  the playlist file, which counts its recipes and must hold at least one; the
+  stand-in for the publisher's servers answered only the disc's
+  (`runtime/online/demonware.cpp`, `tests/demonware_test.cpp` built both ways).
+  The disc's multiplayer (`awmp.nro`) is unchanged. **To get it**, `git pull`
+  and build `awmp17.nro` again (the runtime only: the recompiled code is kept),
+  then copy it over the one in `sdmc:/aw-nx/bin/`.
+
 ## 0.3.0
 
 Smoother: sound without gaps, no freezes where something new comes into view
