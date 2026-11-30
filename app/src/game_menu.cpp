@@ -43,6 +43,7 @@ struct BlurPlFontData {
 uint32_t plInitialize(int service_type);
 uint32_t plGetSharedFontByType(BlurPlFontData* font, int shared_font_type);
 int RexSwitchApplyFourCoreMode(int on);  // threading_switch.cpp: the forwarder's NPDM written or removed
+void RexSwitchPerformanceMode(int on);   // sdk/src/ui/switch_sysclk.cpp: Performance mode from now on
 }
 #endif
 
@@ -391,6 +392,10 @@ std::vector<Setting> MakeSettings(const std::string& file) {
   add(T_LANGUAGE, "language", true, languages, 0, Tr(H_LANGUAGE));
   add(T_FRAMERATE, "frame_cap", false, {Q("30 fps", "30"), Q("40 fps", "40"), Q("60 fps", "60"), Q(Tr(C_OFF), "Off")}, 0,
       Tr(H_FRAMERATE));
+#if REX_PLATFORM_SWITCH
+  // aw-nx (2026-11-30, the owner approved it as an option): Performance mode, off by default; live (Apply).
+  add(T_PERFORMANCE, "switch_performance_mode", false, on_off(), 1, Tr(H_PERFORMANCE));
+#endif
   add(T_HANDHELD, "banjo_renut_render_height_handheld", false,
       {C("960x540", "540", "540"), C("1024x576", "576", "576"), C("1088x612", "612", "612"),
        C("1152x648", "648", "648"), C("1216x684", "684", "684"), C("1280x720", "720", "720")},
@@ -800,6 +805,13 @@ void GameMenuDialog::Apply(Setting& s) {
     imgui_drawer()->RequestFontRebuild();
     return;
   }
+#if REX_PLATFORM_SWITCH
+  if (s.key == "switch_performance_mode") {  // the clocks and MSAA now; refused: performance_notice.h says so
+    rex::cvar::SetFlagByName(s.key, c.raw);
+    RexSwitchPerformanceMode(c.raw == "true");
+    return;
+  }
+#endif
   if (s.key == "input_menu_combo") {  // the driver's own copy (the key's string is read at start only), and the key
     rex::cvar::SetFlagByName(s.key, c.raw);  // (the row reads it back at the next opening: the first test showed the old)
 #if REX_PLATFORM_SWITCH

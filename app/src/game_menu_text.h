@@ -22,6 +22,9 @@ enum MenuText : int {
   T_DYN_HANDHELD, T_DYN_DOCKED, H_DYN_HANDHELD, H_DYN_DOCKED,
   // aw-nx (2026-11-29): the vibration strength's choices (T_RUMBLE is its row)
   C_LOW, C_MEDIUM, C_HIGH,
+  // aw-nx (2026-11-30): Performance mode: its row and help, and the lines shown on screen when it changes or is
+  // refused (performance_notice.h)
+  T_PERFORMANCE, H_PERFORMANCE, N_PERFORMANCE_ON, N_PERFORMANCE_OFF, N_PERFORMANCE_BATTERY, N_PERFORMANCE_NO_SYSMODULE,
   kMenuTextCount
 };
 
@@ -84,6 +87,16 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "On: the 3D image on the TV goes between %d and %d lines, lower while the GPU is busy. Off: the fixed docked "
         "resolution.",
         "Low", "Medium", "High",
+        "Performance mode",
+        "On: a higher frame rate. The console's processor and graphics chip run faster (CPU 1785 MHz, GPU 921 MHz) "
+        "and MSAA is off while it is on. Warning: more heat and battery use. Not given under 30 % battery unless on a "
+        "full-power charger. Off: the console's own clocks and your MSAA setting. Needs sys-clk or Horizon OC.",
+        "Performance mode on: CPU 1785 MHz, GPU 921 MHz, MSAA off. More heat and battery use.",
+        "Performance mode off: the console's own clocks, your MSAA setting.",
+        "Performance mode refused: battery under 30 %. Plug in a full-power charger. Running at the console's own "
+        "clocks.",
+        "Performance mode refused: no clock sysmodule (sys-clk or Horizon OC) answers. Running at the console's own "
+        "clocks.",
     },
     {  // French
         "Paramètres", "Succès", "Commandes J%d",

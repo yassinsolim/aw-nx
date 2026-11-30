@@ -1438,6 +1438,7 @@ struct TicOverlay {
       const bool docked = rex::ui::switch_saltynx::BaseMode(docked_real);
       rex::ui::switch_sysclk::FollowMode(docked, docked_real);
     }
+    rex::ui::switch_sysclk::Poll();  // aw-nx (2026-11-30): an overclock that is wanted, against the battery (60 s)
     /*
      * The memory clock is watched here too. It is outside the if above on purpose: the
      * system raises the EMC right after we request the GPU profile, that is, during

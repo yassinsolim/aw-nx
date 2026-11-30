@@ -35,6 +35,7 @@
 #include <thread>
 
 #include <rex/platform.h>
+#include <rex/ui/switch_sysclk.h>  // aw-nx (2026-11-30): PerformanceActive
 
 #if REX_PLATFORM_SWITCH
 #include <pthread.h>
@@ -1980,6 +1981,10 @@ uint32_t FurShellPercent() { return uint32_t(REXCVAR_GET(banjo_renut_fur_shells_
 uint32_t PortraitFurShellPercent() { return uint32_t(REXCVAR_GET(banjo_renut_portrait_fur_shells_percent)); }
 uint32_t PortraitMsaaSamples() { return uint32_t(REXCVAR_GET(banjo_renut_portrait_msaa_samples)); }
 uint32_t MsaaLevel() {
+  // aw-nx (2026-11-30): Performance mode, while the console gives it: MSAA off; msaa_level keeps the player's choice
+  // for when the mode goes off (off the Switch: never).
+  if (rex::ui::switch_sysclk::PerformanceActive())
+    return 1u;
   const int32_t level = REXCVAR_GET(msaa_level);
   return level >= 4 ? 4u : level >= 2 ? 2u : 1u;
 }

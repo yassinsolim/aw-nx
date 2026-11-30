@@ -50,6 +50,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 
 /* This object is compiled separately (rexglue_switch_startup) and has no fmt: warnings go to stderr. */
 
@@ -96,6 +97,21 @@ bool g_applied = false;             // we are forcing the clocks of a mode that 
 bool g_applied_docked = false;   // and in which direction (true docked, false handheld)
 bool g_set[kModules] = {false, false, false};  // which modules WE have changed
 std::atomic<int> g_enabled{0};  // off by default: this raises the clocks, which must be requested explicitly
+
+// aw-nx (2026-11-30): the keys' clocks and Performance mode (the header). g_mutex: the game menu (the UI thread) and
+// the once-a-second thread both get here.
+constexpr unsigned kPerformanceMhz[2] = {1785, 921};  // CPU, GPU (921.6 as the sysmodule's table has it)
+std::mutex g_mutex;
+bool g_configured = false;
+char g_flag_path[512] = "";
+unsigned g_key_mhz[2] = {0, 0};   // switch_overclock_cpu_mhz / _gpu_mhz
+unsigned g_left_mhz[2] = {0, 0};  // what the flag file says a session before this one asked for
+unsigned g_now_mhz[2] = {0, 0};   // what this session holds (0: nothing)
+bool g_performance_wanted = false;
+bool g_refused = false;           // the battery refused it last time: 35 % to give it again
+u64 g_checked_tick = 0;
+int g_test_battery = 0;           // a test's battery (Configure): 0 the console's; P from the start, -P after it
+std::atomic<int> g_performance_state{kPerformanceOff};
 
 Result RequestProfiles(uint64_t tid, ProfilesList* output) {
   return serviceDispatchIn(&g_service, kOrderProfiles, tid,
@@ -356,6 +372,9 @@ void Drop() {
     if (g_set[m]) {
       PutOverride(m, 0);
       g_set[m] = false;
+      if (m < 2) {
+        g_now_mhz[m] = 0;  // the keys' or Performance mode's: asked for again at the next Poll if still wanted
+      }
       any = true;
     }
   }
@@ -368,6 +387,118 @@ void Drop() {
 __attribute__((destructor)) void OnExit() {
   if (g_open) {
     Drop();
+    if (g_flag_path[0]) {
+      std::remove(g_flag_path);  // nothing is left set
+    }
+  }
+}
+
+}  // namespace
+
+namespace {
+
+void WriteFlag() {
+  if (!g_flag_path[0]) {
+    return;
+  }
+  if (!g_now_mhz[0] && !g_now_mhz[1]) {
+    std::remove(g_flag_path);
+    return;
+  }
+  if (FILE* f = std::fopen(g_flag_path, "w")) {
+    std::fprintf(f, "%u %u\n", g_now_mhz[0], g_now_mhz[1]);
+    std::fclose(f);
+  }
+}
+
+// The clocks wanted now against the ones held; g_mutex held. `first`: the start (every wanted clock is asked for
+// whatever the flag says, and what a session before left that is not wanted is released).
+void UpdateLocked(bool first) {
+  g_checked_tick = armGetSystemTick();
+  const bool any = g_performance_wanted || g_key_mhz[0] || g_key_mhz[1];
+  // The battery first (2026-11-30: the console went off seconds after an overclock was asked for, on a hub that
+  // charged it at about 2.5 W for 90 minutes; taken for a flat battery). Below 30 % without a charger that gives
+  // enough power the overclock is not asked for: stock clocks, and the line says why.
+  bool low = false;
+  if ((any || first) && R_SUCCEEDED(psmInitialize())) {
+    u32 percent = 100;
+    PsmChargerType charger = PsmChargerType_Unconnected;
+    const bool known = R_SUCCEEDED(psmGetBatteryChargePercentage(&percent)) && R_SUCCEEDED(psmGetChargerType(&charger));
+    psmExit();
+    if (g_test_battery > 0 || (g_test_battery < 0 && !first)) {
+      percent = u32(g_test_battery > 0 ? g_test_battery : -g_test_battery);
+      charger = PsmChargerType_Unconnected;
+      std::fprintf(stderr, "[clocks] TEST: the battery taken as %u %% with no charger (switch_overclock_test_battery)\n",
+                   (unsigned)percent);
+    }
+    low = known && percent < (g_refused ? 35u : 30u) && charger != PsmChargerType_EnoughPower;
+    if (first || low != g_refused) {
+      std::fprintf(stderr, "[clocks] battery %u %%, charger %d (0 none, 1 enough power, 2 low power, 3 not supported)%s\n",
+                   (unsigned)percent, int(charger), known ? "" : " [not read]");
+    }
+  }
+  unsigned target[2] = {0, 0};
+  int state = kPerformanceOff;
+  if (any && low) {
+    if (!g_refused) {
+      Warning("[clocks] overclock not asked for: the battery is under 30 % and no charger gives enough power");
+    }
+    if (g_performance_wanted) {
+      state = kPerformanceRefusedBattery;
+    }
+  } else if (g_performance_wanted) {
+    target[0] = kPerformanceMhz[0];
+    target[1] = kPerformanceMhz[1];
+    state = kPerformanceOn;
+  } else {
+    target[0] = g_key_mhz[0];
+    target[1] = g_key_mhz[1];
+  }
+  g_refused = any && low;
+  bool changed = false;
+  for (unsigned m = 0; m < 2; ++m) {
+    const char* const name = m ? "GPU" : "CPU";
+    if (target[m]) {
+      if (!first && g_now_mhz[m] == target[m]) {
+        continue;
+      }
+      if (!Open()) {
+        break;
+      }
+      const Result rc = PutOverride(m, target[m] * 1000000u);
+      if (R_SUCCEEDED(rc)) {
+        g_set[m] = true;  // released by Drop when the game exits cleanly
+        g_now_mhz[m] = target[m];
+        changed = true;
+      }
+      std::fprintf(stderr, "[clocks] asked the sysmodule for %s %u MHz: result 0x%X\n", name, target[m], (unsigned)rc);
+    } else if (g_now_mhz[m] || (first && g_left_mhz[m])) {
+      // A clock on its own (2026-11-30: a key left at 0 kept the clock of the session before; both were released only
+      // when both keys were 0).
+      if (!Open()) {
+        break;
+      }
+      const Result rc = PutOverride(m, 0);
+      std::fprintf(stderr, "[clocks] %s released (%s): result 0x%X\n", name,
+                   g_now_mhz[m] ? "held by this session" : "left set by a session before this one", (unsigned)rc);
+      g_set[m] = false;
+      g_now_mhz[m] = 0;
+      changed = true;
+    }
+  }
+  if (state == kPerformanceOn && !g_open) {
+    state = kPerformanceRefusedNoSysmodule;
+  }
+  if (changed || first) {
+    WriteFlag();
+  }
+  if (state != g_performance_state.load(std::memory_order_relaxed)) {
+    std::fprintf(stderr, "[clocks] Performance mode: %s\n",
+                 state == kPerformanceOn ? "on (CPU 1785, GPU 921 MHz asked for; MSAA off)"
+                 : state == kPerformanceRefusedBattery ? "refused (the battery): stock clocks, the MSAA setting kept"
+                 : state == kPerformanceRefusedNoSysmodule ? "refused (no clock sysmodule): stock clocks"
+                 : "off");
+    g_performance_state.store(state, std::memory_order_relaxed);
   }
 }
 
@@ -378,6 +509,7 @@ void FollowMode(bool effective_docked, bool docked_real) {
   // (console in the dock and Reverse-NX on "Fake Handheld") left everything untouched and the
   // sysmodule kept the docked column, that is, GPU 768 MHz and memory 1600. It acts whenever the
   // effective mode and the real one differ.
+  std::lock_guard<std::mutex> lock(g_mutex);
   const bool want =
       g_enabled.load(std::memory_order_relaxed) != 0 && effective_docked != docked_real;
   if (want == g_applied && (!want || effective_docked == g_applied_docked)) {
@@ -398,57 +530,51 @@ void FollowMode(bool effective_docked, bool docked_real) {
 }
 
 void Enable(bool enabled) {
+  std::lock_guard<std::mutex> lock(g_mutex);
   g_enabled.store(enabled ? 1 : 0, std::memory_order_relaxed);
   if (!enabled && g_applied) {
     Drop();
   }
 }
 
-// aw-nx (2026-11-30, the owner's overclock profiles): see the header.
-void SetManual(unsigned cpu_mhz, unsigned gpu_mhz) {
-  // The battery first (2026-11-30: the console went off seconds after an overclock was asked for, on a hub that
-  // charged it at about 2.5 W for 90 minutes; taken for a flat battery). Below 30 % without a charger that gives
-  // enough power the overclock is not asked for: stock clocks, and the line says why.
-  if (R_SUCCEEDED(psmInitialize())) {
-    u32 percent = 100;
-    PsmChargerType charger = PsmChargerType_Unconnected;
-    const bool known = R_SUCCEEDED(psmGetBatteryChargePercentage(&percent)) && R_SUCCEEDED(psmGetChargerType(&charger));
-    psmExit();
-    std::fprintf(stderr, "[clocks] battery %u %%, charger %d (0 none, 1 enough power, 2 low power, 3 not supported)%s\n",
-                 (unsigned)percent, int(charger), known ? "" : " [not read]");
-    if ((cpu_mhz || gpu_mhz) && known && percent < 30 && charger != PsmChargerType_EnoughPower) {
-      Warning("[clocks] overclock not asked for: the battery is under 30 % and no charger gives enough power");
-      return;
+// aw-nx (2026-11-30, the owner's overclock profiles and Performance mode): see the header.
+void Configure(const char* flag_path, unsigned cpu_key_mhz, unsigned gpu_key_mhz, bool performance_mode,
+               int test_battery) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  std::snprintf(g_flag_path, sizeof(g_flag_path), "%s", flag_path ? flag_path : "");
+  if (FILE* f = g_flag_path[0] ? std::fopen(g_flag_path, "r") : nullptr) {
+    if (std::fscanf(f, "%u %u", &g_left_mhz[0], &g_left_mhz[1]) != 2) {
+      g_left_mhz[0] = g_left_mhz[1] = 1;  // a flag that does not say which: both
     }
+    std::fclose(f);
   }
-  if (!cpu_mhz && !gpu_mhz) {
-    return;  // stock: the battery line only
-  }
-  if (!Open()) {
-    return;
-  }
-  const uint32_t hz[2] = {cpu_mhz * 1000000u, gpu_mhz * 1000000u};
-  for (unsigned m = 0; m < 2; ++m) {
-    if (!hz[m]) {
-      continue;
-    }
-    const Result rc = PutOverride(m, hz[m]);
-    if (R_SUCCEEDED(rc)) {
-      g_set[m] = true;  // released by Drop when the game exits cleanly
-    }
-    std::fprintf(stderr, "[clocks] asked the sysmodule for %s %u MHz: result 0x%X\n", m ? "GPU" : "CPU",
-                 hz[m] / 1000000u, (unsigned)rc);
-  }
+  g_key_mhz[0] = cpu_key_mhz;
+  g_key_mhz[1] = gpu_key_mhz;
+  g_performance_wanted = performance_mode;
+  g_test_battery = test_battery;
+  g_configured = true;
+  UpdateLocked(true);
 }
 
-void ReleaseManual() {
-  if (!Open()) {
+void SetPerformanceMode(bool on) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_configured || on == g_performance_wanted) {
     return;
   }
-  PutOverride(0, 0);
-  PutOverride(1, 0);
-  g_set[0] = g_set[1] = false;
-  Warning("[clocks] the overclock a session before this one left set is released");
+  g_performance_wanted = on;
+  UpdateLocked(false);
+}
+
+int GetPerformanceState() { return g_performance_state.load(std::memory_order_relaxed); }
+
+void Poll() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_configured || !(g_performance_wanted || g_key_mhz[0] || g_key_mhz[1])) {
+    return;  // stock: nothing is read
+  }
+  if (armGetSystemTick() - g_checked_tick >= 60 * armGetSystemTickFreq()) {
+    UpdateLocked(false);
+  }
 }
 
 }  // namespace rex::ui::switch_sysclk
@@ -457,12 +583,13 @@ extern "C" void RexSwitchClocksReverseEnable(int enabled) {
   rex::ui::switch_sysclk::Enable(enabled != 0);
 }
 
-extern "C" void RexSwitchClocksManual(unsigned cpu_mhz, unsigned gpu_mhz) {
-  rex::ui::switch_sysclk::SetManual(cpu_mhz, gpu_mhz);
+extern "C" void RexSwitchClocksConfigure(const char* flag_path, unsigned cpu_key_mhz, unsigned gpu_key_mhz,
+                                         int performance_mode, int test_battery) {
+  rex::ui::switch_sysclk::Configure(flag_path, cpu_key_mhz, gpu_key_mhz, performance_mode != 0, test_battery);
 }
 
-extern "C" void RexSwitchClocksRelease(void) {
-  rex::ui::switch_sysclk::ReleaseManual();
-}
+extern "C" void RexSwitchPerformanceMode(int on) { rex::ui::switch_sysclk::SetPerformanceMode(on != 0); }
+
+extern "C" int RexSwitchPerformanceState(void) { return rex::ui::switch_sysclk::GetPerformanceState(); }
 
 #endif  // REX_PLATFORM_SWITCH

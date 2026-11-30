@@ -225,8 +225,9 @@ REXCVAR_DEFINE_BOOL(banjo_gpu_boost, true, "Banjo/Enhancements",
                     "reverted); docked: nothing")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // aw-nx (2026-11-30, the owner: 50 to 60 fps): overclock profiles through the clock sysmodule already on the console
-// (sys-clk or Horizon OC's hoc:clk; renut_app.h OnPreSetup, sdk/src/ui/switch_sysclk.cpp SetManual). Exact: clocks, not
-// settings. 0: nothing is asked (stock, the default). The report's `clocks:` line reads back what the console runs at.
+// (sys-clk or Horizon OC's hoc:clk; renut_app.h OnPreSetup, sdk/src/ui/switch_sysclk.cpp Configure). Exact: clocks, not
+// settings. 0: nothing is asked (stock, the default), and that clock is released on its own if a session before this
+// one left it set. The report's `clocks:` line reads back what the console runs at.
 REXCVAR_DEFINE_INT32(switch_overclock_cpu_mhz, 0, "Banjo/Enhancements",
                      "Switch: the CPU clock asked of the console's clock sysmodule (sys-clk, Horizon OC), in MHz: 1224, "
                      "1581, 1785, 1963 (above 1785 needs an overclock loader). 0: stock (1020), nothing asked. More "
@@ -238,6 +239,20 @@ REXCVAR_DEFINE_INT32(switch_overclock_gpu_mhz, 0, "Banjo/Enhancements",
                      "(the sysmodule's limits by mode and charger apply). 0: stock (handheld 460, docked 768), nothing "
                      "asked")
     .range(0, 1600)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// aw-nx (2026-11-30, the owner approved it as an option): Performance mode, the game menu's row. While on and given:
+// CPU 1785 / GPU 921 MHz (over the two keys above) and MSAA off whatever msaa_level says (banjo_renut_tuning.cpp
+// MsaaLevel; the file's msaa_level is not written, so off gives the player's MSAA back). Not given under 30 % battery
+// without a full-power charger: stock clocks, the player's MSAA and a line on screen (performance_notice.h). Live.
+REXCVAR_DEFINE_BOOL(switch_performance_mode, false, "Banjo/Enhancements",
+                    "Switch: Performance mode: CPU 1785 MHz and GPU 921 MHz asked of the console's clock sysmodule "
+                    "(sys-clk, Horizon OC) and MSAA off while on. More heat and battery use. Refused under 30 % "
+                    "battery unless on a full-power charger. false: stock clocks and the msaa_level setting");
+// A test's key, never a player's: the battery guard seen without a flat battery.
+REXCVAR_DEFINE_INT32(switch_overclock_test_battery, 0, "Banjo/Enhancements",
+                     "Test only: the battery the overclock guard takes, with no charger: P (1 to 100) from the start, "
+                     "-P from the first reading after the start (60 s). 0: the console's own battery and charger")
+    .range(-100, 100)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // Measurement-only work that costs time during play; the "enhancement" is turning it off (play config: false).
 REXCVAR_DECLARE(bool, masseffect_native_diag_reuse);      // CPU: content fingerprints of every new texture (ring)

@@ -21,6 +21,7 @@
 #include "profiler/profiler.h"
 #include "profiler/profiler_overlay.h"
 #include "game_menu.h"  // blur-nx (2026-11-18): the game menu (A+B+X+Y+L+R, F8)
+#include "performance_notice.h"  // aw-nx (2026-11-30): Performance mode's line on screen
 #include "shader_prep_screen.h"  // S4ep2-XBLA-nx: the "Preparing shaders" screen (s4ep2_prepare_shaders_list)
 #include "me/me_native_system.h"
 // banjo-nx (2026-10-16): Renut's Direct3D-level renderer, the boot choice banjo_renderer = "renut"
@@ -45,7 +46,6 @@ void Enable();  // blur-nx (2026-11-17, #220; renut-ultimate port 151): src/blur
 //#include <rex/discord_rpc.h>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <string>
 
@@ -64,6 +64,8 @@ REXCVAR_DECLARE(bool, masseffect_nvk_cache_per_stage);
 REXCVAR_DECLARE(bool, banjo_gpu_boost);
 REXCVAR_DECLARE(int32_t, switch_overclock_cpu_mhz);  // cpu/banjo_enhancements.cpp
 REXCVAR_DECLARE(int32_t, switch_overclock_gpu_mhz);
+REXCVAR_DECLARE(bool, switch_performance_mode);
+REXCVAR_DECLARE(int32_t, switch_overclock_test_battery);
 #if BANJO_RENUT_RENDERER
 REXCVAR_DECLARE(bool, banjo_renut_linked_stages);  // renut_engine/gpu/banjo_renut_tuning.cpp
 #endif
@@ -72,8 +74,9 @@ REXCVAR_DECLARE(bool, banjo_gpu_zcull_greater);
 extern "C" {
 void RexSwitchApmRequestGpuMhz(int mhz);  // sdk/src/ui/switch_apm.cpp
 void RexSwitchApmApply(void);
-void RexSwitchClocksManual(unsigned cpu_mhz, unsigned gpu_mhz);  // sdk/src/ui/switch_sysclk.cpp
-void RexSwitchClocksRelease(void);
+// sdk/src/ui/switch_sysclk.cpp
+void RexSwitchClocksConfigure(const char* flag_path, unsigned cpu_key_mhz, unsigned gpu_key_mhz, int performance_mode,
+                              int test_battery);
 }
 #endif
 
@@ -148,6 +151,11 @@ public:
         // CPU/GPU profiler window ported from UnleashedRecomp (F5 / banjo_show_profiler).
         profiler_dialog_ = std::make_unique<ProfilerOverlayDialog>(drawer);
         drawer->AddDialog(profiler_dialog_.get());
+#if REX_PLATFORM_SWITCH
+        // aw-nx (2026-11-30): Performance mode on, off or refused: a line on screen for a few seconds.
+        performance_notice_ = std::make_unique<PerformanceNoticeDialog>(drawer);
+        drawer->AddDialog(performance_notice_.get());
+#endif
         // S4ep2-XBLA-nx (2026-11-19): the shaders prepared before the game (s4ep2_prepare_shaders_list); no frame asked
         // for unless that runs (Switch builds only).
         RegisterShaderPrepScreen(drawer);
@@ -217,23 +225,16 @@ public:
             RexSwitchApmRequestGpuMhz(460);
             RexSwitchApmApply();
         }
-        // aw-nx (2026-11-30): the overclock profile the player asked for (0, 0: stock, the default, nothing asked). The
-        // override outlives a game closed from HOME, so a flag file beside the settings says one is set, and the next
-        // start without the keys releases it: stock stays stock.
+        // aw-nx (2026-11-30): the clocks the player asked for: the overclock keys (0, 0: stock, the default, nothing
+        // asked) and Performance mode (off by default; the game menu changes it while the game runs). An override
+        // outlives a game closed from HOME, so a flag file beside the settings says what is set, and the next start
+        // releases what its settings do not ask for: stock stays stock (sdk/include/rex/ui/switch_sysclk.h).
         {
             const std::filesystem::path flag = config_path().parent_path() / "clocks_override.flag";
             const int cpu = REXCVAR_GET(switch_overclock_cpu_mhz), gpu = REXCVAR_GET(switch_overclock_gpu_mhz);
-            std::error_code ec;
-            if (cpu > 0 || gpu > 0) {
-                std::ofstream(flag) << cpu << ' ' << gpu << '\n';
-                RexSwitchClocksManual(unsigned(cpu > 0 ? cpu : 0), unsigned(gpu > 0 ? gpu : 0));
-            } else {
-                if (std::filesystem::exists(flag, ec)) {
-                    RexSwitchClocksRelease();
-                    std::filesystem::remove(flag, ec);
-                }
-                RexSwitchClocksManual(0, 0);  // the battery line only
-            }
+            RexSwitchClocksConfigure(flag.string().c_str(), unsigned(cpu > 0 ? cpu : 0), unsigned(gpu > 0 ? gpu : 0),
+                                     REXCVAR_GET(switch_performance_mode) ? 1 : 0,
+                                     REXCVAR_GET(switch_overclock_test_battery));
         }
 #endif
 #if BANJO_RENUT_RENDERER
@@ -411,4 +412,7 @@ private:
     std::unique_ptr<FpsOverlayDialog> fps_dialog_;
     std::unique_ptr<ProfilerOverlayDialog> profiler_dialog_;
     std::unique_ptr<blur::GameMenuDialog> game_menu_;  // blur-nx (2026-11-18)
+#if REX_PLATFORM_SWITCH
+    std::unique_ptr<PerformanceNoticeDialog> performance_notice_;  // aw-nx (2026-11-30)
+#endif
 };
