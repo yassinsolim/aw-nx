@@ -11,6 +11,7 @@
 #include "renut_engine/gpu/backend/queued.h"
 #include "renut_engine/gpu/render/draw.h"
 #include "renut_engine/gpu/render/textures.h"  // blur-nx (2026-11-17, audit #4/#5): ResolveRemakeReport
+#include "renut_engine/gpu/render/vertex_format.h"  // aw-nx (2026-11-30): ConvertCensusReport
 #include "renut_engine/gpu/stage_census.h"  // blur-nx (2026-11-17, audit #17-#22, #30)
 #include "renut_engine/gpu/host_batch.h"  // blur-nx (2026-11-18, the Renut host batch)
 #include "renut_engine/gpu/ssasr_host50.h"  // ssasr-nx (2026-11-26, batch 4)
@@ -877,6 +878,11 @@ REXCVAR_DEFINE_BOOL(banjo_renut_capture_pool, true, "Banjo/Enhancements",
 REXCVAR_DEFINE_BOOL(banjo_renut_neon_swap, true, "Banjo/Enhancements",
                     "Renut's renderer, ARM only: the vertex conversion's byte swaps (guest big-endian words to the "
                     "host's) 16 bytes per NEON byte reverse instead of a word at a time. Same bytes");
+REXCVAR_DEFINE_BOOL(aw_renut_fused_convert, true, "Banjo/Enhancements",
+                    "Renut's renderer (aw-nx, 2026-11-30): a vertex stream of a float4 and up to two 2:10:10:10 elements "
+                    "(the game's skinned vertices, converted every frame) is converted a vertex at a time, straight into "
+                    "the destination, instead of an element at a time through a block. Same bytes "
+                    "(tools/test_vertex_convert.cpp)");
 REXCVAR_DEFINE_BOOL(banjo_renut_shared_dedupe, true, "Banjo/Enhancements",
                     "Renut's renderer: a draw whose SharedConstants (texture and sampler slots, booleans, render "
                     "state; 1,344 bytes) equal the previous draw's on the same command list reuses that upload: no "
@@ -1555,6 +1561,12 @@ void StatsGameFrame() {
     REXLOG_INFO("[renut] {}", cr);
   if (const std::string wb = ::renut::gpu::WholeBuffersReport(); !wb.empty())  // banjo-nx (2026-10-26, stage 2)
     REXLOG_INFO("[renut] {}", wb);
+  if (const std::string cc = ::renut::gpu::ConvertCensusReport(); !cc.empty())  // aw-nx (2026-11-30)
+    REXLOG_INFO("[renut] {}", cc);
+  if (const std::string fc = ::renut::gpu::FillCensusReport(); !fc.empty())  // aw-nx (2026-11-30)
+    REXLOG_INFO("[renut] {}", fc);
+  if (const std::string fv = ::renut::gpu::FusedVerifyReport(); !fv.empty())  // aw-nx (2026-11-30)
+    REXLOG_INFO("[renut] {}", fv);
   if (const uint64_t copies = g_kick_reuse[0].exchange(0, std::memory_order_relaxed),
       streams = g_kick_reuse[1].exchange(0, std::memory_order_relaxed),
       stale = g_kick_reuse[2].exchange(0, std::memory_order_relaxed);
@@ -3004,6 +3016,7 @@ void LatchTuning() {
   g_latched.shared_dedupe = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(banjo_renut_shared_dedupe));
   g_latched.queue_notify_idle = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(banjo_renut_queue_notify_idle));
   g_latched.neon_swap = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(banjo_renut_neon_swap));
+  g_latched.aw_fused_convert = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(aw_renut_fused_convert));
   g_latched.capture_pool = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(banjo_renut_capture_pool));
   g_latched.push_point_only = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(banjo_renut_push_point_only));
   g_latched.pipeline_memo = REXCVAR_GET(banjo_renut_pipeline_memo);

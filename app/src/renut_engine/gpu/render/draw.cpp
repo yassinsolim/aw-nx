@@ -600,6 +600,7 @@ REXCVAR_DEFINE_BOOL(banjo_renut_diag_edram_carry_always, false, "Banjo/Renut",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 REXCVAR_DECLARE(bool, banjo_renut_neon_compare);  // banjo-nx (2026-10-20, from sa2-nx): backend/queued.cpp
+REXCVAR_DECLARE(bool, aw_renut_diag_convert_census);  // aw-nx (2026-11-30): render/vertex_format.cpp
 
 namespace renut::gpu {
 
@@ -7828,6 +7829,83 @@ bool BindWholeStreams(const HostVertexLayout &layout, CachedStream *const copies
   return true;
 }
 
+// aw-nx (2026-11-30, aw_renut_diag_convert_census): the range fills of a frame by the guest range they read: how many
+// were made again in the frame for the same range and layout (a later kick whose cards did not prove the earlier
+// conversion), and how many ranges were filled through two layouts or more (a depth pass's and the lit pass's
+// declarations over the same vertices). Diagnostics only; folded into totals at each frame's first fill.
+struct FillCensusRange {
+  uint64_t layouts[4] = {};
+  u32 fills[4] = {}, bytes[4] = {};
+  u32 layout_count = 0;
+};
+struct FillCensusKey {
+  const u8 *guest;
+  u32 stride, count, stream;
+  bool operator==(const FillCensusKey &) const = default;
+};
+struct FillCensusKeyHash {
+  size_t operator()(const FillCensusKey &k) const {
+    return size_t((uint64_t(reinterpret_cast<uintptr_t>(k.guest)) * 0x9E3779B97F4A7C15ull) ^
+                  (uint64_t(k.count) * 0xFF51AFD7ED558CCDull) ^ (uint64_t(k.stride) << 40) ^ (uint64_t(k.stream) << 56));
+  }
+};
+struct FillCensusTotals {
+  uint64_t frames = 0, ranges = 0, fills = 0, bytes = 0, again = 0, again_bytes = 0, shared_ranges = 0,
+           shared_narrow_bytes = 0, shared_wide_bytes = 0, lone_narrow_bytes = 0;
+};
+std::mutex g_fill_census_mutex;
+std::unordered_map<FillCensusKey, FillCensusRange, FillCensusKeyHash> g_fill_census_ranges;
+FillCensusTotals g_fill_census;
+uint64_t g_fill_census_frame = UINT64_MAX;
+bool FillCensusOn() {
+  static const bool on = REXCVAR_GET(aw_renut_diag_convert_census);
+  return on;
+}
+void FillCensusNote(const StreamKey &key, u32 bytes) {
+  if (!FillCensusOn()) [[likely]]
+    return;
+  std::lock_guard lock(g_fill_census_mutex);
+  if (g_fill_census_frame != g_stream_cache_frame) {
+    g_fill_census_frame = g_stream_cache_frame;
+    FillCensusTotals &t = g_fill_census;
+    ++t.frames;
+    for (const auto &[k, r] : g_fill_census_ranges) {
+      ++t.ranges;
+      u32 widest = 0, narrowest = UINT32_MAX;
+      for (u32 i = 0; i < r.layout_count; ++i) {
+        t.fills += r.fills[i];
+        t.bytes += uint64_t(r.fills[i]) * r.bytes[i];
+        t.again += r.fills[i] - 1;
+        t.again_bytes += uint64_t(r.fills[i] - 1) * r.bytes[i];
+        widest = std::max(widest, r.bytes[i]);
+        narrowest = std::min(narrowest, r.bytes[i]);
+      }
+      if (r.layout_count >= 2) {
+        ++t.shared_ranges;
+        t.shared_wide_bytes += widest;
+        for (u32 i = 0; i < r.layout_count; ++i)
+          t.shared_narrow_bytes += r.bytes[i];
+        t.shared_narrow_bytes -= widest;
+      } else if (r.layout_count == 1) {
+        t.lone_narrow_bytes += r.bytes[0];
+      }
+    }
+    g_fill_census_ranges.clear();
+  }
+  FillCensusRange &r = g_fill_census_ranges[{key.guest, key.stride, key.count, key.stream}];
+  for (u32 i = 0; i < r.layout_count; ++i) {
+    if (r.layouts[i] == key.layout_hash) {
+      ++r.fills[i];
+      return;
+    }
+  }
+  if (r.layout_count < 4) {
+    r.layouts[r.layout_count] = key.layout_hash;
+    r.fills[r.layout_count] = 1;
+    r.bytes[r.layout_count++] = bytes;
+  }
+}
+
 // banjo-nx (2026-10-23, batch 6): 'sources' (or null), the used streams' sources as DrawStreamKeys made them for the
 // draw (GetStreamSource ran twice a stream).
 bool BindStreams(const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs,
@@ -7958,6 +8036,7 @@ bool BindStreams(const GuestDevice &device, const DrawCall &call, const ShaderRe
         fill.key = key;
         fill.cacheable = cached && !cached->dynamic;
         g_stream_fills.push_back(fill);
+        FillCensusNote(key, bytes);
         AddQueuedStream(key, alloc);
       }
     }
@@ -17469,6 +17548,26 @@ std::string KindWhyReport() {
                      "{} (banjo_renut_quad_indices, A/B 72)",
                      k[kKindTess], k[kKindUpVertices], points, k[kKindUpIndices], k[kKindNoCount], k[kKindFan],
                      k[kKindQuads], k[kKindSkin], k[kKindOff], first, forgotten, quads);
+}
+
+// aw-nx (2026-11-30, aw_renut_diag_convert_census): FillCensusNote's 10 s line.
+std::string FillCensusReport() {
+  if (!FillCensusOn())
+    return {};
+  FillCensusTotals t;
+  {
+    std::lock_guard lock(g_fill_census_mutex);
+    t = g_fill_census;
+    g_fill_census = {};
+  }
+  const double mb = 1.0 / 1048576.0;
+  return fmt::format("range fills (aw_renut_diag_convert_census): {} frames, {} guest ranges, {} fills of {:.1f} MB; {} "
+                     "of them ({:.1f} MB) the same range and layout again in its frame; {} ranges filled through two "
+                     "layouts or more: {:.1f} MB their widest, {:.1f} MB the others; {:.1f} MB (one fill each) of "
+                     "ranges with one layout",
+                     t.frames, t.ranges, t.fills, double(t.bytes) * mb, t.again, double(t.again_bytes) * mb,
+                     t.shared_ranges, double(t.shared_wide_bytes) * mb, double(t.shared_narrow_bytes) * mb,
+                     double(t.lone_narrow_bytes) * mb);
 }
 
 std::string WholeBuffersReport() {

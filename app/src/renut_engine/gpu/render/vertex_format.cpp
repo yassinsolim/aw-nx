@@ -4,9 +4,18 @@
 #include "renut_engine/gpu/render/vertex_format.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <span>
+#include <string>
+#include <vector>
+
+#include <fmt/format.h>
+#include <rex/cvar.h>
 
 #include "renut_engine/gpu/log.h"
 #include "renut_engine/gpu/banjo_renut_tuning.h"
@@ -16,6 +25,16 @@
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
+
+REXCVAR_DEFINE_BOOL(aw_renut_diag_convert_census, false, "Banjo/Diagnostics",
+                    "Renut's renderer (aw-nx, 2026-11-30): every 10 s, the vertex conversions by the stream's form "
+                    "(strides, endian mode, elements): calls, vertices, bytes and time. Diagnostics: a clock read a "
+                    "conversion")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(aw_renut_fused_convert_verify, false, "Banjo/Diagnostics",
+                    "Renut's renderer (aw-nx, 2026-11-30): every stream aw_renut_fused_convert converts is converted by "
+                    "the element loops too and compared; the 10 s line counts them and the ones that differ")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace renut::gpu {
 
@@ -846,6 +865,97 @@ bool ElementAllFinite(const u8 *src, u32 src_stride, u32 count, u32 endian) {
   return !found;
 }
 
+// aw-nx (2026-11-30, aw_renut_fused_convert): the streams the game's skinned models are drawn from, a vertex at a time.
+// A census of Seoul on the PC (aw_renut_diag_convert_census, 10 s of the drop pod) put 96 % of the conversion's time
+// in two forms of one 24-byte vertex, written by the game every frame and so converted every frame: a float4 position
+// alone (the depth and shadow passes' declaration) and the position with two 2:10:10:10 normals (the lit passes'),
+// about 120,000 vertices of each a frame. The loops below (ConvertVertices' chunked path) take one element of every
+// vertex at a time into a 16 KB block and copy the block out: for these forms that is the position as a pass and a
+// copy, and each packed element as a pass that fills six floats, picks four through the swizzle and copies them twice.
+// Here a float4 followed by none, one or two 2:10:10:10 elements is written in one pass, each host vertex once and in
+// order (so straight into the destination: upload memory takes sequential writes at speed), the packed components from
+// the same tables (PackedComponentTables) and the w a swizzle replaces by 1 from a table of ones.
+// The same bytes: tools/test_vertex_convert.cpp compares the two paths.
+struct FusedPacked {
+  u32 guest_offset = 0;
+  const float *t10 = nullptr;  // the three 10-bit components
+  const float *tw = nullptr;   // the 2-bit one, or ones
+};
+constexpr float kFusedOnes[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+
+template <u32 kEndian>
+[[gnu::always_inline]] inline void FusedFloat4(const u8 *src, u8 *dst, [[maybe_unused]] bool neon) {
+#if defined(__aarch64__)
+  if constexpr (kEndian != 0) {
+    if (neon) {
+      vst1q_u8(dst, SwapVector<kEndian>(vld1q_u8(src)));
+      return;
+    }
+  }
+#endif
+  SwapWordsAs<kEndian>(src, dst, 4);
+}
+
+template <u32 kEndian>
+[[gnu::always_inline]] inline void FusedPacked10(const u8 *src, u8 *dst, const float *t10, const float *tw) {
+  const u32 w = LoadGuestWord<kEndian>(src);
+  const float out[4] = {t10[w & 0x3FFu], t10[(w >> 10) & 0x3FFu], t10[(w >> 20) & 0x3FFu], tw[w >> 30]};
+  std::memcpy(dst, out, sizeof(out));
+}
+
+template <u32 kEndian, u32 kPacked>
+void FusedLoop(const u8 *src, u32 src_stride, u8 *dst, u32 count, u32 float4_offset, const FusedPacked *packed) {
+  const bool neon = banjo::renut_gpu::NeonSwapOn();
+  const u32 dst_stride = 16 + 16 * kPacked;
+  [[maybe_unused]] const FusedPacked p0 = packed[0], p1 = packed[1];
+  for (u32 v = 0; v < count; ++v, src += src_stride, dst += dst_stride) {
+    FusedFloat4<kEndian>(src + float4_offset, dst, neon);
+    if constexpr (kPacked >= 1)
+      FusedPacked10<kEndian>(src + p0.guest_offset, dst + 16, p0.t10, p0.tw);
+    if constexpr (kPacked >= 2)
+      FusedPacked10<kEndian>(src + p1.guest_offset, dst + 32, p1.t10, p1.tw);
+  }
+}
+
+template <u32 kEndian>
+void FusedLoops(const u8 *src, u32 src_stride, u8 *dst, u32 count, u32 float4_offset, const FusedPacked *packed,
+                u32 packed_count) {
+  switch (packed_count) {
+  case 0: FusedLoop<kEndian, 0>(src, src_stride, dst, count, float4_offset, packed); break;
+  case 1: FusedLoop<kEndian, 1>(src, src_stride, dst, count, float4_offset, packed); break;
+  default: FusedLoop<kEndian, 2>(src, src_stride, dst, count, float4_offset, packed); break;
+  }
+}
+
+// Whether the stream is one of the fused forms; converted if so.
+bool FusedConvert(const HostVertexElement *elements, u32 element_count, u32 host_stride, const u8 *guest,
+                  u32 guest_stride, u32 vertex_count, u32 endian, u8 *host) {
+  if (element_count < 1 || element_count > 3 || host_stride != 16 * element_count)
+    return false;
+  const HostVertexElement &first = elements[0];
+  if (first.conversion != ElementConversion::Copy32 || first.swap_halves || first.host_size != 16 ||
+      first.host_offset != 0)
+    return false;
+  FusedPacked packed[2];
+  for (u32 i = 1; i < element_count; ++i) {
+    const HostVertexElement &e = elements[i];
+    const u8 *s = e.type.swizzle;
+    if (e.conversion != ElementConversion::ExpandFloat || e.type.format != k2_10_10_10 || e.host_offset != 16 * i ||
+        s[0] != 0 || s[1] != 1 || s[2] != 2 || (s[3] != 3 && s[3] != 5))
+      return false;
+    const ComponentTables &t = PackedComponentTables();
+    packed[i - 1] = {e.guest_offset, t.b10[TableIndex(e.type)], s[3] == 3 ? t.b2[TableIndex(e.type)] : kFusedOnes};
+  }
+  const u32 packed_count = element_count - 1;
+  switch (endian & 3) {
+  case 1: FusedLoops<1>(guest, guest_stride, host, vertex_count, first.guest_offset, packed, packed_count); break;
+  case 2: FusedLoops<2>(guest, guest_stride, host, vertex_count, first.guest_offset, packed, packed_count); break;
+  case 3: FusedLoops<3>(guest, guest_stride, host, vertex_count, first.guest_offset, packed, packed_count); break;
+  default: FusedLoops<0>(guest, guest_stride, host, vertex_count, first.guest_offset, packed, packed_count); break;
+  }
+  return true;
+}
+
 } // namespace
 
 void ConvertVertices(const HostVertexStream &stream, const u8 *guest, u32 guest_stride,
@@ -854,8 +964,104 @@ void ConvertVertices(const HostVertexStream &stream, const u8 *guest, u32 guest_
                   vertex_count, endian, host);
 }
 
+static void ConvertVerticesBody(const HostVertexElement *elements, u32 element_count, u32 host_stride_in,
+                                const u8 *guest, u32 guest_stride, u32 vertex_count, u32 endian, u8 *host);
+
+// aw-nx (2026-11-30, aw_renut_diag_convert_census): every 10 s, the conversions by the stream's form (strides, endian
+// mode, each element's format, offset and conversion): calls, vertices, host bytes and the time they took, so that the
+// forms worth a loop of their own are known from a run and not guessed. Diagnostics only: a clock read a call.
+namespace {
+struct ConvertCensusRow {
+  uint64_t calls = 0, vertices = 0, bytes = 0, ns = 0;
+};
+std::mutex g_convert_census_mutex;
+std::map<std::string, ConvertCensusRow> g_convert_census;
+bool ConvertCensusOn() {
+  static const bool on = REXCVAR_GET(aw_renut_diag_convert_census);
+  return on;
+}
+} // namespace
+
+std::string ConvertCensusReport() {
+  if (!ConvertCensusOn())
+    return {};
+  std::map<std::string, ConvertCensusRow> rows;
+  {
+    std::lock_guard lock(g_convert_census_mutex);
+    rows.swap(g_convert_census);
+  }
+  std::vector<std::pair<std::string, ConvertCensusRow>> sorted(rows.begin(), rows.end());
+  std::sort(sorted.begin(), sorted.end(), [](const auto &a, const auto &b) { return a.second.ns > b.second.ns; });
+  ConvertCensusRow total;
+  for (const auto &[name, r] : sorted) {
+    total.calls += r.calls;
+    total.vertices += r.vertices;
+    total.bytes += r.bytes;
+    total.ns += r.ns;
+  }
+  std::string out = fmt::format("vertex conversions (aw_renut_diag_convert_census): {} calls, {} vertices, {:.1f} MB, "
+                                "{:.1f} ms; by form (guest stride>host stride, endian, elements format@guest offset "
+                                "and c copy / f finite copy / x expand, h halves swapped, s swizzle):",
+                                total.calls, total.vertices, double(total.bytes) / 1048576.0, double(total.ns) / 1e6);
+  for (size_t i = 0; i < sorted.size() && i < 24; ++i) {
+    const ConvertCensusRow &r = sorted[i].second;
+    out += fmt::format("\n    {:8.1f} ms {:7} calls {:9} vertices {:8.2f} MB  {}", double(r.ns) / 1e6, r.calls,
+                       r.vertices, double(r.bytes) / 1048576.0, sorted[i].first);
+  }
+  return out;
+}
+
 void ConvertVertices(const HostVertexElement *elements, u32 element_count, u32 host_stride_in, const u8 *guest,
                      u32 guest_stride, u32 vertex_count, u32 endian, u8 *host) {
+  if (!ConvertCensusOn()) [[likely]] {
+    ConvertVerticesBody(elements, element_count, host_stride_in, guest, guest_stride, vertex_count, endian, host);
+    return;
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  ConvertVerticesBody(elements, element_count, host_stride_in, guest, guest_stride, vertex_count, endian, host);
+  const uint64_t ns =
+      uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+  std::string name = fmt::format("{}>{} e{}", guest_stride, host_stride_in, endian);
+  for (u32 i = 0; i < element_count; ++i) {
+    const HostVertexElement &e = elements[i];
+    const char kind = e.conversion == ElementConversion::Copy32 ? 'c'
+                      : e.conversion == ElementConversion::Copy32Finite ? 'f' : 'x';
+    name += fmt::format(" {}@{}{}{}", e.type.format, e.guest_offset, kind, e.swap_halves ? "h" : "");
+    if (e.conversion == ElementConversion::ExpandFloat)
+      name += fmt::format("{}{}s{}{}{}{}", e.type.is_signed ? "S" : "U", e.type.is_integer ? "I" : "N",
+                          e.type.swizzle[0], e.type.swizzle[1], e.type.swizzle[2], e.type.swizzle[3]);
+  }
+  std::lock_guard lock(g_convert_census_mutex);
+  ConvertCensusRow &r = g_convert_census[name];
+  ++r.calls;
+  r.vertices += vertex_count;
+  r.bytes += uint64_t(vertex_count) * host_stride_in;
+  r.ns += ns;
+}
+
+// aw-nx (2026-11-30, aw_renut_fused_convert_verify): streams and vertices compared, streams that differed.
+static std::atomic<uint64_t> g_fused_verify[3];
+static thread_local bool t_fused_verifying = false;
+static bool FusedVerifyOn() {
+  static const bool on = REXCVAR_GET(aw_renut_fused_convert_verify);
+  return on;
+}
+std::string FusedVerifyReport() {
+  if (!FusedVerifyOn())
+    return {};
+  const uint64_t streams = g_fused_verify[0].exchange(0, std::memory_order_relaxed),
+                 vertices = g_fused_verify[1].exchange(0, std::memory_order_relaxed);
+  static uint64_t all_streams = 0, all_vertices = 0;
+  all_streams += streams;
+  all_vertices += vertices;
+  return fmt::format("fused vertex conversions against the element loops (aw_renut_fused_convert_verify): {} streams of "
+                     "{} vertices compared in the last 10 s ({} of {} since the start), {} streams different since the "
+                     "start",
+                     streams, vertices, all_streams, all_vertices, g_fused_verify[2].load(std::memory_order_relaxed));
+}
+
+static void ConvertVerticesBody(const HostVertexElement *elements, u32 element_count, u32 host_stride_in,
+                                const u8 *guest, u32 guest_stride, u32 vertex_count, u32 endian, u8 *host) {
   const std::span<const HostVertexElement> stream_elements(elements, element_count);
   bool copy_only = true, same_layout = host_stride_in == guest_stride && guest_stride % 4 == 0;
   bool finite_elements = false;  // renut-ultimate (audit, 2026-11-07)
@@ -886,6 +1092,25 @@ void ConvertVertices(const HostVertexElement *elements, u32 element_count, u32 h
     // (Elements whose halves swap too take the chunked path below: a second
     // pass would read back upload memory, which is uncached.)
     SwapWords(guest, host, size_t(vertex_count) * guest_stride / 4, endian);
+    return;
+  }
+  // aw-nx (2026-11-30, aw_renut_fused_convert; aw_renut_fused_convert_verify converts each such stream by the loops
+  // below as well and compares).
+  const bool fused_verify = FusedVerifyOn();
+  if (banjo::renut_gpu::AwFusedConvertOn() && !(fused_verify && t_fused_verifying) &&
+      FusedConvert(elements, element_count, host_stride_in, guest, guest_stride, vertex_count, endian, host)) {
+    if (fused_verify) [[unlikely]] {
+      static thread_local std::vector<u8> again;
+      again.resize(size_t(vertex_count) * host_stride_in);
+      t_fused_verifying = true;
+      ConvertVerticesBody(elements, element_count, host_stride_in, guest, guest_stride, vertex_count, endian,
+                          again.data());
+      t_fused_verifying = false;
+      g_fused_verify[0].fetch_add(1, std::memory_order_relaxed);
+      g_fused_verify[1].fetch_add(vertex_count, std::memory_order_relaxed);
+      if (std::memcmp(again.data(), host, again.size()) != 0)
+        g_fused_verify[2].fetch_add(1, std::memory_order_relaxed);
+    }
     return;
   }
   // One element of every vertex at a time, each in a loop with its format and
