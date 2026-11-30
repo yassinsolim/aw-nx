@@ -6,7 +6,7 @@
 # line is "<address> <what>".
 # Functions of fewer than 40 instructions left out too, unless they have 50 samples or more.
 
-825B9BD8 off 503 console samples, 772 instructions, 0 direct callees; console guard r8-guard: a stored byte 0x7f against the original's 0xff (a NaN's sign)
+825B9BD8 503 console samples, 772 instructions, 0 direct callees; r8-guard's difference was a stored NaN's sign (0x7f against 0xff), which the guard takes as the same since 2026-11-30
 8259B330 405 console samples, 488 instructions, 1 direct callees
 825BA7E8 248 console samples, 350 instructions, 0 direct callees
 8272FD70 202 console samples, 2218 instructions, 11 direct callees
@@ -965,7 +965,7 @@
 8241FE98 PC profile (pf1): 60 samples, 13 instructions
 821D9DE0 PC profile (pf1): 59 samples, 23 instructions
 825C41A0 PC profile (pf1): 59 samples, 63 instructions
-825BB460 off PC profile (pf1): 57 samples, 90 instructions; console guard r8-guard: a stored byte 0x7f against the original's 0xff (a NaN's sign)
+825BB460 PC profile (pf1): 57 samples, 90 instructions; r8-guard's difference was sub_825B9BD8's stored NaN's sign (the same byte), taken as the same since 2026-11-30
 8259E528 PC profile (pf1): 57 samples, 38 instructions
 82631308 PC profile (pf1): 57 samples, 21 instructions
 824CEB00 PC profile (pf1): 56 samples, 154 instructions

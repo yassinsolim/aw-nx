@@ -94,10 +94,11 @@ REXCVAR_DECLARE(bool, banjo_cpu_verify);
 // that differs only in its sign bit (a float register, or a vector lane) as the same. The sign of a NaN an arithmetic
 // operation makes is the compiler's choice (a negation folded into a multiply-add or not), so the copy and the generated
 // code can differ there with the same source: the 4 differences of 2026-11-13's guard race (frsqrte of 0, then inf x 0).
-// Counted apart in the [hot] summary. Memory is still compared byte for byte.
+// Counted apart in the [hot] summary. aw-nx (2026-11-30): a stored float word likewise (Attempt's memory compare);
+// every other stored byte is compared as it is.
 REXCVAR_DEFINE_BOOL(banjo_cpu_verify_nan_sign, true, "Banjo/Enhancements",
-                    "The guard: a register NaN differing only in its sign bit counts as the same (counted apart); "
-                    "false: every bit compared")
+                    "The guard: a register NaN, or a stored float word that is a NaN, differing only in its sign bit "
+                    "counts as the same (counted apart); false: every bit compared")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 std::atomic<uint64_t> g_guard_nan_sign_only{0};
 REXCVAR_DEFINE_BOOL(banjo_hot_guard_prefix, true, "Banjo/Enhancements",
@@ -1043,15 +1044,42 @@ Outcome Attempt(Hook& h, PPCContext& ctx, uint8_t* base, Scratch& t, std::string
       (hw_native & rex::ppc::FPSCRRegister::GuestMask) != (hw_orig & rex::ppc::FPSCRRegister::GuestMask))
     diff = fmt::format("host flush mode copy={:#x} original={:#x}", hw_native, hw_orig);
   if (diff.empty()) {
+    // aw-nx (2026-11-30): a stored float word (4 bytes at a 4-byte guest address, big-endian) that is a NaN in both
+    // and differs only in its sign bit counts as the same, as a register's does (banjo_cpu_verify_nan_sign: the
+    // compiler's choice with the same source; sub_825B9BD8's vnmsubfp lanes on the console). The message gives the
+    // whole words.
+    static const bool nan_sign = REXCVAR_GET(banjo_cpu_verify_nan_sign);
     off = 0;
     for (const Region& r : t.ranges) {
       const uint8_t* now = Raw(base, r.addr);
-      if (std::memcmp(now, t.native_out.data() + off, r.len) != 0) {
-        uint32_t k = 0;
-        while (now[k] == t.native_out[off + k]) ++k;
-        diff = fmt::format("memory {:#010x} (+{} of the written range {:#010x}+{}) copy={:#04x} original={:#04x}",
-                           r.addr + k, k, r.addr, r.len, t.native_out[off + k], now[k]);
-        break;
+      const uint8_t* nat_out = t.native_out.data() + off;
+      if (std::memcmp(now, nat_out, r.len) != 0) {
+        for (uint32_t k = 0; k < r.len; ++k) {
+          if (now[k] == nat_out[k]) continue;
+          if (nan_sign && ((r.addr + k) & 3) == 0 && k + 4 <= r.len && (now[k] ^ nat_out[k]) == 0x80 &&
+              (now[k] & 0x7F) == 0x7F && (now[k + 1] & 0x80) && std::memcmp(now + k + 1, nat_out + k + 1, 3) == 0 &&
+              ((now[k + 1] & 0x7F) | now[k + 2] | now[k + 3])) {
+            if (g_guard_nan_sign_only.fetch_add(1, std::memory_order_relaxed) < 8)  // the first few, to be read
+              REXLOG_INFO("[hot] {}: stored NaN's sign at {:#010x}: copy {:02x}{:02x}{:02x}{:02x} original "
+                          "{:02x}{:02x}{:02x}{:02x} (taken as the same, banjo_cpu_verify_nan_sign)",
+                          h.name, r.addr + k, nat_out[k], nat_out[k + 1], nat_out[k + 2], nat_out[k + 3], now[k],
+                          now[k + 1], now[k + 2], now[k + 3]);
+            k += 3;
+            continue;
+          }
+          const uint32_t w = k & ~3u;  // the word around it, as far as the range has it
+          const uint32_t n = std::min<uint32_t>(4, r.len - w);
+          std::string copy_word, orig_word;
+          for (uint32_t j = 0; j < n; ++j) {
+            copy_word += fmt::format("{:02x}", nat_out[w + j]);
+            orig_word += fmt::format("{:02x}", now[w + j]);
+          }
+          diff = fmt::format("memory {:#010x} (+{} of the written range {:#010x}+{}) copy={:#04x} original={:#04x} "
+                             "(the bytes from +{}: copy {} original {})",
+                             r.addr + k, k, r.addr, r.len, nat_out[k], now[k], w, copy_word, orig_word);
+          break;
+        }
+        if (!diff.empty()) break;
       }
       off += r.len;
     }
