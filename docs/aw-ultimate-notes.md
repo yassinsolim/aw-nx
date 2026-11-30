@@ -873,4 +873,51 @@ guard run of `70386154`'s copies (the pack's new form is in 140 places of them).
 | `... switch build 93e79d00-gen 2026-11-30` | the same file (played for the profile) | instrumented: not for playing |
 | **`AW Rebase (test) switch build 70386154 2026-11-30`** (read from the run's log, `[build]` line; not off the screen) | **`sdmc:/switch/aw-rebase/aw-rebase.nro`** (SHA-256 `cda380fb9cf0ef1f…`, read back from the card; `aw-rebase-ab/` holds `1903213b`, the last run's) | the worker's yield, the 2:10:10:10 pack as NEON, the composite without its loop, the report's interval put right; LTO and its own profile. `switch_profile_stacks` taken out of the card's `katamari.toml` (it never helped); `banjo_system_core = 2` stays: 36.9 fps in Seoul's pod against 34.65, by the renderer's count. Its composite's variant is compiled on the console at first sight and kept in that folder's cache |
 
+## The main thread's translated code: what the samples sit on, and three exact forms (30 November 2026, SwitchMain)
+
+Read from SwitchRebase9's stack profile of `dd1ef87b` (`r9-final-2`, `hw/r10/final2_profile.log`, with that build's
+ELF); nothing here was measured on the console by this section's author: the console's numbers are SwitchRebase11's.
+
+**By instruction class** (`hw/main/classes.py`: each sampled pc's instruction, the function's copies of `x0` / `x1`
+taken as the context and the guest base), main thread, 7,802 samples: loads from guest memory 40 % (21 % indexed
+from the base, 19 % through a computed pointer), integer 17 %, float and vector 9 %, the host stack 11 % (loads
+6.4, stores 4.6: half of it in the skinning), the context 8.4 % (loads 5.8, stores 2.6), byte swaps 0.7 %, table
+lookups 1.8 %, register moves between the two units 1.3 %. The Server reads the same (guest loads 46 %). So the
+game threads wait for memory above all, and the translation's own traffic (context and stack) is a fifth.
+
+**By function**: the skinning (`sub_825BB460` with `sub_825B9928` / `9BD8` / `A7E8` / `AD60` inlined) 22 % of main,
+19 % of the Server, 30 to 49 % of each Worker: 17.8 % of every sample of the run. Its loop for four vertices is
+about 600 guest instructions and 1,166 host ones in a plain build (`hw/main/linecost.py`: instructions charged to
+the copy's source lines): `vmaddfp` 2.9 each (the `fmla` and a move), `vnmsubfp` 2.7 (exact sign of zero), the three
+card checks of its stores 102, the 2:10:10:10 pack 14.5 each, the unpack 10 each, `vrsqrtefp` 14 each. No single
+form is left that halves it; a hand-written or GPU skinning is what would.
+
+1. **A compare-and-swap that stores the value it compares with is a read** (`tools/guest_cas.py`, key
+   `aw_guest_cas_same_reads`, on). The 360 compiler's InterlockedCompareExchange writes the loaded word back when
+   its compare fails (`lwarx; cmpw; bne-; ...; stwcx. <the loaded register>`). The job scan `sub_825E15D0` (the
+   main thread waiting for jobs; the Workers' `sub_825E1AB0` has the same four times) does it for every empty queue
+   of its 37, on the hint word every game thread polls: an `ldxr` / `stxr` pair and a card store each time, **3.85 %
+   of the main thread's samples at that one place** (`6d0280` and `6d026c`). `RexGuestCas` now reads the word when
+   the new value equals the compared one (the same result, the same memory; `REX_GUEST_CAS_READS`), and
+   `REX_GUEST_CAS_C` marks no card then. `tools/test_guest_cas.cpp`: 1,882,384 swaps against the plain one in all
+   eight settings of the three bytes, 0 different, and four threads on one counter lose no increment (qemu-aarch64
+   and x86-64). In the compiled copy the write-back is two flag loads and a load.
+2. **`vperm` as two one-register lookups** (`sdk/include/rex/ppc/intrinsics.h`; `REX_VPERM_TBL2`: the old form).
+   GCC 15 builds `vqtbl2q`'s register pair in memory: in the skinning loops a store of each half and an `ldp`, one
+   half a zero written as two 8-byte words. Now `TBL` of the first source and `TBX` of the second with the index
+   XOR 16. `sdk/tests/vmx_helpers_neon_test.cpp`: 19,006,688 comparisons with the x86 form, 0 differences, on x86-64
+   and under qemu-aarch64. 287 sites, 8 a loop of the skinning.
+3. **`lvlx` + `lvrx` + `vor` as one unaligned load** (`tools/vec_lvlrx_load.py`, a post-codegen step before the
+   copies; `REX_LVLRX_SPLIT`: the old form). 307 of the tree's 329 such triples whose two partial registers are dead
+   after the `vor` (the control-flow walk of `tools/vec_dp_merge.py`); 22 stay. In `sub_825B9BD8`'s loop each is
+   `cmn; b.hi; ldr; tbl` (the wrap test, the load, the reversal) against about 13 instructions with two block
+   loads, two mask rows and a branch. `tools/test_vec_lvlrx.cpp`: 3,200,000 loads against the instructions'
+   definition, 0 different; the forms self-check has `LvlrxOr` for the device. The guard cannot judge this one
+   (the copy and its reference take the same form).
+
+**Looked at and left**: the 10:10:10:2 unpack as NEON (six operations and four constant vectors against ten scalar
+instructions: no fewer in loops that have no register left for the constants); the Workers' idle scan
+(`sub_825E1AB0` at `22ca98`: generated code, the guest base reloaded from the stack and a context store every
+queue: it has atomics, so the copy tool refuses it).
+
 
