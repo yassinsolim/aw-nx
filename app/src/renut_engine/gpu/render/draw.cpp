@@ -6574,6 +6574,31 @@ uint64_t BoundStreamsHash() {
 constexpr uint64_t kWholeStableFlushes = 3;
 constexpr u32 kWholeIndexPrimitive = 0x80000000u;  // a whole index buffer's key (not a draw's range)
 
+// aw-nx (2026-11-30, aw_renut_diag_convert_census): the whole-buffer copies by buffer (its guest address, vertices,
+// stride, stream and layout): how often and how many MB its copy was made, how often a write dropped it (the hash
+// differed), and how many draws took the ranges because it was written lately, turned dynamic or found the cache full.
+// The 10 s line names the buffers that cost most. Diagnostics only.
+enum WholeCensusWhat : u32 { kWholeCensusMade, kWholeCensusStale, kWholeCensusWritten, kWholeCensusDynamic,
+                             kWholeCensusFull, kWholeCensusCount };
+struct WholeCensusRow {
+  uint64_t count[kWholeCensusCount] = {};
+  uint64_t made_bytes = 0, host_bytes = 0;
+};
+std::mutex g_whole_census_mutex;
+std::unordered_map<StreamKey, WholeCensusRow, StreamKeyHash> g_whole_census;
+void WholeCensusNote(const StreamKey &key, WholeCensusWhat what, u32 host_bytes) {
+  static const bool on = REXCVAR_GET(aw_renut_diag_convert_census);
+  if (!on) [[likely]]
+    return;
+  std::lock_guard lock(g_whole_census_mutex);
+  WholeCensusRow &r = g_whole_census[key];
+  ++r.count[what];
+  if (what == kWholeCensusMade)
+    r.made_bytes += host_bytes;
+  if (host_bytes)
+    r.host_bytes = host_bytes;
+}
+
 // A copy proven for this kick (the range copies' rule: the cards, or the exact hash); false when it is gone.
 bool ProveStreamCopy(const StreamKey &key, CachedStream &c) {
   if (!c.copy)
@@ -6588,6 +6613,7 @@ bool ProveStreamCopy(const StreamKey &key, CachedStream &c) {
                                         c.exact_frame == g_stream_cache_frame);
       c.exact_frame = g_stream_cache_frame;
       if (!same) {
+        WholeCensusNote(key, kWholeCensusStale, c.bytes);
         DropCachedCopy(c);
         c.stable = 0;
         c.checked_frame = UINT64_MAX;
@@ -6843,13 +6869,18 @@ CachedStream *WholeStreamCopy(const StreamKey &key, const HostVertexStream &hs) 
   c.whole = true;  // banjo-nx (2026-10-28): the answers, mesh objects and last pointers that may hold it
   if (c.copy)
     return ProveStreamCopy(key, c) ? &c : WholeMiss<CachedStream>(kWhyStreamDropped);
-  if (c.dynamic || !banjo::renut_gpu::StoreCardsOn() || !banjo::renut_gpu::ExactStreamsOn())
+  if (c.dynamic || !banjo::renut_gpu::StoreCardsOn() || !banjo::renut_gpu::ExactStreamsOn()) {
+    WholeCensusNote(key, kWholeCensusDynamic, 0);
     return WholeMiss<CachedStream>(kWhyStreamDynamic);
-  if (!WholeRangeHeld(key.guest, size_t(key.count) * key.stride, c.whole_seen))
+  }
+  if (!WholeRangeHeld(key.guest, size_t(key.count) * key.stride, c.whole_seen)) {
+    WholeCensusNote(key, kWholeCensusWritten, 0);
     return WholeMiss<CachedStream>(kWhyStreamWritten);
+  }
   const u32 bytes = key.count * hs.host_stride;
   if (!WholeCopyFits(bytes)) {
     ++g_stream_cache_refused;
+    WholeCensusNote(key, kWholeCensusFull, bytes);
     return WholeMiss<CachedStream>(kWhyStreamFull);
   }
   const PoolSpan copy = g_copy_pool.Allocate(bytes);
@@ -6858,6 +6889,7 @@ CachedStream *WholeStreamCopy(const StreamKey &key, const HostVertexStream &hs) 
   if (::renut::gpu::host_batch::CensusOn())  // blur-nx (2026-11-18, the census's #12)
     ::renut::gpu::host_batch::Add(::renut::gpu::host_batch::kConvertWholeBytes, bytes);
   ConvertVertices(hs, key.guest, key.stride, key.count, key.endian, static_cast<u8 *>(copy.cpu));
+  WholeCensusNote(key, kWholeCensusMade, bytes);
   c.copy = copy;
   c.bytes = bytes;
   c.hash = HashGuestStream(key);
@@ -17561,13 +17593,52 @@ std::string FillCensusReport() {
     g_fill_census = {};
   }
   const double mb = 1.0 / 1048576.0;
-  return fmt::format("range fills (aw_renut_diag_convert_census): {} frames, {} guest ranges, {} fills of {:.1f} MB; {} "
-                     "of them ({:.1f} MB) the same range and layout again in its frame; {} ranges filled through two "
-                     "layouts or more: {:.1f} MB their widest, {:.1f} MB the others; {:.1f} MB (one fill each) of "
-                     "ranges with one layout",
-                     t.frames, t.ranges, t.fills, double(t.bytes) * mb, t.again, double(t.again_bytes) * mb,
-                     t.shared_ranges, double(t.shared_wide_bytes) * mb, double(t.shared_narrow_bytes) * mb,
-                     double(t.lone_narrow_bytes) * mb);
+  std::string out =
+      fmt::format("range fills (aw_renut_diag_convert_census): {} frames, {} guest ranges, {} fills of {:.1f} MB; {} "
+                  "of them ({:.1f} MB) the same range and layout again in its frame; {} ranges filled through two "
+                  "layouts or more: {:.1f} MB their widest, {:.1f} MB the others; {:.1f} MB (one fill each) of "
+                  "ranges with one layout",
+                  t.frames, t.ranges, t.fills, double(t.bytes) * mb, t.again, double(t.again_bytes) * mb,
+                  t.shared_ranges, double(t.shared_wide_bytes) * mb, double(t.shared_narrow_bytes) * mb,
+                  double(t.lone_narrow_bytes) * mb);
+  // The whole-buffer copies by buffer (WholeCensusNote): the costliest first.
+  std::vector<std::pair<StreamKey, WholeCensusRow>> rows;
+  {
+    std::lock_guard lock(g_whole_census_mutex);
+    rows.assign(g_whole_census.begin(), g_whole_census.end());
+    g_whole_census.clear();
+  }
+  if (rows.empty())
+    return out;
+  WholeCensusRow sum;
+  for (const auto &[k, r] : rows) {
+    for (u32 i = 0; i < kWholeCensusCount; ++i)
+      sum.count[i] += r.count[i];
+    sum.made_bytes += r.made_bytes;
+  }
+  std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) {
+    const uint64_t ca = a.second.made_bytes + a.second.count[kWholeCensusWritten] * 4096,
+                   cb = b.second.made_bytes + b.second.count[kWholeCensusWritten] * 4096;
+    return ca > cb;
+  });
+  static const u8 *const physical = GuestPhysicalPtr<const u8>(0);
+  out += fmt::format("\n  whole-buffer copies by buffer: {} buffer keys; copies made {} ({:.1f} MB), dropped for a write "
+                     "{}; draws to the ranges: written lately {}, dynamic {}, cache full {}; the first by cost "
+                     "(physical address, vertices, guest stride, stream, layout):",
+                     rows.size(), sum.count[kWholeCensusMade], double(sum.made_bytes) * mb,
+                     sum.count[kWholeCensusStale], sum.count[kWholeCensusWritten], sum.count[kWholeCensusDynamic],
+                     sum.count[kWholeCensusFull]);
+  for (size_t i = 0; i < rows.size() && i < 16; ++i) {
+    const StreamKey &k = rows[i].first;
+    const WholeCensusRow &r = rows[i].second;
+    out += fmt::format("\n    {:08X} {:7} x {:3} s{} L{:04X}: made {} ({:.1f} MB), dropped {}, written lately {}, dynamic "
+                       "{}, full {}; its copy {:.1f} MB",
+                       u32(k.guest - physical), k.count, k.stride, k.stream, u32(k.layout_hash & 0xFFFF),
+                       r.count[kWholeCensusMade], double(r.made_bytes) * mb, r.count[kWholeCensusStale],
+                       r.count[kWholeCensusWritten], r.count[kWholeCensusDynamic], r.count[kWholeCensusFull],
+                       double(r.host_bytes) * mb);
+  }
+  return out;
 }
 
 std::string WholeBuffersReport() {
