@@ -901,7 +901,12 @@ form is left that halves it; a hand-written or GPU skinning is what would.
    the new value equals the compared one (the same result, the same memory; `REX_GUEST_CAS_READS`), and
    `REX_GUEST_CAS_C` marks no card then. `tools/test_guest_cas.cpp`: 1,882,384 swaps against the plain one in all
    eight settings of the three bytes, 0 different, and four threads on one counter lose no increment (qemu-aarch64
-   and x86-64). In the compiled copy the write-back is two flag loads and a load.
+   and x86-64). In the compiled copy the write-back is two flag loads and a load. **On the console the key shows
+   nothing** (SwitchRebase11's `r11-a`, one NRO `96939d41`, which also has its yield in the main thread's assist
+   loop and no profile of its own; pod, the renderer's fps and main / Server / Workers ms a frame): on 33.8 and 34.6
+   (15.9 / 14.4 / 21.5 and 15.4 / 14.5 / 21.1), off 34.6 (15.8 / 14.1 / 21.1). With the yield the scan runs once a
+   turn of the scheduler, so the pair's cost no longer adds up; the form stays (exact, and no write to the shared
+   line).
 2. **`vperm` as two one-register lookups** (`sdk/include/rex/ppc/intrinsics.h`; `REX_VPERM_TBL2`: the old form).
    GCC 15 builds `vqtbl2q`'s register pair in memory: in the skinning loops a store of each half and an `ldp`, one
    half a zero written as two 8-byte words. Now `TBL` of the first source and `TBX` of the second with the index
