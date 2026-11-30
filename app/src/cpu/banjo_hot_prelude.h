@@ -71,6 +71,13 @@
 #define REX_CARD_FLUSH() \
   ((void)(rex_card_run != 0xFFFFFu ? (*(u8*)(base + rex_card_run) = 0, rex_card_run = 0xFFFFFu, 0) : 0))
 #endif
-#define REX_GUEST_CAS_C(ea, p, e, d) \
-  (REX_CARD_FLUSH(), (void)(*(u8*)(base + (((u32)(ea)) >> 12)) = 0), REX_GUEST_CAS(p, e, d))
+// aw-nx (2026-11-30): a swap that stores the value it compares with stores nothing (tools/guest_cas.py's
+// REX_GUEST_CAS_READS: it is done as a read): no flush and no card for it.
+#ifndef REX_GUEST_CAS_READS
+#define REX_GUEST_CAS_READS(p, e, d) false
+#endif
+#define REX_GUEST_CAS_C(ea, p, e, d)       \
+  (REX_GUEST_CAS_READS(p, e, d)            \
+       ? REX_GUEST_CAS(p, e, d)            \
+       : (REX_CARD_FLUSH(), (void)(*(u8*)(base + (((u32)(ea)) >> 12)) = 0), REX_GUEST_CAS(p, e, d)))
 #endif

@@ -195,6 +195,15 @@ REXCVAR_DEFINE_BOOL(blur_guest_fences_split, true, "Banjo/Enhancements",
                     "The game's lwsync as dmb ishld + dmb ishst and eieio as dmb ishst (the PowerPC orderings); "
                     "false: a full dmb ish for both, as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// aw-nx (2026-11-30): the 360 compiler's InterlockedCompareExchange stores the loaded word back when its compare
+// fails (`lwarx; cmpw; bne-; ...; stwcx. <the loaded register>`), and the campaign's job scan (sub_825E15D0, the
+// workers' sub_825E1AB0) does that once for every empty queue of its 37: an exclusive pair and a card store on a word
+// all of the game's threads poll. A swap that stores the value it compares with is done as a read (tools/guest_cas.py:
+// the same result and the same memory). false: the swap as before (AArch64 only).
+REXCVAR_DEFINE_BOOL(aw_guest_cas_same_reads, true, "Banjo/Enhancements",
+                    "The game's compare-and-swap that would store the value it compares with reads the word instead "
+                    "(the same result, nothing written); false: the exclusive pair and its store, as before")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // The SDK's two keys of those rounds are read and set by name: on the PC they live in the runtime DLL, whose
 // storage the app cannot link to. kernel_critsec_pcr_owner (xboxkrnl_rtl.cpp): a critical section's owner from the
 // PCR, no thread lookup. thread_signal_skip_idle (threading_posix.cpp, Switch only): no notify when nobody is blocked.
@@ -203,6 +212,7 @@ static bool SdkKeyOn(const char* name) { return rex::cvar::GetFlagByName(name) =
 extern "C" unsigned char g_rex_atomic_legacy_barrier;  // sdk/src/core/atomic_posix.cpp
 extern "C" unsigned char g_rex_guest_cas_seq_cst;      // the same file (blur-nx, 2026-11-16)
 extern "C" unsigned char g_rex_guest_fence_full;
+extern "C" unsigned char g_rex_guest_cas_same_writes;  // the same file (aw-nx, 2026-11-30)
 #endif
 
 // Non-CPU: the handheld GPU profile (from sa2-nx's sa2_gpu_boost; renut_app.h calls it once before setup). Asks the
@@ -340,6 +350,7 @@ void ApplyMasterSwitches() {
   // blur-nx (2026-11-16): the relaxed compare-and-swap and the split fences (the keys above).
   g_rex_guest_cas_seq_cst = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(blur_guest_cas_relaxed)) ? 0 : 1;
   g_rex_guest_fence_full = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(blur_guest_fences_split)) ? 0 : 1;
+  g_rex_guest_cas_same_writes = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(aw_guest_cas_same_reads)) ? 0 : 1;
 #endif
   CodegenChecksInit();
   if (REXCVAR_GET(banjo_cpu_enhancements)) {

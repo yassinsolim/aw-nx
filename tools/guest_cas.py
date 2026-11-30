@@ -18,6 +18,14 @@ barrier. That is still stronger than what the PowerPC code had.
   - On AArch64 the byte g_rex_atomic_legacy_barrier (defined by the runtime, sdk/src/core/atomic_posix.cpp; the app
     sets it from its key) puts the `dmb ish` back at run time: the A/B on the console without a second build.
   - On x86 both forms are `lock cmpxchg`: the PC build tests the rewritten expression, not the barrier.
+  - aw-nx (2026-11-30): a swap whose new value is the value it compares with (the 360 compiler's
+    InterlockedCompareExchange writes the loaded word back when the compare failed: `lwarx; cmpw; bne-; ...;
+    stwcx. <the loaded register>`) changes nothing, so it is done as a read of the word and a compare: no exclusive
+    pair (17 to 25 ns on the A57) and no write to a line the other cores read. Exact: the result is true exactly when
+    the word holds the compared value, and the word is left as it was, either way. REX_GUEST_CAS_READS(p, e, d) says
+    when (tools/store_cards.py and the copies' prelude then mark no card: nothing is stored).
+    REX_GUEST_CAS_SAME_WRITES (compile time) or the byte g_rex_guest_cas_same_writes (AArch64, the app's key): the
+    swap as before.
 
   python tools/guest_cas.py --gen app/generated/default [--check] [--undo]
 Idempotent.
@@ -34,6 +42,7 @@ MACROS = MARKER + '''
 #ifndef REX_GUEST_CAS
 #if defined(REX_GUEST_CAS_LEGACY)
 #define REX_GUEST_CAS(p, e, d) __sync_bool_compare_and_swap((p), (e), (d))
+#define REX_GUEST_CAS_READS(p, e, d) false
 #else
 #if defined(__aarch64__)
 extern "C" unsigned char g_rex_atomic_legacy_barrier;
@@ -55,12 +64,39 @@ extern "C" unsigned char g_rex_guest_cas_seq_cst;
 // so the exclusive load must give that order itself. (lwsync, sync and eieio are fences of their own: guest_fences.py.)
 #define REX_GUEST_CAS_ORDER @ORDER@
 #endif
+#if defined(__aarch64__)
+// aw-nx (2026-11-30): 1 = a swap to the value compared with is still a swap (sdk/src/core/atomic_posix.cpp; the app's
+// key aw_guest_cas_same_reads).
+extern "C" unsigned char g_rex_guest_cas_same_writes;
+#endif
+// aw-nx (2026-11-30): true when the swap would store the value it compares with: then it stores nothing new, and
+// RexGuestCas reads the word instead (tools/guest_cas.py's header).
+template <typename T, typename E, typename D>
+[[gnu::always_inline]] static inline bool RexGuestCasReads(const T*, E e, D d) noexcept {
+#if defined(REX_GUEST_CAS_SAME_WRITES)
+  return false;
+#elif defined(__aarch64__)
+  return static_cast<T>(d) == static_cast<T>(e) && !g_rex_guest_cas_same_writes;
+#else
+  return static_cast<T>(d) == static_cast<T>(e);
+#endif
+}
 template <typename T, typename E, typename D>
 [[gnu::always_inline]] static inline bool RexGuestCas(T* p, E e, D d) noexcept {
 #if defined(REX_NX_CENSUS_ON)
   RexNxCasCensus(static_cast<const void*>(p));
 #endif
   T expected = static_cast<T>(e);
+  if (RexGuestCasReads(p, e, d)) {
+#if defined(__aarch64__) && !defined(REX_GUEST_CAS_SEQ_CST)
+    if (!g_rex_guest_cas_seq_cst) [[likely]] return __atomic_load_n(p, REX_GUEST_CAS_ORDER) == expected;
+#endif
+    const bool same = __atomic_load_n(p, __ATOMIC_SEQ_CST) == expected;
+#if defined(__aarch64__)
+    if (g_rex_atomic_legacy_barrier) [[unlikely]] __asm__ __volatile__("dmb ish" ::: "memory");
+#endif
+    return same;
+  }
 #if defined(__aarch64__) && !defined(REX_GUEST_CAS_SEQ_CST)
   // blur-nx (2026-11-16, #163): on the 360 lwarx / stwcx. order no other access; the game orders with its own
   // lwsync / sync / eieio (REX_GUEST_LWSYNC and kin, tools/guest_fences.py; Blur has no isync), so the exclusives
@@ -77,6 +113,7 @@ template <typename T, typename E, typename D>
   return swapped;
 }
 #define REX_GUEST_CAS(p, e, d) RexGuestCas((p), (e), (d))
+#define REX_GUEST_CAS_READS(p, e, d) RexGuestCasReads((p), (e), (d))
 #endif
 #endif
 '''
@@ -84,10 +121,16 @@ template <typename T, typename E, typename D>
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--gen', required=True, help='generated folder (*_recomp.N.cpp and *_pch.h)')
+    ap.add_argument('--gen', help='generated folder (*_recomp.N.cpp and *_pch.h)')
     ap.add_argument('--check', action='store_true')
     ap.add_argument('--undo', action='store_true')
+    ap.add_argument('--macros', help='write the macros alone (relaxed order) to this file (tools/test_guest_cas.cpp)')
     a = ap.parse_args()
+    if a.macros:
+        open(a.macros, 'w', encoding='utf-8', newline='\n').write(MACROS.replace('@ORDER@', '__ATOMIC_RELAXED'))
+        return
+    if not a.gen:
+        ap.error('--gen or --macros')
     files = sorted(f for f in os.listdir(a.gen) if re.match(r'\w+_recomp\.\d+\.cpp$', f))
     pchs = [f for f in os.listdir(a.gen) if f.endswith('_pch.h')]
     if not files or len(pchs) != 1:
@@ -115,8 +158,11 @@ def main():
         if MARKER in text:
             # An older form of the block (or the other order) in place of, as loop_locals.py does with its own.
             start = text.index(MARKER)
-            tail = '#define REX_GUEST_CAS(p, e, d) RexGuestCas((p), (e), (d))\n#endif\n#endif\n'
-            end = text.index(tail, start) + len(tail)
+            # The block's end: the two #endif after its last macros (aw-nx, 2026-11-30: REX_GUEST_CAS_READS follows
+            # REX_GUEST_CAS in the current form, nothing in the older ones).
+            last = text.index('#define REX_GUEST_CAS(p, e, d) RexGuestCas((p), (e), (d))\n', start)
+            tail = '#endif\n#endif\n'
+            end = text.index(tail, last) + len(tail)
             new_text = text[:start] + block + text[end:]
             print('guest_cas: the macros in %s were replaced by the current ones' % pch)
         else:
