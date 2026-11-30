@@ -263,6 +263,13 @@ REXCVAR_DEFINE_BOOL(aw_worker_spin_yield, true, "Banjo/Enhancements",
 extern "C" void rex_aw_worker_spin(void) {
   if (REXCVAR_GET(aw_worker_spin_yield)) std::this_thread::yield();
 }
+// aw-nx (2026-11-30, SwitchRebase11): the loop a thread waits in for its jobs to end (sub_825E15D0), the same place.
+REXCVAR_DEFINE_BOOL(aw_assist_spin_yield, true, "Banjo/Enhancements",
+                    "Advanced Warfare: a thread that waits for its jobs to end, finds no job to do meanwhile and looks "
+                    "again at once yields its core first (to a thread queued for it). Timing only. false: it spins");
+extern "C" void rex_aw_assist_spin(void) {
+  if (REXCVAR_GET(aw_assist_spin_yield)) std::this_thread::yield();
+}
 // ssasr-nx (2026-11-27, loads batch M1: L30 with L28, L48, L78): read by name by the SDK's sampler too.
 REXCVAR_DEFINE_BOOL(switch_profile_addresses, false, "Banjo/Enhancements",
                     "Switch: with switch_profile_stacks, each sample at a load or store also records the address it "
