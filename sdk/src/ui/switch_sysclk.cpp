@@ -406,7 +406,25 @@ void Enable(bool enabled) {
 
 // aw-nx (2026-11-30, the owner's overclock profiles): see the header.
 void SetManual(unsigned cpu_mhz, unsigned gpu_mhz) {
-  if ((!cpu_mhz && !gpu_mhz) || !Open()) {
+  // The battery first (2026-11-30: the console went off seconds after an overclock was asked for, on a hub that
+  // charged it at about 2.5 W for 90 minutes; taken for a flat battery). Below 30 % without a charger that gives
+  // enough power the overclock is not asked for: stock clocks, and the line says why.
+  if (R_SUCCEEDED(psmInitialize())) {
+    u32 percent = 100;
+    PsmChargerType charger = PsmChargerType_Unconnected;
+    const bool known = R_SUCCEEDED(psmGetBatteryChargePercentage(&percent)) && R_SUCCEEDED(psmGetChargerType(&charger));
+    psmExit();
+    std::fprintf(stderr, "[clocks] battery %u %%, charger %d (0 none, 1 enough power, 2 low power, 3 not supported)%s\n",
+                 (unsigned)percent, int(charger), known ? "" : " [not read]");
+    if ((cpu_mhz || gpu_mhz) && known && percent < 30 && charger != PsmChargerType_EnoughPower) {
+      Warning("[clocks] overclock not asked for: the battery is under 30 % and no charger gives enough power");
+      return;
+    }
+  }
+  if (!cpu_mhz && !gpu_mhz) {
+    return;  // stock: the battery line only
+  }
+  if (!Open()) {
     return;
   }
   const uint32_t hz[2] = {cpu_mhz * 1000000u, gpu_mhz * 1000000u};

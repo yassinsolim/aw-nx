@@ -227,9 +227,12 @@ public:
             if (cpu > 0 || gpu > 0) {
                 std::ofstream(flag) << cpu << ' ' << gpu << '\n';
                 RexSwitchClocksManual(unsigned(cpu > 0 ? cpu : 0), unsigned(gpu > 0 ? gpu : 0));
-            } else if (std::filesystem::exists(flag, ec)) {
-                RexSwitchClocksRelease();
-                std::filesystem::remove(flag, ec);
+            } else {
+                if (std::filesystem::exists(flag, ec)) {
+                    RexSwitchClocksRelease();
+                    std::filesystem::remove(flag, ec);
+                }
+                RexSwitchClocksManual(0, 0);  // the battery line only
             }
         }
 #endif
