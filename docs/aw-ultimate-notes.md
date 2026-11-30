@@ -539,26 +539,96 @@ v127 are still saved through it), `sub_825E15D0` 3.3 %; the Server `sub_8259B330
 kernel. Renut's render thread: `FastDrawLocked` 15.9 %, `ConvertVertices` 8.5 %, `PagesClean` 6.0 %, the hash 5.4 %,
 `memcpy` 5.4 %, `FillTextures` 5.4 %.
 
-**Not finished.** (1) Link-time optimisation and a profile: an NRO with LTO alone (`81ce5ad397`, before the diet) and
-the instrumented NRO of `d13956174d` (`hw/builds/d13956174d-pgogen`, 231 MB) are built. The LTO NRO's one run
-(`r7-lto`) has no report of the measured part and its cause was not looked at; the instrumented NRO was not played.
-So there is no figure for either. The steps left: play the
-instrumented NRO through the loop's scenario, fetch `sdmc:/switch/aw-rebase/pgo/*.stream`, `sw_pgo_merge.sh` in WSL,
-then a folder with `-DBANJO_PGO=use -DBANJO_SWITCH_LTO=ON`. (2) The machine copies (1,286 candidates) before that
-profile is trained, each batch through `tools/run_pc_verify.ps1`. (3) The lighting above.
+**Not finished then** (done in the next section): link-time optimisation and a profile, and the machine copies.
+(3) The lighting above is still open.
 
 The PC's Direct3D 12 device was refused several times this evening ("D3D12 device creation failed", the emulated
 path's "Failed to create a Direct3D 12 feature level 11_0 device") and given the next time: a run whose folder has no
 picture is to be run again. The Switch build folders are on D: now (`D:\recomp\SwitchRebase\wslbuild`,
 `sw_build7.sh`): the WSL disk is on C:, which the builds had filled.
 
+## Less CPU work a frame: LTO, a profile from the console, machine copies, cores (30 November 2026)
+
+**The LTO NRO's "startup stop" was the build's options, not LTO.** `sw_build7.sh` configured a new folder with
+`-DKATAMARI_RENUT_HOOKS=OFF -DREXGLUE_SWITCH_NVK=ON` (the first Switch build's line), so the LTO folder and the
+instrumented one had none of Renut's hooks: the game's own `D3DDevice_Swap` (`820D9030`) ran and its GPU wait
+(`820DE698` → the poll `820DF6B0`) never ended, the Backend thread slept 9,700 times a second, the main thread
+polled in `sub_825C4058` (console stall dump `hw/r8/ltodiag3`, `banjo_stall_watch_quiet_seconds=10`: the guest
+waits and the stacks, named with the build's ELF). Both event keys off changed nothing. The script now configures
+`-DKATAMARI_RENUT_HOOKS=ON -DREXGLUE_SWITCH_NVK=OFF`, builds with 4 jobs (the PC ran out of memory at 24), and
+`TREE=` builds from a second copy of the tree. The shader package the NRO embeds is on D: now
+(`/root/nx/aw-shaders` is a link to `D:\recomp\SwitchRebase\wsl-aw-shaders`).
+
+**How the runs are compared.** The loop's measured window (seconds 438 to 538) is free play: the pad script is
+timed, so a faster build stands somewhere else and the window's draws (1,050 to 1,430) and GPU time (14 to 23 ms)
+differ from run to run, and one run met 44 shader compiles and the system's boost clocks (1963.5 / 76.8 MHz in one
+report). The same build gave 25.6 and 33.4 fps there. **The scripted part of the level (the pod, the fall, the first
+street: profile reports 16 to 43, 150 s to 430 s) plays the same frames in every run** and repeats within 0.6 fps:
+that is what the tables below give (`hw/tools/seq8.py`; `hw/tools/run8.py` runs several builds or settings in a
+row through the loop's runner). OLED in the hand; CPU 1020.0, GPU 460.8, memory 1331.2 MHz read back in every
+report of every run below; boot entry not confirmed: provisional.
+
+| Build (runs) | fps, scripted part | fps, its slow stretch (reports 33-43) | main / Server / 3 Workers / render thread, ms of CPU a frame | GPU ms | all threads, % of 400 |
+|---|---|---|---|---|---|
+| `f2c78ff078`, -O3 (A: 3 runs) | 25.6, 25.1, 26.2 | 22.8, 23.3, 23.0 | 21.5 / 16.0 / 28.0 / 27.9 | 21.6 | 308 |
+| `c9fb3db8e2`, LTO (B: 5 runs) | 25.7, 26.2, 26.3, 26.7, 25.8 | 23.8, 23.6, 24.1, 24.0, 24.2 | 21.3 / 15.9 / 27.3 / 26.7 | 21.5 | 308 |
+| B, `switch_thread_cores=Server=0x8` (S: 2 runs) | 29.4, 29.7 | 26.6, 25.8 | 21.5 / 14.3 / 30.8 / 28.2 | 22.5 | 367 |
+| `c9fb3db8e2-pgo`, LTO and the console's profile (P: 2 runs) | 31.4, 30.7 | 31.0, 30.3 | 19.3 / 14.2 / 22.8 / 17.2 | 23.8 | 300 |
+| P, `switch_thread_cores=Server=0x8` (2 runs) | 32.4, 32.7 | 30.0, 29.5 | 19.9 / 12.8 / 30.3 / 22.9 | 22.4 | 369 |
+| P, `banjo_system_core=2` (2 runs) | **32.7, 33.5** | 33.3, 34.5 | 18.7 / 14.8 / 26.8 / 19.7 | 22.0 | 352 |
+| `copies-pgo`: P's tree with the machine copies, its own profile, `banjo_system_core=2` (2 runs) | **34.5, 33.5** | 36.2, 31.3 | 18.6 / 14.7 / 25.3 / 19.9 | 22.9 | 349 |
+
+The orders were A B B A (`r8-lto`), B S S B (`r8-core`), B P P B (`r8-pgo`), and the two core settings on P as
+S C C S (`r8-pc`, runs of 452 s). One more run of B (`r8-core-4`) gave 28.0 and is left out of the row: nothing
+explains it. The figures of every run: `hw/r8/scripted_part.md`.
+
+1. **LTO alone: +2 %** (26.1 against 25.6), inside what two runs differ by.
+2. **LTO and a profile: +19 % over LTO, +21 % over -O3** (31.05 against 26.1 and 25.6). The instrumented NRO played
+   the loop's whole scenario once (24.3 fps while counting; `banjo_pgo_1.stream`, 5.7 MB, 518 objects' counts), merged
+   in WSL (`sw_pgo_merge.sh`: `gcov-tool merge-stream` and `tools/pgo_summary.py`; `tools/pgo_merge.py` names the
+   Windows gcov-tool), and the use build's log has no profile mismatch. Renut's render thread gained most (27 to
+   17 ms a frame), the Workers 16 %, main and Server 9 to 10 %.
+3. **The kernel calls are not where the game threads' time is** (the console's sampler, `r7-diet-stacks` with its
+   ELF, `hw/r8/diet-stacks/by_thread.txt`): the main thread is 92 % generated code and 7.8 % host code, of which the
+   largest are Renut's recording (`NewOp` 1.4 %, `DifferingChunks` 0.7 %); `ObjectTable::LookupObject` is 0.8 %, and
+   no event, wait or export thunk is above 0.5 % on any game thread. With the two lock changes of the section above
+   the 15.4 million `NtSetEvent` calls are a load and a return each. Nothing changed here.
+4. **Machine copies** (`app/src/cpu/hot/localized_bulk.txt`: 775 functions of the console profile and 674 more of
+   the PC profile, `tools/switch_hot_bulk.py --min-samples 1 --merge`, then `tools/post_codegen.py`: 1,449 copies in
+   12 shards). Checked on the console, not on the PC (the PC build was stopped for the machine's memory): the guard
+   build (`-DSASRT_HOT_GUARD_FORMS=ON -DSASRT_HOT_IN_PLACE=OFF`) through the loop's scenario with
+   `banjo_hot_guard_calls=4000 banjo_hot_guard_period=64` (`r8-guard`, 8.8 fps): 1,268 of the 1,449 reached,
+   9,460,993 calls compared, **5 differences**, each marked `off` in the list (they stay generated code):
+   `sub_825B9BD8` and `sub_825BB460` (a stored byte 0x7F against 0xFF: a NaN's sign), `sub_825B7168` (r4 0x7187
+   against 0x5187), `sub_822D7360` and `sub_82596C88` (the word at `0x832F14F8`). The cause of none was looked
+   at; `sub_825B9BD8` is the second hottest function. 181 copies were not reached by the scenario and are
+   unchecked. The in-place NRO's log: "1444 copies are their generated functions, 5 marked off". With a profile
+   of its own (the instrumented NRO with the copies played the scenario again: 20.9 fps while counting, 7.6 MB)
+   and `banjo_system_core=2`: 34.5 and 33.5 against P's 32.7, 33.5 and, between those two runs (`r8-cp`), 30.7:
+   **34.0 against 32.3, +5 %**, with three runs of P spread over 2.8, so not settled.
+5. **Cores.** The process has four cores; the system core (3) is two thirds idle. The Server thread alone on it
+   (`switch_thread_cores=Server=0x8`) gave +13 % on the LTO build (29.55 against 26.1) and +5 % on the profiled one
+   (32.55 against 31.05); every game thread allowed there (`banjo_system_core=2`) +7 % on the profiled one (33.1),
+   with the slow stretch at 33.9 against 30.65. So the game threads do wait for a core. `banjo_system_core = 2` is
+   the compiled-in default from here (`app/katamari_switch_defaults.toml`); the earlier single run of it in free
+   play (`r6c`, 23.2 against about 25) was not a measurement of it.
+
+**Where the frame is now** (`c9fb3db8e2-pgo`, the scripted part, 31 fps = 32 ms a frame): the GPU works 23.8 ms of
+it at 460.8 MHz (the scripted part is heavier for it than the free play: 14 to 16 ms there), the render thread
+17.5 ms, main 19.4 and Server 14.2 ms. For 60 all four have to come under 16.6: the GPU is now the furthest (the
+scene's resolution and passes: shadow maps, the post chain), then main and Server together.
+
 ### The builds put on the console (the line at the bottom of the screen for the first two minutes)
 
 | Line | File on the card | What it is |
 |---|---|---|
 | `AW Rebase (test) switch build e11a31acaa 2026-11-29` | `sdmc:/switch/aw-rebase/aw-rebase.nro` until the evening | SwitchRebase6's: vibration strength, the exposure at the lock, the full shader package |
-| `... switch build 81ce5ad397 2026-11-29` | `aw-rebase-ab.nro` (measured only) | the handle table's reader-writer lock and the events' no-mutex calls, both with keys; with and without LTO |
+| `... switch build 81ce5ad397 2026-11-29` | `aw-rebase-ab.nro` (measured only) | the handle table's reader-writer lock and the events' no-mutex calls, both with keys; its LTO folder had no Renut hooks (the next section) |
 | `... switch build f2c78ff078 2026-11-29` | `aw-rebase-ab.nro` (measured), then `aw-rebase.nro` | the same and the register diet: 28.3 and 27.4 fps in Seoul against 25.1 |
 | `... switch build d13956174d 2026-11-29` | `aw-rebase-ab.nro` (to be played for the profile) | instrumented for PGO: slower, not for playing |
+| `... switch build c9fb3db8e2 2026-11-29` | `aw-rebase-ab.nro` (measured only) | LTO alone |
+| `... switch build c9fb3db8e2-pgo 2026-11-30` | `aw-rebase-ab.nro` (measured only) | LTO and the console's profile: 31.05 fps in Seoul's scripted part against 25.6 |
+| `... switch build c9fb3db8e2-copies 2026-11-30`, `c9fb3db8e2-copies-gen` | `aw-rebase-ab.nro` (the guard run; played for the profile) | the machine copies' guard build, and their instrumented build: not for playing |
+| **`... switch build copies-pgo 2026-11-30`** [the line was not read off the screen] | **`sdmc:/switch/aw-rebase/aw-rebase.nro`** (SHA-256 `c614b84b0a7fdc0d…`), `aw-rebase-ab.nro` deleted | the tree of the commit after `c9fb3db8` (1,444 machine copies in place), LTO and its own profile; `banjo_system_core = 2` added to the card's `katamari.toml` (this NRO's compiled-in default is still 1): 34.0 fps in Seoul's scripted part |
 
 

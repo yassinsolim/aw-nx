@@ -212,7 +212,9 @@ banjo_renut_dynamic_docked_high = 1080
 banjo_renut_dynamic_steps = 4
 banjo_renut_dynamic_gpu_ms = 34.5
 banjo_renut_dynamic_up_s = 1.0
-banjo_system_core = 1
+# aw-nx (2026-11-30): 2, the game's threads allowed on the system core too. Console, Seoul's scripted part, the
+# LTO + PGO build: 33.1 fps (two runs) against 31.05 with 1 (docs/aw-ultimate-notes.md).
+banjo_system_core = 2
 banjo_system_core_compiles = false
 banjo_system_core_uam = false  # port 254: compiles on core 2 (the user, 2026-11-22)
 banjo_system_core_xma = false
