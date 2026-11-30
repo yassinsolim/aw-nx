@@ -13,6 +13,7 @@
 #endif
 #include <iterator>
 #include <string>
+#include <thread>
 
 REXCVAR_DEFINE_BOOL(banjo_cpu_enhancements, true, "Banjo/Enhancements",
                     "Master switch of the CPU enhancements (each also has its own key). false = all of them off")
@@ -253,6 +254,15 @@ REXCVAR_DEFINE_INT32(switch_requeue, 0, "Banjo/Enhancements",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(switch_requeue_ms, 1, "Banjo/Enhancements", "Switch: switch_requeue's interval in milliseconds (1-100)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// aw-nx (2026-11-30): the campaign's job worker (sub_825E1AB0) calls this from the pass that found no job and starts
+// over at once (tools/aw_worker_spin.py puts the call there).
+REXCVAR_DEFINE_BOOL(aw_worker_spin_yield, true, "Banjo/Enhancements",
+                    "Advanced Warfare: a job worker that finds no job and looks again at once yields its core first "
+                    "(to a thread queued for it; it goes on at once when there is none). Timing only. false: it "
+                    "spins, as on the 360, where each worker has a hardware thread of its own");
+extern "C" void rex_aw_worker_spin(void) {
+  if (REXCVAR_GET(aw_worker_spin_yield)) std::this_thread::yield();
+}
 // ssasr-nx (2026-11-27, loads batch M1: L30 with L28, L48, L78): read by name by the SDK's sampler too.
 REXCVAR_DEFINE_BOOL(switch_profile_addresses, false, "Banjo/Enhancements",
                     "Switch: with switch_profile_stacks, each sample at a load or store also records the address it "
