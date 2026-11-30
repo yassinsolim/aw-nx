@@ -107,6 +107,11 @@ if(NOT TARGET rexglue_switch_startup)
         # renut-ultimate (2026-11-16, port 145): async present (switch_perf.cpp, banjo_async_present).
         "LINKER:--wrap=nwindowDequeueBuffer"
         "LINKER:--wrap=svcSleepThread,--wrap=svcSetThreadCoreMask"
+        # aw-nx (2026-11-30): the kernel calls a thread blocks in, for switch_wait_stats and switch_wake_boost
+        # (switch_perf.cpp).
+        "LINKER:--wrap=svcWaitForAddress,--wrap=svcSignalToAddress,--wrap=svcWaitProcessWideKeyAtomic"
+        "LINKER:--wrap=svcSignalProcessWideKey,--wrap=svcArbitrateLock,--wrap=svcArbitrateUnlock"
+        "LINKER:--wrap=svcWaitSynchronization,--wrap=svcSendSyncRequest"
         # blur-nx (2026-11-23, the boot crash): deko3d's aborts write rex_crash.log and leave a record on the stack
         # (switch_perf.cpp, __wrap_diagAbortWithResult).
         "LINKER:--wrap=diagAbortWithResult")

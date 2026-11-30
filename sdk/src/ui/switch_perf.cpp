@@ -89,6 +89,15 @@ Result __real_nwindowDequeueBuffer(NWindow* nw, s32* out_slot, NvMultiFence* out
 Result __real_bqDequeueBuffer(Binder* b, bool async, u32 width, u32 height, s32 format, u32 usage, s32* buf,
                               NvMultiFence* fence);
 void __real_svcSleepThread(s64 nano);
+// aw-nx (2026-11-30): the kernel calls a thread blocks in (WaitNote, BoostBegin below).
+Result __real_svcWaitForAddress(void* address, u32 arb_type, s64 value, s64 timeout);
+Result __real_svcSignalToAddress(void* address, u32 signal_type, s32 value, s32 count);
+Result __real_svcWaitProcessWideKeyAtomic(u32* key, u32* tag_location, u32 self_tag, u64 timeout);
+void __real_svcSignalProcessWideKey(u32* key, s32 num);
+Result __real_svcArbitrateLock(u32 wait_tag, u32* tag_location, u32 self_tag);
+Result __real_svcArbitrateUnlock(u32* tag_location);
+Result __real_svcWaitSynchronization(s32* index, const Handle* handles, s32 handleCount, u64 timeout);
+Result __real_svcSendSyncRequest(Handle session);
 }
 
 // banjo-nx (as futari-nx): declared here rather than through rex/cvar.h (this file is built without fmt's include path).
@@ -157,6 +166,28 @@ std::string ReportPath() {
   return std::string(RexSwitchLogDir()) + "rex_profile.log";
 }
 
+// aw-nx (2026-11-30; the stack sampler made the game 12 % faster and nobody knew why): where a thread's time goes
+// when it is not running. Every kernel call a thread can block in is wrapped (the linker's --wrap, as svcSleepThread
+// was): per thread and per kind, the calls, the time inside, and how long after it was woken (the signaller's stamp
+// on the same address) or due (a sleep's or a timed-out wait's end) the thread ran again. What is left of the
+// interval after its CPU time and its blocked time is time it could run and had no core. switch_wait_stats.
+enum WaitKind : unsigned { kWaitAddress, kWaitCondvar, kWaitLock, kWaitHandles, kWaitIpc, kWaitSleep, kWaitKinds };
+constexpr unsigned kWaitBuckets = 6;  // woken or due -> running: under 0.1, 0.3, 1, 3, 10 ms, more
+enum : unsigned { kWvCalls, kWvBlockedTicks, kWvWoken, kWvLateTicks, kWvHist, kWvPerKind = kWvHist + kWaitBuckets };
+constexpr unsigned kWaitVals = kWaitKinds * kWvPerKind;
+constexpr const char* kWaitNames[kWaitKinds] = {"address", "condvar", "lock", "handles", "ipc", "sleep"};
+// The modes of the wraps in one word (0 until the profiler thread has read the keys: the wraps then call through).
+// Bits 0-4: switch_wake_boost, the kinds of wait a thread of the game's priority (0x3B) leaves one priority higher.
+// Horizon does not let a woken thread take a core from one of its own priority: it queues behind it until a core's
+// thread blocks or the 10 ms slice ends (never, on core 3). At 0x3A while it is blocked, it takes its last core at
+// once when woken, and goes back to 0x3B before it runs any of the game's code (as the current thread it stays at
+// the front), so every game thread still runs at one priority and is sliced as before.
+constexpr u32 kBoostAddress = 1, kBoostCondvar = 2, kBoostLock = 4, kBoostSleep = 8, kBoostHandles = 16, kBoostAll = 31;
+constexpr u32 kWaitStatsBit = 1u << 31;
+std::atomic<u32> g_wait_modes{0};
+std::vector<std::string> g_boost_skip;  // switch_wake_boost_skip: name prefixes of threads never boosted
+bool WaitStatsOn() { return (g_wait_modes.load(std::memory_order_relaxed) & kWaitStatsBit) != 0; }
+
 struct Slot {
   std::atomic<u32> handle{0};
   char name[32]{};
@@ -174,6 +205,10 @@ struct Slot {
   std::atomic<u64> yields{0}, sleeps{0}, sleep_ticks{0}, long_sleeps{0};
   u64 last_yields = 0, last_sleeps = 0, last_sleep_ticks = 0, last_long = 0;  // the profiler thread's
   double yields_s = 0.0, sleeps_s = 0.0, sleep_ms = 0.0, long_s = 0.0;
+  // aw-nx (2026-11-30): WaitKind's counters, written by the thread itself; the report's last values and differences.
+  std::atomic<u64> wv[kWaitVals]{};
+  std::atomic<u64> late_worst{0};
+  u64 wv_last[kWaitVals]{}, wv_delta[kWaitVals]{}, late_worst_shown = 0;
 };
 Slot g_slots[kMaxThreads];
 std::atomic<u64> g_stack_deepest_all{0};  // port 58: the deepest of any thread so far
@@ -498,6 +533,7 @@ void Register(Handle h) {
       s.last_sleeps = s.sleeps.load(std::memory_order_relaxed);
       s.last_sleep_ticks = s.sleep_ticks.load(std::memory_order_relaxed);
       s.last_long = s.long_sleeps.load(std::memory_order_relaxed);
+      for (unsigned k = 0; k < kWaitVals; ++k) s.wv_last[k] = s.wv[k].load(std::memory_order_relaxed);
       return;
     }
   }
@@ -834,6 +870,12 @@ void Report(u64 elapsed_ticks, u64 tick_freq, u64 counters_last[kCounterCount],
       s.last_sleep_ticks = t;
       s.last_long = l;
     }
+    for (unsigned k = 0; k < kWaitVals; ++k) {  // aw-nx: the waits of the interval
+      const u64 v = s.wv[k].load(std::memory_order_relaxed);
+      s.wv_delta[k] = v - s.wv_last[k];
+      s.wv_last[k] = v;
+    }
+    s.late_worst_shown = s.late_worst.exchange(0, std::memory_order_relaxed);
     /*
      * All threads are sampled, including those that use no CPU. In a hang caused by
      * a wait, the thread that matters is exactly that one: the stopped one.
@@ -1023,6 +1065,18 @@ void Report(u64 elapsed_ticks, u64 tick_freq, u64 counters_last[kCounterCount],
                  n[kQueueBuffer], ms[kQueueBuffer], n[kDequeueBuffer], ms[kDequeueBuffer], n[kSleep0],
                  n[kSleepYield], n[kSleepShort], ms[kSleepShort], n[kSleepLong]);
   }
+  if (WaitStatsOn()) {  // aw-nx (2026-11-30): every thread's wake-ups by how late the thread ran
+    std::fprintf(f, "     woken or due -> running, per second by lateness (under 0.1 / 0.3 / 1 / 3 / 10 ms / more):");
+    for (unsigned kind = 0; kind < kWaitKinds; ++kind) {
+      u64 sum[kWaitBuckets]{};
+      for (const Slot& s : g_slots)
+        for (unsigned b = 0; b < kWaitBuckets; ++b) sum[b] += s.wv_delta[kind * kWvPerKind + kWvHist + b];
+      std::fprintf(f, " %s %.0f / %.0f / %.0f / %.0f / %.0f / %.0f |", kWaitNames[kind], double(sum[0]) / seconds,
+                   double(sum[1]) / seconds, double(sum[2]) / seconds, double(sum[3]) / seconds,
+                   double(sum[4]) / seconds, double(sum[5]) / seconds);
+    }
+    std::fputc('\n', f);
+  }
   // Host-runtime overhead (rex/sys_counters.h): wake-ups spent polling and lock stalls, per second.
   std::fprintf(f,
                "     system per second: alertable waits: %.0f poll-slice wakes, %.0f woken by APC hint | "
@@ -1155,6 +1209,21 @@ void Report(u64 elapsed_ticks, u64 tick_freq, u64 counters_last[kCounterCount],
                  static_cast<unsigned long long>(s.stack_deepest.load(std::memory_order_relaxed) >> 10),
                  static_cast<unsigned long long>(g_stack_deepest_all.load(std::memory_order_relaxed) >> 10),
                  s.yields_s, s.sleeps_s, s.sleep_ms, s.long_s);
+    if (WaitStatsOn()) {  // aw-nx (2026-11-30): see WaitKind
+      const double ms = 1000.0 / double(tick_freq) / seconds;  // ticks in the interval -> ms a second
+      double blocked = 0.0, late = 0.0;
+      std::fprintf(f, "   waits a second (calls, ms inside; woken or due: count, ms until it ran):");
+      for (unsigned kind = 0; kind < kWaitKinds; ++kind) {
+        const u64* v = &s.wv_delta[kind * kWvPerKind];
+        blocked += double(v[kWvBlockedTicks]) * ms;
+        late += double(v[kWvLateTicks]) * ms;
+        std::fprintf(f, " %s %.0f, %.1f; %.0f, %.1f |", kWaitNames[kind], double(v[kWvCalls]) / seconds,
+                     double(v[kWvBlockedTicks]) * ms, double(v[kWvWoken]) / seconds, double(v[kWvLateTicks]) * ms);
+      }
+      std::fprintf(f, " all: inside %.1f ms, of it late %.1f ms (worst %.2f ms) | neither running nor inside %.1f ms\n",
+                   blocked, late, double(s.late_worst_shown) * 1000.0 / double(tick_freq),
+                   1000.0 - s.cpu * 10.0 - blocked);
+    }
 
     auto lo = std::lower_bound(samples.begin(), samples.end(), i,
                                [](const Sample& a, size_t v) { return a.slot < v; });
@@ -1469,6 +1538,28 @@ void ProfilerMain(void*) {
     const long ms = value.empty() ? 0 : std::strtol(value.c_str(), nullptr, 10);
     if (ms >= 1 && ms <= 100) sample_interval_ns = u64(ms) * 1000000ULL;
   }
+  // aw-nx (2026-11-30): the title's keys of the wait statistics, the wake boost and the re-queue (read by name). The
+  // modes word is stored last: the wraps read the skip list only once it is set.
+  const auto key_int = [](const char* name, long lo, long hi, long fallback) {
+    const std::string value = rex::cvar::GetFlagByName(name);
+    const long v = value.empty() ? fallback : std::strtol(value.c_str(), nullptr, 0);
+    return v < lo || v > hi ? fallback : v;
+  };
+  const long requeue_mode = key_int("switch_requeue", 0, 2, 0);
+  const u64 requeue_ns = u64(key_int("switch_requeue_ms", 1, 100, 1)) * 1000000ULL;
+  {
+    const std::string skip = rex::cvar::GetFlagByName("switch_wake_boost_skip");
+    for (size_t at = 0; at < skip.size();) {
+      size_t end = skip.find(',', at);
+      if (end == std::string::npos) end = skip.size();
+      if (end > at) g_boost_skip.push_back(skip.substr(at, end - at));
+      at = end + 1;
+    }
+    const std::string stats = rex::cvar::GetFlagByName("switch_wait_stats");
+    g_wait_modes.store(u32(key_int("switch_wake_boost", 0, kBoostAll, 0)) |
+                           (stats == "true" || stats == "1" ? kWaitStatsBit : 0),
+                       std::memory_order_release);
+  }
 
   u64 counters_last[kCounterCount]{};
   for (unsigned i = 0; i < kCounterCount; ++i) {
@@ -1511,7 +1602,18 @@ void ProfilerMain(void*) {
   size_t rr = 0;
   size_t mode_index = 0;
   while (true) {
-    __real_svcSleepThread(sample_stacks ? sample_interval_ns : kPassiveIntervalNs);
+    __real_svcSleepThread(sample_stacks ? sample_interval_ns : requeue_mode ? requeue_ns : kPassiveIntervalNs);
+
+    // aw-nx (2026-11-30): switch_requeue 2 is the sampler's pause and resume of one thread and nothing else (1 is this
+    // thread's wake-up alone): which part of the sampler made the game faster.
+    for (size_t tries = 0; !sample_stacks && requeue_mode == 2 && tries < kMaxThreads; ++tries) {
+      const size_t idx = rr;
+      rr = (rr + 1) % kMaxThreads;
+      const u32 h = g_slots[idx].handle.load();
+      if (!h) continue;
+      if (R_SUCCEEDED(svcSetThreadActivity(h, ThreadActivity_Paused))) svcSetThreadActivity(h, ThreadActivity_Runnable);
+      break;
+    }
 
     for (size_t tries = 0; sample_stacks && tries < kMaxThreads; ++tries) {
       const size_t idx = rr;
@@ -2081,24 +2183,171 @@ void AddOwn(std::atomic<u64>& counter, u64 value) {  // one writer: a load and a
   counter.store(counter.load(std::memory_order_relaxed) + value, std::memory_order_relaxed);
 }
 
+thread_local s8 tl_boost = -1;  // -1: not decided, 0: never, 1: this thread is boosted
+thread_local u8 tl_boost_tries = 0;
+
+bool ResolveBoost() {
+  Slot* slot = CurrentSlot();
+  if (!slot) {
+    tl_boost = 0;
+    return false;
+  }
+  if (!slot->name[0] && ++tl_boost_tries < 64) return false;  // not named yet (the skip list goes by name)
+  s32 priority = -1;
+  tl_boost = R_SUCCEEDED(svcGetThreadPriority(&priority, CUR_THREAD_HANDLE)) && priority == 0x3B ? 1 : 0;
+  for (const std::string& prefix : g_boost_skip)
+    if (std::strncmp(slot->name, prefix.c_str(), prefix.size()) == 0) tl_boost = 0;
+  return tl_boost == 1;
+}
+
+inline bool BoostBegin(u32 modes, u32 kind) {
+  if (!(modes & kind)) return false;
+  if (tl_boost < 0 ? !ResolveBoost() : tl_boost != 1) return false;
+  return R_SUCCEEDED(svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3A));
+}
+inline void BoostEnd() { svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3B); }
+
+// The last signal of an address (an event's word, a condition variable, a mutex): a small table, the address checked.
+// Statistics only: a torn pair costs one wrong sample.
+struct WakeStamp {
+  std::atomic<u64> key{0}, tick{0};
+};
+WakeStamp g_wake_stamps[1024];
+inline WakeStamp& StampOf(const void* address) {
+  const uintptr_t a = reinterpret_cast<uintptr_t>(address);
+  return g_wake_stamps[((a >> 2) ^ (a >> 12)) & 1023];
+}
+inline void StampSignal(const void* address) {
+  WakeStamp& s = StampOf(address);
+  s.tick.store(armGetSystemTick(), std::memory_order_relaxed);
+  s.key.store(reinterpret_cast<uintptr_t>(address), std::memory_order_relaxed);
+}
+inline u64 StampRead(const void* address) {
+  const WakeStamp& s = StampOf(address);
+  return s.key.load(std::memory_order_relaxed) == reinterpret_cast<uintptr_t>(address)
+             ? s.tick.load(std::memory_order_relaxed)
+             : 0;
+}
+
+// One wait of 'kind' from 'from' to 'now'. late_from: when the thread was woken or due (0: not known).
+void WaitNote(unsigned kind, u64 from, u64 now, u64 late_from) {
+  Slot* slot = CurrentSlot();
+  if (!slot) return;
+  std::atomic<u64>* v = &slot->wv[kind * kWvPerKind];
+  AddOwn(v[kWvCalls], 1);
+  AddOwn(v[kWvBlockedTicks], now - from);
+  if (late_from < from || late_from > now) return;
+  static const u64 edges[kWaitBuckets - 1] = {armNsToTicks(100000), armNsToTicks(300000), armNsToTicks(1000000),
+                                              armNsToTicks(3000000), armNsToTicks(10000000)};
+  const u64 late = now - late_from;
+  unsigned bucket = 0;
+  while (bucket < kWaitBuckets - 1 && late >= edges[bucket]) ++bucket;
+  AddOwn(v[kWvWoken], 1);
+  AddOwn(v[kWvLateTicks], late);
+  AddOwn(v[kWvHist + bucket], 1);
+  if (late > slot->late_worst.load(std::memory_order_relaxed)) slot->late_worst.store(late, std::memory_order_relaxed);
+}
+
+// A timed-out wait was due at its timeout; any other return is looked up in the stamps.
+inline u64 LateFrom(Result rc, u64 from, u64 timeout_ns, const void* address) {
+  if (R_VALUE(rc) == KERNELRESULT(TimedOut)) return s64(timeout_ns) > 0 ? from + armNsToTicks(timeout_ns) : 0;
+  return address ? StampRead(address) : 0;
+}
+
 void __wrap_svcSleepThread(s64 nano) {
-  if (!g_count_calls.load(std::memory_order_relaxed)) {  // blur-nx (2026-11-17, audit #29)
+  const u32 modes = g_wait_modes.load(std::memory_order_relaxed);
+  const bool boosted = nano > 0 && BoostBegin(modes, kBoostSleep);
+  if (!g_count_calls.load(std::memory_order_relaxed) && !(modes & kWaitStatsBit)) {  // blur-nx (2026-11-17, audit #29)
     __real_svcSleepThread(nano);
+    if (boosted) BoostEnd();
     return;
   }
   const u64 from = armGetSystemTick();
   __real_svcSleepThread(nano);
+  if (boosted) BoostEnd();
   Note(nano == 0 ? kSleep0 : nano < 0 ? kSleepYield : nano <= 1000000 ? kSleepShort : kSleepLong, from);
+  const u64 now = armGetSystemTick();
   if (Slot* slot = CurrentSlot()) {  // blur-nx (2026-11-13, M-44): the thread's own counters
     if (nano <= 0) {
       AddOwn(slot->yields, 1);
     } else if (nano <= 1000000) {
       AddOwn(slot->sleeps, 1);
-      AddOwn(slot->sleep_ticks, armGetSystemTick() - from);
+      AddOwn(slot->sleep_ticks, now - from);
     } else {
       AddOwn(slot->long_sleeps, 1);
     }
   }
+  if ((modes & kWaitStatsBit) && nano > 0) WaitNote(kWaitSleep, from, now, from + armNsToTicks(u64(nano)));
+}
+
+Result __wrap_svcWaitForAddress(void* address, u32 arb_type, s64 value, s64 timeout) {
+  const u32 modes = g_wait_modes.load(std::memory_order_relaxed);
+  if (!modes) return __real_svcWaitForAddress(address, arb_type, value, timeout);
+  const bool boosted = timeout != 0 && BoostBegin(modes, kBoostAddress);
+  const u64 from = armGetSystemTick();
+  const Result rc = __real_svcWaitForAddress(address, arb_type, value, timeout);
+  if (boosted) BoostEnd();
+  if (modes & kWaitStatsBit) WaitNote(kWaitAddress, from, armGetSystemTick(), LateFrom(rc, from, u64(timeout), address));
+  return rc;
+}
+
+Result __wrap_svcSignalToAddress(void* address, u32 signal_type, s32 value, s32 count) {
+  if (g_wait_modes.load(std::memory_order_relaxed) & kWaitStatsBit) StampSignal(address);
+  return __real_svcSignalToAddress(address, signal_type, value, count);
+}
+
+// libnx's condition variable: key is the mutex, tag_location the condition (what svcSignalProcessWideKey names).
+Result __wrap_svcWaitProcessWideKeyAtomic(u32* key, u32* tag_location, u32 self_tag, u64 timeout) {
+  const u32 modes = g_wait_modes.load(std::memory_order_relaxed);
+  if (!modes) return __real_svcWaitProcessWideKeyAtomic(key, tag_location, self_tag, timeout);
+  const bool boosted = timeout != 0 && BoostBegin(modes, kBoostCondvar);
+  const u64 from = armGetSystemTick();
+  const Result rc = __real_svcWaitProcessWideKeyAtomic(key, tag_location, self_tag, timeout);
+  if (boosted) BoostEnd();
+  if (modes & kWaitStatsBit) WaitNote(kWaitCondvar, from, armGetSystemTick(), LateFrom(rc, from, timeout, tag_location));
+  return rc;
+}
+
+void __wrap_svcSignalProcessWideKey(u32* key, s32 num) {
+  if (g_wait_modes.load(std::memory_order_relaxed) & kWaitStatsBit) StampSignal(key);
+  __real_svcSignalProcessWideKey(key, num);
+}
+
+// A contended mutex: the thread sleeps until the owner's unlock hands it over.
+Result __wrap_svcArbitrateLock(u32 wait_tag, u32* tag_location, u32 self_tag) {
+  const u32 modes = g_wait_modes.load(std::memory_order_relaxed);
+  if (!modes) return __real_svcArbitrateLock(wait_tag, tag_location, self_tag);
+  const bool boosted = BoostBegin(modes, kBoostLock);
+  const u64 from = armGetSystemTick();
+  const Result rc = __real_svcArbitrateLock(wait_tag, tag_location, self_tag);
+  if (boosted) BoostEnd();
+  if (modes & kWaitStatsBit) WaitNote(kWaitLock, from, armGetSystemTick(), StampRead(tag_location));
+  return rc;
+}
+
+Result __wrap_svcArbitrateUnlock(u32* tag_location) {
+  if (g_wait_modes.load(std::memory_order_relaxed) & kWaitStatsBit) StampSignal(tag_location);
+  return __real_svcArbitrateUnlock(tag_location);
+}
+
+Result __wrap_svcWaitSynchronization(s32* index, const Handle* handles, s32 handleCount, u64 timeout) {
+  const u32 modes = g_wait_modes.load(std::memory_order_relaxed);
+  if (!modes) return __real_svcWaitSynchronization(index, handles, handleCount, timeout);
+  const bool boosted = timeout != 0 && BoostBegin(modes, kBoostHandles);
+  const u64 from = armGetSystemTick();
+  const Result rc = __real_svcWaitSynchronization(index, handles, handleCount, timeout);
+  if (boosted) BoostEnd();
+  if (modes & kWaitStatsBit) WaitNote(kWaitHandles, from, armGetSystemTick(), LateFrom(rc, from, timeout, nullptr));
+  return rc;
+}
+
+// A request to a system service (files, audio, the GPU's driver): blocked until it answers.
+Result __wrap_svcSendSyncRequest(Handle session) {
+  if (!(g_wait_modes.load(std::memory_order_relaxed) & kWaitStatsBit)) return __real_svcSendSyncRequest(session);
+  const u64 from = armGetSystemTick();
+  const Result rc = __real_svcSendSyncRequest(session);
+  WaitNote(kWaitIpc, from, armGetSystemTick(), 0);
+  return rc;
 }
 
 /*

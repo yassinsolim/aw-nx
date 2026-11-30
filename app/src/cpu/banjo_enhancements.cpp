@@ -231,6 +231,28 @@ REXCVAR_DEFINE_BOOL(switch_profile_stacks, false, "Banjo/Enhancements",
 REXCVAR_DEFINE_INT32(switch_profile_stacks_ms, 1, "Banjo/Enhancements",
                      "Switch: the SDK sampler's interval in milliseconds (1-100; each sample pauses one game thread)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// aw-nx (2026-11-30): read by name by the SDK's profiler thread (switch_perf.cpp: WaitKind, BoostBegin, switch_requeue).
+REXCVAR_DEFINE_BOOL(switch_wait_stats, false, "Banjo/Enhancements",
+                    "Switch: the 10 s report lists, per thread, the kernel calls it blocked in (events, condition "
+                    "variables, mutexes, handles, service requests, sleeps), the time inside, how long after it was "
+                    "woken or due it ran again, and the time it was neither running nor blocked. Two clock reads a call")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(switch_wake_boost, 0, "Banjo/Enhancements",
+                     "Switch: a thread of the game's priority (0x3B) is one priority higher while it is blocked, so it "
+                     "takes a core at once when woken instead of queueing behind a thread of its own priority; it is "
+                     "back at 0x3B before it runs on. A sum of the kinds of wait: 1 events (address waits), 2 "
+                     "condition variables, 4 mutexes, 8 sleeps, 16 handles. 0: off")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_STRING(switch_wake_boost_skip, "", "Banjo/Enhancements",
+                      "Switch: name prefixes (comma-separated) of threads switch_wake_boost leaves alone")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(switch_requeue, 0, "Banjo/Enhancements",
+                     "Switch, a diagnosis of the stack sampler's speed-up: 1 = the profiler thread wakes every "
+                     "switch_requeue_ms and does nothing; 2 = it also pauses and resumes one thread each time, as the "
+                     "sampler does, without reading it. 0: off")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(switch_requeue_ms, 1, "Banjo/Enhancements", "Switch: switch_requeue's interval in milliseconds (1-100)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // ssasr-nx (2026-11-27, loads batch M1: L30 with L28, L48, L78): read by name by the SDK's sampler too.
 REXCVAR_DEFINE_BOOL(switch_profile_addresses, false, "Banjo/Enhancements",
                     "Switch: with switch_profile_stacks, each sample at a load or store also records the address it "
