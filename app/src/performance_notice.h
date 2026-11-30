@@ -34,7 +34,8 @@ class PerformanceNoticeDialog : public rex::ui::ImGuiDialog {
                                           : state_ == kPerformanceRefusedNoSysmodule ? blur::N_PERFORMANCE_NO_SYSMODULE
                                                                                      : blur::N_PERFORMANCE_OFF);
     ImFont* font = ImGui::GetFont();
-    const float size = ImGui::GetFontSize() * (io.DisplaySize.y > 900.0f ? 2.0f : 1.5f);
+    // Whole multiples: the default font is a pixel font (1.5 was small and soft on the console's own screen).
+    const float size = ImGui::GetFontSize() * (io.DisplaySize.y > 900.0f ? 3.0f : 2.0f);
     const float wrap = io.DisplaySize.x * 0.8f, pad = size * 0.5f;
     const ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, wrap, text);
     const ImVec2 at((io.DisplaySize.x - extent.x) * 0.5f, io.DisplaySize.y * 0.06f);
