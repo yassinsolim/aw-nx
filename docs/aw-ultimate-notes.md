@@ -979,3 +979,23 @@ Bink's jump tables (`e387785c`, below). **None of it is in the NRO on the consol
    instruction of SwitchRender's PC run (`exception C000001D` in `sub_82722770`, a Bink thread, at the switch's
    default): in the tree before its change, and it can stop the console's game the same way. Fixed in
    `app/overrides.toml`, generated again; `switch_check`: 0 truncated. Not yet run.
+
+**Two corrections to the section above, from runs that ended after it was written.**
+
+1. **It is the build's folders, not only the changed functions.** A control build of the very tree `70386154` was
+   made from (`D:\recomp\SwitchRebase\wsltree-copies`, the same profile), built in SwitchRebase11's folders
+   (`/root/nx/r11/ctl`, `/root/nx/r11/build/ctl`, `sw_build11.sh`), gave **33.5 fps in the pod against 37.1**, the
+   render thread 21.8 ms a frame against 18.2 (`r11-ctl`; its NRO is 212,656,420 bytes against 211,120,420). So a
+   profile trained in one pair of folders is not fully used from another (`-Wmissing-profile` on single objects
+   reports the files found and "source locations ... have changed"; which part is lost was not found), and every
+   `r11-a` row is that loss, not the commits. The next step is unchanged: train in the folders the use build is
+   made in. The instrumented NRO of `e387785c` is built and waiting: `hw/builds/e387785c-gen/aw-rebase-ab.nro`
+   (its build folder `/root/nx/r11/build/gen`, tree `/root/nx/r11/tree`; then the streams to `hw/pgo_streams`,
+   `TREE=/root/nx/r11/tree sw_pgo_merge.sh`, and `sw_build11.sh use <commit> <date> -DBANJO_SWITCH_LTO=ON
+   -DBANJO_PGO=use`). For a fair A the base needs the same treatment or the console's own `70386154` NRO.
+2. **The system's background is small.** The probe NRO with no game running (`hw/r11/sysload/idle1.txt`): cores 0 to
+   2 are 100.0 % idle and core 3 is 86 % idle, so the console's own processes use **14 % of one core** at rest. The
+   42 to 58 % seen while the game runs is mostly work done for the game in other processes (the GPU driver, the
+   display, audio, files), not something to switch off. The probe left its thread on core 3 when it ended and the
+   Homebrew Menu after it did not answer sys-botbase until HOME was pressed: `main.c` must put the core mask back
+   before it returns.
