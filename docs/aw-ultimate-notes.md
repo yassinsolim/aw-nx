@@ -1095,3 +1095,59 @@ pod, 260 s each, `r12-oc-*`, `r12-bat`; clocks as read back):
 
 On the console: `sdmc:/switch/aw-rebase/aw-rebase.nro` is `AW Rebase (test) switch build e8994d22 2026-11-30`,
 SHA-256 `dacd43f555175f50…8e3c3b92`, read back from the card (the same as `hw/builds/e8994d22`).
+
+## Performance mode as an option, and a clock key that releases on its own (30 November 2026, SwitchPerfMode)
+
+The owner approved the 1785 / 921.6 MHz profile with MSAA off as an optional mode. Stock stays the default.
+
+**Where it is.** The game menu's Settings tab (A+B+X+Y+L+R), the row **Performance mode** under Framerate cap,
+Off by default; the key is `switch_performance_mode` (`app/src/cpu/banjo_enhancements.cpp`), written to the
+player's file when the menu closes. The row's help has the warning (more heat and battery use) and the battery rule.
+The row and its lines are English in every menu language (the table's fallback, as the vibration strengths).
+
+**What it does** (`sdk/src/ui/switch_sysclk.cpp` `UpdateLocked`, `sdk/include/rex/ui/switch_sysclk.h`):
+
+1. On: CPU 1785 and GPU 921 MHz are asked of the clock sysmodule (over the two overclock keys), at once, from the
+   menu or at the start. MSAA is off only while the mode is given: `MsaaLevel()` (`banjo_renut_tuning.cpp`) answers 1
+   then, and `msaa_level` is not written, so turning the mode off gives the player's MSAA back.
+2. The battery is read first and again every 60 s while an overclock is wanted (the once-a-second thread). Under
+   30 % without a full-power charger the mode is refused: what is held is released, MSAA is the player's, and a line
+   is on screen for 15 s (`app/src/performance_notice.h`; 8 s for on and off). After a refusal 35 % or a full-power
+   charger gives it back. With no clock sysmodule the mode is refused with its own line.
+3. Off: back to the overclock keys, which are 0 by default (the console's own clocks).
+4. **The fault of the keys is fixed**: each clock is on its own. A key at 0 releases that clock if this session
+   holds it or the flag file (`clocks_override.flag`, now `<cpu> <gpu>` as held) says a session before left it set.
+   A clean exit removes the flag.
+
+Results stay exact: no game code path changes. The one renderer change is `MsaaLevel()`, which with the mode off
+answers what it did (off the Switch the test is a constant false). No guard or qemu run was needed or made; the PC
+build was not compiled.
+
+**Seen on the console** (build `53345033`, handheld mode on a low-power charger (charger type 2), battery 100 to
+92 %; not docked, so docked is not measured):
+
+| What | Seen |
+|---|---|
+| The menu row (`hw/r13/160922-menu`, pictures `2-row`, `3-on`, `4-off`) | On: `asked ... CPU 1785`, `GPU 921`, `MSAA 1x from this frame`, the report's clocks 1785.0 / 921.6. Off: both released, `MSAA 4x from this frame`, 1020.0 / 460.8. On again and the menu closed: `switch_performance_mode = true` the one line added to the file |
+| A start at stock after a session closed from HOME with the mode on (`r13-abba-1`) | `CPU released (left set by a session before this one)`, the same for the GPU; 1020.0 / 460.8 |
+| Keys CPU 1785 + GPU 768, then CPU 1785 alone, then GPU 768 alone (`r13-keys-1..3`, 100 s each) | 1785.0 / 768.0; then `GPU released (left set ...)` and 1785.0 / 460.8; then `CPU released (left set ...)` and 1020.0 / 768.0 |
+| The guard at the start, with a test's battery (`switch_overclock_test_battery = 20`: 20 % and no charger; `hw/r13/170717-guard-start`, picture `g01`) | `Performance mode: refused (the battery)`, the red-framed line on screen, 1020.0 / 460.8 in all 12 reports |
+| The guard while running (`= -20`: from the 60 s reading; `hw/r13/170948-guard-later`) | on at the start (1785.0 / 921.6, 6 reports), then refused: both released, `MSAA 4x from this frame`, 1020.0 / 460.8 (6 reports) |
+
+The guard was seen with the test key only: the console's own battery was never under 30 % in these runs.
+
+**Measured** (the loop's Seoul scenario, 540 s, A B B A, `r13-abba-1..4`, clocks as read back):
+
+| Run | pod fps (slowest 10 s) | fall fps (slowest) | main / Server / Workers / render ms (pod) | GPU ms pod, fall |
+|---|---|---|---|---|
+| stock, 1020.0 / 460.8, MSAA 4x | 38.6 (38) | 30.9 (29) | 14.9 / 13.1 / 20.2 / 14.7 | 21.1, 23.7 |
+| Performance mode, 1785.0 / 921.6 | 56.9 (56) | 46.0 (40) | 10.5 / 9.3 / 12.6 / 11.8 | 13.6, 14.4 |
+| Performance mode, 1785.0 / 921.6 | 56.2 (55) | 44.7 (40) | 10.6 / 9.3 / 12.6 / 11.9 | 14.0, 15.0 |
+| stock, 1020.0 / 460.8, MSAA 4x | 39.3 (38) | 32.3 (31) | 14.7 / 13.2 / 20.2 / 14.7 | 20.8, 23.3 |
+
+The pod is 56 to 57 fps with the mode against 39; the fall is 45 to 46 against 31 to 32, its slowest 10 s 40. The
+battery went from 100 to 93 % over the four runs (about 40 minutes, two of them with the mode on) on the low-power
+charger.
+
+On the console: `sdmc:/switch/aw-rebase/aw-rebase.nro` is `AW Rebase (test) switch build 53345033 2026-11-30`,
+SHA-256 `d04dc2fa77da00e8…0a22857f`, read back from the card (the same as `hw/builds/53345033`).

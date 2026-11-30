@@ -14,6 +14,30 @@ code generated from it: the player's own discs are the input.
 - The base commit this tree is at: [docs/ultimate-sync.md](docs/ultimate-sync.md)
 - Credits and licences: the base's own, below, and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
+### On the Switch: Performance mode (optional, off by default)
+
+The game menu (A+B+X+Y+L+R, Settings tab) has a **Performance mode** row, under Framerate cap. Off is the default
+and leaves the console's own clocks alone.
+
+- **On:** the console's clock sysmodule (sys-clk or Horizon OC, which must already be on the card) is asked for
+  CPU 1785 MHz and GPU 921 MHz, and MSAA is off while the mode is on. It applies at once, no restart.
+- **Warning:** more heat and more battery use.
+- **Battery guard:** under 30 % battery the mode is refused unless the console is on a full-power charger. A line on
+  screen says so, the game runs at the console's own clocks with your MSAA setting, and the battery is read again
+  every minute (35 % or a full-power charger gives the mode back).
+- **Off:** the console's own clocks and your MSAA setting again (the MSAA row is not changed by the mode).
+- In the settings file the key is `switch_performance_mode`. `switch_overclock_cpu_mhz` and
+  `switch_overclock_gpu_mhz` (0: not asked) set other clocks, each on its own.
+
+Measured in the hand on the first level, Seoul (30 November 2026, build `53345033`, two runs each, clocks read back):
+
+| | Drop pod | The fall and the first street |
+|---|---|---|
+| Stock (1020 / 460.8 MHz, MSAA 4x) | 38.6, 39.3 fps | 30.9, 32.3 fps |
+| Performance mode (1785 / 921.6 MHz, MSAA off) | 56.9, 56.2 fps | 46.0, 44.7 fps |
+
+Docked was not measured.
+
 The base's README follows unchanged.
 
 ---
