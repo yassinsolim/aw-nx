@@ -315,7 +315,7 @@
 82596C88 off 2 console samples, 252 instructions, 5 direct callees; console guard r8-guard: the word at 0x832F14F8 differs from the original's
 822F75E0 2 console samples, 104 instructions, 4 direct callees
 825BBAB8 2 console samples, 132 instructions, 0 direct callees
-825E2260 2 console samples, 52 instructions, 2 direct callees
+825E2260 off 2 console samples, 52 instructions, 2 direct callees; console guard (r9-guard2): the stores before its first outside call differed
 82401728 2 console samples, 66 instructions, 2 direct callees
 824024C0 2 console samples, 112 instructions, 0 direct callees
 826358E8 off 2 console samples, 70 instructions, 1 direct callees; not reached by the console guard run (r9-guard): unchecked
@@ -670,7 +670,7 @@
 825CA288 1 console samples, 86 instructions, 2 direct callees
 822FD6C0 off 1 console samples, 112 instructions, 2 direct callees; not reached by the console guard run (r9-guard): unchecked
 82258140 1 console samples, 42 instructions, 1 direct callees
-826AC700 1 console samples, 110 instructions, 1 direct callees
+826AC700 off 1 console samples, 110 instructions, 1 direct callees; console guard (r9-guard2): the stores before its first outside call differed
 82732EB0 1 console samples, 320 instructions, 2 direct callees
 82107980 1 console samples, 220 instructions, 8 direct callees
 8213D088 1 console samples, 86 instructions, 8 direct callees
