@@ -235,6 +235,7 @@ struct Slot {
   // aw-nx (2026-11-30): WaitKind's counters, written by the thread itself; the report's last values and differences.
   std::atomic<u64> wv[kWaitVals]{};
   std::atomic<u64> late_worst{0};
+  std::atomic<u64> tls{0};  // aw-nx (2026-12-01, switch_core_trace): its thread-local region, noted by the thread itself
   u64 wv_last[kWaitVals]{}, wv_delta[kWaitVals]{}, late_worst_shown = 0;
 };
 Slot g_slots[kMaxThreads];
@@ -1520,9 +1521,12 @@ FpcrCost MeasureFpcrCost(u64 tick_freq) {
 // aw-nx (2026-12-01, SwitchCores): switch_core_trace, where each core's time goes inside a frame. The 10 s report
 // says how much CPU a thread had, not when, nor on which core, nor what the frame waited for. A burst (the times of
 // switch_core_trace, seconds after the start; switch_core_trace_ms long) records:
-//  - per core, every switch_core_trace_us: that core's idle time and the time each of the busiest threads ran ON
-//    THAT CORE in the window. A sampler thread pinned to the core at 0x29 takes it: its wake-up switches out whoever
-//    ran there, so the kernel's per-core thread times (InfoType_ThreadTickCount with a core) are exact at that moment;
+//  - per core, every switch_core_trace_us: that core's idle time and WHO RAN THERE. A sampler thread pinned to the
+//    core at 0x29 wakes, which switches out whoever ran, and asks the kernel for the core's last thread
+//    (svcGetLastThreadInfo: its thread-local region names it; a thread of another process, or the idle one, is
+//    refused and written as the result code). The kernel's per-core thread times (InfoType_ThreadTickCount with a
+//    core) read 0 here, so the samples are points, 1,000 a second a core; the lowest core's sampler also reads every
+//    traced thread's CPU time (exact once the thread was switched out, which the samplers see to every window);
 //  - every blocking kernel call of every thread (the wait statistics' wraps): from, to, when it was signalled or due,
 //    the address waited on, and every signal of an address with its thread (who woke whom);
 //  - the game's frame marks (the render thread's present: 0; the game thread's Swap: 1).
@@ -1541,7 +1545,10 @@ struct CoreTrace {
   u64 window_ns = 1000000, start = 0;
   u64* at[4]{};
   u64* idle[4]{};
-  u32* cpu[4]{};
+  u64* who[4]{};  // the last thread's thread-local region, or 1 << 63 | the refusal's result code
+  u32* cpu = nullptr;  // by the lowest core's sampler: [window * slot_count + k], the thread's CPU ticks since the last
+  int cpu_core = -1;
+  bool last_thread_ok = false;
   std::atomic<u32> samples[4]{};
   CtEvent* events = nullptr;
   std::atomic<u32> event_count{0}, mark_count{0};
@@ -1555,14 +1562,22 @@ inline bool CtOn() { return g_ct.active.load(std::memory_order_relaxed) != 0; }
 
 void CoreTraceSampler(void* arg) {
   const int core = int(reinterpret_cast<uintptr_t>(arg));
-  const u32 n = g_ct.slot_count;
+  const u32 n = core == g_ct.cpu_core ? g_ct.slot_count : 0;
   u64 last[kCtMaxSlots]{}, last_idle = 0;
-  for (u32 k = 0; k < n; ++k) svcGetInfo(&last[k], InfoType_ThreadTickCount, g_ct.handles[k], u64(core));
+  for (u32 k = 0; k < n; ++k) svcGetInfo(&last[k], InfoType_ThreadTickCount, g_ct.handles[k], UINT64_MAX);
   svcGetInfo(&last_idle, InfoType_IdleTickCount, INVALID_HANDLE, u64(core));
   while (CtOn()) {
     __real_svcSleepThread(s64(g_ct.window_ns));
     const u32 i = g_ct.samples[core].load(std::memory_order_relaxed);
     if (i >= g_ct.cap) break;
+    u64 who = 0;
+    if (g_ct.last_thread_ok) {
+      LastThreadContext context;
+      u32 flags = 0;
+      const Result rc = svcGetLastThreadInfo(&context, &who, &flags);
+      if (R_FAILED(rc)) who = (1ull << 63) | rc;
+    }
+    g_ct.who[core][i] = who;
     g_ct.at[core][i] = armGetSystemTick();
     u64 idle = last_idle;
     svcGetInfo(&idle, InfoType_IdleTickCount, INVALID_HANDLE, u64(core));
@@ -1570,8 +1585,8 @@ void CoreTraceSampler(void* arg) {
     last_idle = idle;
     for (u32 k = 0; k < n; ++k) {
       u64 t = last[k];
-      svcGetInfo(&t, InfoType_ThreadTickCount, g_ct.handles[k], u64(core));
-      g_ct.cpu[core][size_t(i) * n + k] = u32(t - last[k]);
+      svcGetInfo(&t, InfoType_ThreadTickCount, g_ct.handles[k], UINT64_MAX);
+      g_ct.cpu[size_t(i) * n + k] = u32(t - last[k]);
       last[k] = t;
     }
     g_ct.samples[core].store(i + 1, std::memory_order_release);
@@ -1588,20 +1603,23 @@ bool CoreTraceStart(u64 burst_ms, u64 window_us) {
   if (!t.events) t.events = static_cast<CtEvent*>(std::malloc(sizeof(CtEvent) * kCtMaxEvents));
   if (!t.events) return false;
   if (cap != t.cap) {
+    std::free(t.cpu);
+    t.cpu = static_cast<u32*>(std::malloc(sizeof(u32) * cap * kCtMaxSlots));
+    bool ok = t.cpu != nullptr;
     for (int c = 0; c < 4; ++c) {
       std::free(t.at[c]);
       std::free(t.idle[c]);
-      std::free(t.cpu[c]);
+      std::free(t.who[c]);
       t.at[c] = static_cast<u64*>(std::malloc(sizeof(u64) * cap));
       t.idle[c] = static_cast<u64*>(std::malloc(sizeof(u64) * cap));
-      t.cpu[c] = static_cast<u32*>(std::malloc(sizeof(u32) * cap * kCtMaxSlots));
-      if (!t.at[c] || !t.idle[c] || !t.cpu[c]) {
-        t.cap = 0;
-        return false;
-      }
+      t.who[c] = static_cast<u64*>(std::malloc(sizeof(u64) * cap));
+      ok = ok && t.at[c] && t.idle[c] && t.who[c];
     }
-    t.cap = cap;
+    t.cap = ok ? cap : 0;
+    if (!ok) return false;
   }
+  t.last_thread_ok = envIsSyscallHinted(0x2F);  // svcGetLastThreadInfo, where the loader allows it
+  t.cpu_core = __builtin_ctzll(process_mask | 16);
   std::vector<size_t> order;
   for (size_t i = 0; i < kMaxThreads; ++i)
     if (g_slots[i].handle.load() && g_slots[i].seen) order.push_back(i);
@@ -1642,8 +1660,8 @@ void CoreTraceEnd(unsigned number, u64 tick_freq) {
   if (FILE* f = std::fopen(path, "w")) {
     static char buffer[1 << 16];
     std::setvbuf(f, buffer, _IOFBF, sizeof(buffer));
-    std::fprintf(f, "B %u %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", number, t.start, end, tick_freq,
-                 t.window_ns);
+    std::fprintf(f, "B %u %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %d %d\n", number, t.start, end, tick_freq,
+                 t.window_ns, int(t.last_thread_ok), t.cpu_core);
     for (u32 k = 0; k < t.slot_count; ++k) {
       s32 priority = -1, preferred = -2;
       u64 mask = 0;
@@ -1652,12 +1670,16 @@ void CoreTraceEnd(unsigned number, u64 tick_freq) {
       std::fprintf(f, "T %u %u 0x%X %d 0x%X %s\n", k, t.slot_of[k], unsigned(priority), int(preferred), unsigned(mask),
                    g_slots[t.slot_of[k]].name[0] ? g_slots[t.slot_of[k]].name : "?");
     }
+    for (size_t i = 0; i < kMaxThreads; ++i)
+      if (const u64 tls = g_slots[i].tls.load(std::memory_order_relaxed))
+        std::fprintf(f, "N %zu %" PRIx64 " %s\n", i, tls, g_slots[i].name[0] ? g_slots[i].name : "?");
     for (int c = 0; c < 4; ++c) {
       const u32 n = t.samples[c].load(std::memory_order_acquire);
       for (u32 i = 0; i < n; ++i) {
-        std::fprintf(f, "C %d %" PRIu64 " %" PRIu64, c, t.at[c][i] - t.start, t.idle[c][i]);
-        for (u32 k = 0; k < t.slot_count; ++k)
-          if (const u32 v = t.cpu[c][size_t(i) * t.slot_count + k]) std::fprintf(f, " %u:%u", k, v);
+        std::fprintf(f, "C %d %" PRIu64 " %" PRIu64 " %" PRIx64, c, t.at[c][i] - t.start, t.idle[c][i], t.who[c][i]);
+        if (c == t.cpu_core)
+          for (u32 k = 0; k < t.slot_count; ++k)
+            if (const u32 v = t.cpu[size_t(i) * t.slot_count + k]) std::fprintf(f, " %u:%u", k, v);
         std::fputc('\n', f);
       }
     }
@@ -2401,6 +2423,7 @@ Slot* CurrentSlot() {
     for (size_t i = 0; i < kMaxThreads; ++i) {
       if (g_slots[i].handle.load(std::memory_order_relaxed) == h) {
         index = i;
+        g_slots[i].tls.store(reinterpret_cast<u64>(armGetTls()), std::memory_order_relaxed);
         break;
       }
     }
