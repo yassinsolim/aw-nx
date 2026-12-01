@@ -1267,3 +1267,61 @@ not measured here.
 On the console: `sdmc:/switch/aw-rebase/aw-rebase.nro` is `AW Rebase (test) switch build 22d88190 2026-12-01`,
 SHA-256 `3725239403e3dedb…493c3a4b16`, read back from the card (the same as `hw/builds/22d88190`). The player's
 settings file there was not touched.
+
+## Performance mode: easy to turn on, and no fight with a clock tool (1 December 2026, SwitchPerfToggle)
+
+Branch `perf-toggle`, off `rebase` at `9acf87e6`. The owner's two asks: the mode easy for a player to turn on and off,
+and right when the player already uses a clock tool.
+
+**What the tools do** (read 1 December 2026; nothing of theirs is copied but the field lists the test checks against):
+
+| | Source | What it means here |
+|---|---|---|
+| sys-clk sets clocks per title and power source from `/config/sys-clk/config.ini` (`[title id]`, `handheld_cpu=` ...), and from its overlay | [README](https://github.com/retronx-team/sys-clk) | A profile is the player's own word on a game's clocks |
+| Every 300 ms, per clock: its manual override, else the title's profile; a clock changed by somebody else is set back at the next look while it has a target; with no target it sets nothing | [clock_manager.cpp](https://github.com/retronx-team/sys-clk/blob/master/sysmodule/src/clock_manager.cpp) (`Tick`, `RefreshContext`) | Clocks set behind its back last 300 ms: ask the tool, or leave them |
+| Its service: `sys:clk`, commands `GetCurrentContext` 2, `GetProfiles` 5, `SetOverride` 8 (what the overlay's sliders send) | [ipc.h](https://github.com/retronx-team/sys-clk/blob/master/common/include/sysclk/ipc.h) | Read the first two, send the third |
+| "To protect the battery from excessive strain": GPU 460 MHz in the hand (614 on the newer chip), 768 on a USB charger, no cap on the official charger or docked | README, Capping | The clocks this game sets itself take the same caps |
+| It sets clocks with `clkrst` (8.0.0+; `pcv` before) and puts stock back by the `apm` configuration's table | [board.cpp](https://github.com/retronx-team/sys-clk/blob/master/sysmodule/src/board.cpp) | The same calls, the same table |
+| Horizon OC's fork: service `hoc:clk`, five values a column (CPU, GPU, memory, governor, display), a global profile under the title's, answers into buffers | [Source/hoc-clk](https://github.com/Horizon-OC/Horizon-OC/tree/main/Source/hoc-clk) | Its own layouts (API 1, the owner's 0.41 at `ef65b4d`, and API 2) |
+| RetroArch sets the CPU itself with `clkrstSetClockRate`, again on `AppletHookType_OnPerformanceMode`, and does not look for sys-clk | [platform_switch.c](https://github.com/libretro/RetroArch/blob/master/frontend/drivers/platform_switch.c) | What a homebrew does with no tool; the looking is ours |
+| Ultrahand is an overlay menu that hosts overlays (sys-clk's among them) and scripts that edit files; it sets no clocks | [Ultrahand-Overlay](https://github.com/ppkantorski/Ultrahand-Overlay) | Nothing to detect beyond the tool it drives |
+
+**The rule** (`sdk/include/rex/ui/switch_clock_policy.h`, no console call in it; `sdk/src/ui/switch_sysclk.cpp` reads
+the facts and acts):
+
+| On the console | Performance mode |
+|---|---|
+| A clock tool with a profile for this game or a global one (CPU, GPU or a governor, in any column), or a manual override that is not this game's | **Clocks managed by sys-clk / Horizon OC**: nothing asked, nothing set; what this game held is given back while the tool still shows it as sent. Looked at again at each start, each time the menu opens or the mode is asked for, and every 60 s while the mode is wanted |
+| A clock tool with nothing set for this game | The tool is asked (its override), as before; its own limits apply |
+| A clock tool of a version whose answers are not known (sys-clk 1.0.x, a later Horizon OC) | Judged by the clocks read back: above the console's own for its `apm` configuration, the tool's; else it is asked |
+| No clock tool, or one the player switched off | The game sets CPU 1785 MHz and the GPU by power source (460 / 614, 768, 921) with `clkrst`, sets them again after Horizon puts its own back (looked at every second), puts stock back when the mode goes off or the game exits, and steps aside if the clocks read above stock and are not its own in two looks a second apart |
+| Battery under 30 % without a full-power charger | Refused, as before, on either route |
+
+**Where the player finds it.** At start a line on screen for 12 s: how to turn it on, or who manages the clocks
+(`switch_performance_hint`). In play: both sticks held in for a second (`input_performance_combo`; F9's bind) turns it
+on or off and writes `switch_performance_mode` to the settings file at once. In the game menu it is the first row,
+chosen as the menu opens, with the warning and the battery rule in its help. The line on screen names the clocks read
+back a second after the change. The game's own Options screen is not touched: it is the game's script, in its
+fastfiles.
+
+**Checked on the PC.** `tools\run_sdk_tests.bat switch_clock`: `switch_clock_policy_test: 94 checks, 0 failed`; the
+layouts' offsets are compared with the tools' own structures, written out in the test. With three faults put into a
+copy of the header (Horizon OC 0.41's override 20 bytes early, the 35 % rule dropped, the profile rule dropped) the
+same test fails 5 checks. The PC build's own compile commands, `-fsyntax-only`, on `game_menu.cpp`, `main.cpp` and
+`banjo_enhancements.cpp` of this branch: no error. The PC program was not built or run.
+
+**On the console** (build `35389be4`, in the hand on a low-power charger, battery 28 to 26 %; Horizon OC 0.41 on the
+card, `hoc:clk` API 1; pictures and logs in `D:\recomp\SwitchPerfToggle\hw\runs`, driven by `toggle_pt.py` there):
+
+| Run | What was done | Seen |
+|---|---|---|
+| `031024-menu` | Nothing set; a start, the menu, the shortcut twice | `start2.jpg`: the line at start, "Performance mode is off ... hold both sticks pressed in for one second, or open the menu with A+B+X+Y+L+R". `1-menu.jpg`: the row first and chosen, its help. Log: `sysmodule 'hoc:clk' (Horizon OC), API 1, its context and profiles readable`, `nobody else manages the clocks: the sysmodule is the one asked`. Right: `2-menu-right.jpg`, the red line "refused: battery under 30 %" (`battery 27 %, charger 2`); Right again: off. The shortcut: `6-shortcut.jpg` the same refusal, `8-shortcut-again.jpg` "Performance mode off"; the log's `Performance mode true by its shortcut, written to ... katamari.toml`, then `false`; the file fetched after: `switch_performance_mode = false` |
+| `032750-managed2` | `switch_performance_mode = true` and the test's stand-in for a player's own override (`switch_overclock_test_foreign_seconds = 62`: the tool holds a CPU override of the stock 1020 MHz that is not counted as the game's) | Log: `managed by Horizon OC (its manual override is set there, and is not this game's): nothing is asked or set`. `start2.jpg` (of `031959-managed`, the same start): the amber line "Clocks managed by Horizon OC. Performance mode leaves them alone." `2-menu-right.jpg`: the row reads **Clocks managed by Horizon OC**, Right changes nothing, the help says why. `6-shortcut.jpg`: the same line; log `the clocks are managed by Horizon OC, nothing changed`. After the stand-in is cleared: `nobody else manages the clocks: the sysmodule is the one asked`, and the mode is looked at again at once (`9-after4.jpg`: refused by the battery, 26 %) |
+
+**Not seen on the console**, for the battery (under 30 % on a low-power charger in every run, and the guard is not
+bypassed): the mode on with its clocks read back in the line, on either route; and the clocks the game sets itself
+with no tool (`switch_overclock_test_no_sysmodule = true` is the key for that run on this console). sys-clk itself
+is not on the card: its layout is checked against its source on the PC only. `031959-managed` lost its menu
+pictures: about 45 s in, pad presses the script did not send took the game from its title to Multiplayer, which
+ends the test build; the script then pressed its buttons at HOME and started the first game there, closed again by
+the run's own recovery. The script now presses nothing unless the build is still the running title.
