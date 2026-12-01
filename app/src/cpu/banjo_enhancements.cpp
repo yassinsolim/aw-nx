@@ -310,6 +310,27 @@ REXCVAR_DEFINE_BOOL(aw_assist_spin_yield, true, "Banjo/Enhancements",
 extern "C" void rex_aw_assist_spin(void) {
   if (REXCVAR_GET(aw_assist_spin_yield)) std::this_thread::yield();
 }
+// aw-nx (2026-12-01): the skinning kernels' hand natives (app/src/cpu/hot/aw_skin_natives.h, tools/aw_skin_soa.py).
+REXCVAR_DEFINE_BOOL(aw_skin_native, true, "Banjo/Enhancements",
+                    "Advanced Warfare: the four skinning kernels inside sub_825BB460's copy work on four vertices a "
+                    "register (the same operations lane by lane, the same bits). false: the copies' own statements")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+namespace banjo::hand::awskin {
+std::atomic<uint64_t> g_calls{0}, g_vertices{0}, g_declined{0};
+bool On() {
+  static const bool on = REXCVAR_GET(aw_skin_native);
+  return on;
+}
+// The 10 s line (the renderer's report calls it).
+void Report() {
+  const uint64_t calls = g_calls.exchange(0, std::memory_order_relaxed);
+  const uint64_t vertices = g_vertices.exchange(0, std::memory_order_relaxed);
+  const uint64_t declined = g_declined.exchange(0, std::memory_order_relaxed);
+  if (calls || declined)
+    REXLOG_INFO("[aw] skinning natives (aw_skin_native): {} kernel calls, {} vertices; {} calls declined (the copy ran)",
+                calls, vertices, declined);
+}
+}  // namespace banjo::hand::awskin
 // ssasr-nx (2026-11-27, loads batch M1: L30 with L28, L48, L78): read by name by the SDK's sampler too.
 REXCVAR_DEFINE_BOOL(switch_profile_addresses, false, "Banjo/Enhancements",
                     "Switch: with switch_profile_stacks, each sample at a load or store also records the address it "

@@ -1,2 +1,8 @@
 # aw-nx: guest functions with a hand-written native (app/src/cpu/hot/banjo_hand_natives.h). None yet: Katamari's
 # were taken out with the rebase; AW's come from console profiles (docs/ultimate-rebase-plan.md, R8).
+# aw-nx (2026-12-01): the four skinning kernels inside sub_825BB460's copy (one to four bones a vertex), over four
+# vertices a register: app/src/cpu/hot/aw_skin_natives.h, written by tools/aw_skin_soa.py from the copies' statements.
+825B9928
+825B9BD8
+825BA7E8
+825BAD60

@@ -2843,3 +2843,7 @@ template <class S>
 }  // namespace n_82265C08
 
 }  // namespace banjo::hand
+
+// aw-nx (2026-12-01): Advanced Warfare's skinning kernels (tools/aw_skin_soa.py); nothing where the generated code's
+// vector macros are not defined (a file without the pch).
+#include "cpu/hot/aw_skin_natives.h"

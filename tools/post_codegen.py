@@ -359,6 +359,11 @@ def main():
     # REX_SSASR_LOOSE_BARRIERS), on the final text of the generated files and the copies.
     run(tool('ssasr_loose_barriers.py'), '--gen', gen)
     run(tool('ssasr_stale_census.py'), '--gen', gen)
+    # aw-nx (2026-12-01): the skinning kernels' hand natives (app/src/cpu/hot/aw_skin_natives.h) are written from the
+    # kernels' copies in app/generated/hot/n_825BB460.h: the header in the tree must be what those statements give
+    # now (a codegen that changes them stops here; run tools/aw_skin_soa.py and tools/test_aw_skin.sh).
+    if os.path.isfile(os.path.join(gen, 'hot', 'n_825BB460.h')) and gen == GEN:
+        run(tool('aw_skin_soa.py'), '--check')
     config = open(os.path.join(APP, 'renut_config.toml'), encoding='utf-8').read()
     extras = [name for key, name in (('non_volatile_as_local', 'non-volatile locals'), ('non_argument_as_local', 'non-argument locals'),
                                      ('fp_mode_lookahead', 'fp mode lookahead'), ('div_inline', 'CPU rounds 1-3'))
