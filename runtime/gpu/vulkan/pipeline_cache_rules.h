@@ -35,6 +35,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <vector>
 
 namespace vk::pipeline::cache_rules
 {
@@ -84,5 +85,91 @@ namespace vk::pipeline::cache_rules
         if (words[2] != vendorID || words[3] != deviceID) return "the driver's header names another device";
         if (std::memcmp(data + 16, uuid, kUuidBytes) != 0) return "the driver's header names another pipelineCacheUUID";
         return nullptr;
+    }
+
+    // Mesa's blob, the Switch's NVK's (src/vulkan/runtime/vk_pipeline_cache.c:
+    // vk_pipeline_cache_load, vk_common_GetPipelineCacheData): the driver's
+    // header, a uint32 count, then each object as an int32 type, a uint32 key
+    // size and data size, the key, zeros up to a multiple of 8 from the
+    // blob's start, and the data. Mesa copies every object it loads into an
+    // allocation of its own, so a blob handed over whole is in the heap twice
+    // while it loads.
+    constexpr size_t kMesaAlign = 8;        // VK_PIPELINE_CACHE_BLOB_ALIGN
+    constexpr size_t kMesaCountBytes = 4;
+    constexpr size_t kMesaObjectHeadBytes = 12;
+
+    struct Streamed
+    {
+        uint64_t objects = 0, chunks = 0;
+        // Every object the count names was read.
+        bool whole = false;
+    };
+
+    // A Mesa blob of `size` bytes, read in order by `read(void* to, size_t
+    // bytes)` (false past its end; true for no bytes), handed to `take(const
+    // uint8_t*, size_t)` as blobs of their own: the same header, a count, and
+    // whole objects laid out for where they now are, about `chunkBytes` each
+    // (an object larger than that alone). The chunk's buffer is the same one
+    // each time. Where the blob ends inside an object, the objects before it
+    // are still taken, as Mesa's own load does.
+    template <class Read, class Take>
+    Streamed StreamMesaBlob(size_t size, size_t chunkBytes, Read&& read, Take&& take)
+    {
+        Streamed out;
+        constexpr size_t kPrefix = kDriverHeaderBytes + kMesaCountBytes;
+        uint8_t prefix[kPrefix];
+        if (size < kPrefix || !read(prefix, kPrefix)) return out;
+        uint32_t count = 0;
+        std::memcpy(&count, prefix + kDriverHeaderBytes, kMesaCountBytes);
+
+        std::vector<uint8_t> chunk(prefix, prefix + kPrefix);
+        chunk.reserve(chunkBytes < size ? chunkBytes : size);
+        uint32_t inChunk = 0;
+        const auto flush = [&] {
+            if (!inChunk) return;
+            std::memcpy(chunk.data() + kDriverHeaderBytes, &inChunk, kMesaCountBytes);
+            take(static_cast<const uint8_t*>(chunk.data()), chunk.size());
+            out.chunks++;
+            chunk.resize(kPrefix);
+            inChunk = 0;
+        };
+        const auto padTo = [](size_t at) { return (kMesaAlign - at % kMesaAlign) % kMesaAlign; };
+
+        size_t at = kPrefix;   // in the blob read
+        uint32_t i = 0;
+        for (; i < count; i++)
+        {
+            uint8_t head[kMesaObjectHeadBytes];
+            if (size - at < sizeof head || !read(head, sizeof head)) break;
+            at += sizeof head;
+            uint32_t keySize = 0, dataSize = 0;
+            std::memcpy(&keySize, head + 4, 4);
+            std::memcpy(&dataSize, head + 8, 4);
+            if (keySize > size - at) break;
+            const size_t pad = padTo(at + keySize);
+            if (pad > size - at - keySize || dataSize > size - at - keySize - pad) break;
+
+            const size_t laidOut = sizeof head + keySize + (kMesaAlign - 1) + dataSize;
+            if (inChunk && chunk.size() + laidOut > chunkBytes) flush();
+            const size_t start = chunk.size();
+            const size_t keyAt = start + sizeof head;
+            const size_t dataAt = keyAt + keySize + padTo(keyAt + keySize);
+            chunk.resize(dataAt + dataSize);
+            std::memcpy(chunk.data() + start, head, sizeof head);
+            std::memset(chunk.data() + keyAt + keySize, 0, dataAt - keyAt - keySize);
+            uint8_t skipped[kMesaAlign];
+            if (!read(chunk.data() + keyAt, keySize) || !read(skipped, pad) ||
+                !read(chunk.data() + dataAt, dataSize))
+            {
+                chunk.resize(start);
+                break;
+            }
+            at += keySize + pad + dataSize;
+            inChunk++;
+            out.objects++;
+        }
+        flush();
+        out.whole = i == count;
+        return out;
     }
 }
