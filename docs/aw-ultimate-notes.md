@@ -1267,3 +1267,64 @@ not measured here.
 On the console: `sdmc:/switch/aw-rebase/aw-rebase.nro` is `AW Rebase (test) switch build 22d88190 2026-12-01`,
 SHA-256 `3725239403e3dedb…493c3a4b16`, read back from the card (the same as `hw/builds/22d88190`). The player's
 settings file there was not touched.
+
+## Performance mode: the render thread does not set the frame; eight keys measured, none kept (1 December 2026, SwitchLocked60b)
+
+Console in the hand, Performance mode (CPU 1785.0, GPU 921.6 MHz read back in every report), the loop's Seoul
+scenario (540 s), runs `b-prof`, `b-ab1-*`, `b-ab2-*` under `C:\Users\solim\SwitchLoop-work\runs\hw\campaign`,
+`hw/tools/route14.py`. Segments as in the section above: pod, fall, after (the player on the hotel floor). **The
+street fight was not reached again**: while `input_script` is set the title reads nothing else (sys-botbase's pad is
+ignored, `r14/drive-235938-street1`), so a route cannot be driven by hand; `input_script_hand_over = N` (new, `ef23046c`)
+gives the real pad back after N seconds and was not used yet.
+
+**The stack profile** ran with `switch_profile_stacks` alone (`b-prof`; the crash of `l60-prof` was with
+`switch_wait_stats` beside it: a write fault in the log writer's `fwrite`, not looked into further). Render thread,
+share of its samples, pod / fall / after: `ConvertVerticesBody` 28.7 / 18.3 / 9.9, `FastDrawLocked` 11.1 / 13.0 /
+14.4, `PagesClean` 7.6 / 10.7 / 10.5, `WholeGeometryTry` 7.1 / 5.8 / 4.5, `Replay` 3.8 / 6.4 / 8.0, `memcpy` 3.5 /
+4.7 / 5.5. The conversion is the skinned models' 24-byte vertices, written by the game every frame: 3.2 to 3.7 GB of
+host vertices in 10 s of the pod. Main and Server: the skinning natives 21 % and 16 % of their samples, the rest flat
+(no row for guest-memory reads).
+
+**The render thread is not what limits the frame.** `aw_renut_parallel_fills_kb = 192` (new) shares a kick's
+conversions with the two untile helpers: the render thread went from 12.2 to 10.7 ms a frame in the pod and 15.2 to
+13.9 in the fall, two thirds of the pieces converted by a helper, and the frame rate did not move. The process uses
+323 to 350 % of 400 in every segment: as at stock (SwitchRebase10), the frame follows the CPU work a frame on all
+threads together, not one thread. The line "the render thread now sets the frame" of the section above is wrong.
+
+Keys on one NRO against the same NRO without them (`761e0f68`, `df82d6ee`; fps pod / fall / after):
+
+| Key | Runs | fps | Kept |
+|---|---|---|---|
+| none | 5 | 58.1, 58.5 / 50.1, 49.8 / 55.8, 55.4 (and 58.5 / 50.0 / 55.1 with the vertex state dedupe below) | |
+| `aw_deko3d_stage_drain_wake` (a drain wakes the napping command stage) | 1 | 57.2 / 48.5 / 53.0; the drains' wait 704 against 696 ms in 10 s | no |
+| `aw_renut_parallel_fills_kb = 192` | 1 (the second ran at stock clocks) | 57.7 / 49.6 / 54.1 | no |
+| `banjo_renut_stream_cache_mb = 256` | 2 | 57.0, 58.6 / 48.7, 50.0 / 54.9, 55.5 | no |
+| `asura_deko3d_vtx_state_dedupe` | 1 | 58.5 / 50.0 / 55.1 | no |
+| the same with `aw_renut_wide_first` (a position-only stream draws from the wide copy) | 1 | 56.4 / 47.3 / 53.2; the upload ring 4.3 to 4.9 GB in 10 s against 3.4 to 4.0: the wide copy it queues is mostly not the one the lit pass asks for | no |
+| `banjo_xma_frame_cache = true` (C6) | 1 | 56.8 / 48.6 / 54.2 | no |
+| `sasrt_gpu_skip_inert_draws`, `banjo_renut_stream_redeem`, `switch_perf_count_calls` = false (C9) | 1 | 58.4 / 50.0 / 55.7 | no (nothing) |
+| `aw_lod_bias = 4` (C1, changes the picture) | 1 | **59.4 / 51.2 / 57.3**, CPU 315 % of 400 in the pod against 327 | a preset for the owner: +0.9 / +1.4 / +1.9 |
+| `frame_cap = Auto` | 1 | 47.5 / 42.9 / -: 118 changes of step in 540 s, 60 and 40 in turn every 5 s | no: fixed in `9acf87e6` (a step up that does not hold doubles the wait for the next), not measured |
+
+All new keys are off. `aw_renut_form_share` (`9586b0e3`: one conversion for every declaration of the same stream
+form) is built and not measured. Proof for the conversion keys: `tools/test_vertex_convert.cpp` under qemu-aarch64,
+696,384 streams converted in pieces and 64,416 narrow against wide, 0 different.
+
+**C8.** The NRO's own code is already on 2 MB blocks: `[code blocks] text 48848 KB and read-only data 150736 KB and
+data now on a copy in line with 2 MB blocks` in every run's log (`banjo_code_blocks`, `ssasr_code_blocks_data`).
+
+**C3 was not done.** The instrumented NRO is built (`hw/builds/9acf87e6-gen`, folder `/root/nx/r11/build/gen`); the
+training run was not made.
+
+**Why the runs stopped (02:10).** The console sat on a low-power charger and fell to 29 %: `[clocks] battery 29 %,
+charger 2 ... overclock not asked for`, so Performance mode was refused from the end of `b-ab2-7` on (`b-ab2-8` ran at
+1020.0 / 460.8 and is not in the table). It needs the full-power charger and 35 %.
+
+**Distance to a locked 60 in Performance mode.** Pod 58 fps, fall 50, after 55 to 56 at 323 to 350 % of 400 CPU. A
+frame's CPU work has to drop by about a tenth in the pod and a quarter in the fall. Skinning and the conversion of
+its output are the largest single block (a fifth of main and Server, 2 to 3.5 ms of the render thread); every exact
+key tried moved nothing, and the LOD preset gave 1 to 2 fps. Skinning on the GPU is the lever left that is large
+enough, and it is not started.
+
+On the console: `sdmc:/switch/aw-rebase/aw-rebase.nro` is still `22d88190` (not touched). The test folder's NRO
+(`aw-rebase-ab/`) is a broken upload (the push of `9586b0e3` was stopped part-way): the next run must push again.
