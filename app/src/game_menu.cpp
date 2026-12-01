@@ -390,7 +390,8 @@ std::vector<Setting> MakeSettings(const std::string& file) {
   for (int i = 0; i < kMenuLanguages; ++i)
     languages.push_back(Q(kMenuLanguageNames[i], kMenuLanguageKeys[i]));
   add(T_LANGUAGE, "language", true, languages, 0, Tr(H_LANGUAGE));
-  add(T_FRAMERATE, "frame_cap", false, {Q("30 fps", "30"), Q("40 fps", "40"), Q("60 fps", "60"), Q(Tr(C_OFF), "Off")}, 0,
+  add(T_FRAMERATE, "frame_cap", false,
+      {Q("30 fps", "30"), Q("40 fps", "40"), Q("60 fps", "60"), Q("Auto 60 / 40 / 30", "Auto"), Q(Tr(C_OFF), "Off")}, 0,
       Tr(H_FRAMERATE));
 #if REX_PLATFORM_SWITCH
   // aw-nx (2026-11-30, the owner approved it as an option): Performance mode, off by default; live (Apply).
@@ -531,7 +532,7 @@ int FindChoice(const Setting& s, const std::string& raw) {
 std::string CurrentRaw(const Setting& s) {
   if (s.key == "frame_cap") {
     const int fps = BlurFrameCapNow();
-    return fps <= 0 ? "Off" : std::to_string(fps);
+    return fps <= 0 ? "Off" : fps == 1 ? "Auto" : std::to_string(fps);
   }
   return rex::cvar::GetFlagByName(s.key);
 }
@@ -797,7 +798,7 @@ void GameMenuDialog::Apply(Setting& s) {
     return;  // read at start: written for the next one
   const Choice& c = s.choices[size_t(s.value)];
   if (s.key == "frame_cap") {
-    BlurSetFrameCapLive(c.raw == "Off" ? 0 : std::atoi(c.raw.c_str()));
+    BlurSetFrameCapLive(c.raw == "Off" ? 0 : c.raw == "Auto" ? 1 : std::atoi(c.raw.c_str()));
     return;
   }
   if (s.key == "menu_font") {  // the atlas made again before the next frame, with this font

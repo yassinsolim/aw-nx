@@ -37,8 +37,62 @@ REXCVAR_DEFINE_BOOL(disable_msaa, false, "Katamari/Graphics",
 
 // The frame cap (renut_engine/frameHooks.cpp's limiter, not built here because of its N&B hooks).
 REXCVAR_DEFINE_STRING(frame_cap, "Off", "Katamari/Performance",
-                      "Frame rate cap: Off (the game's own, uncapped as on the Xbox 360) or a number of frames a second")
+                      "Frame rate cap: Off (the game's own, uncapped as on the Xbox 360), a number of frames a second, "
+                      "or Auto (60 while the frames fit a refresh, else 40, else 30; back up when they fit again)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+// aw-nx (2026-12-01): frame_cap = Auto. Uncapped, a game that makes 45 to 58 frames a second shows each image for one
+// or two refreshes of the 60 Hz display in no order. Auto holds the highest of 60, 40 and 30 that the frames' own
+// work fits: 30 shows every image for two refreshes, 40 for two and one in turn (NextRelease's own clock for a cap
+// that is not a whole number of refreshes). A frame's work is the time from its release to its arrival here, the
+// renderer's hold-backs included. Down a step when more than a tenth of the last 60 frames were over the step's
+// frame time; up a step after 180 frames at most 3 of whose last 120 would not have fitted the faster step with a
+// millisecond to spare. kFrameCapAuto is the cap's code for it (no one caps at 1).
+constexpr int kFrameCapAuto = 1;
+static int ParseFrameCap(const std::string &v) {
+  if (v.empty() || v == "Off" || v == "off")
+    return 0;
+  if (v == "Auto" || v == "auto")
+    return kFrameCapAuto;
+  return std::atoi(v.c_str());
+}
+namespace {
+struct AutoCap {
+  static constexpr int kLevels[3] = {60, 40, 30};
+  int level = 0;        // index into kLevels
+  uint32_t since = 0;   // frames since the last change of level
+  uint32_t count = 0;   // work times held (up to 120)
+  uint32_t next = 0;
+  float work_ms[120] = {};
+  uint64_t changes = 0;
+  // The cap for the next frame, given the work of the one that just arrived.
+  int Step(double ms) {
+    work_ms[next] = float(ms);
+    next = (next + 1) % 120;
+    if (count < 120)
+      ++count;
+    ++since;
+    const auto over = [this](uint32_t last, double limit) {
+      uint32_t n = 0;
+      for (uint32_t k = 1; k <= last && k <= count; ++k)
+        n += work_ms[(next + 120 - k) % 120] > limit;
+      return n;
+    };
+    if (since >= 60 && level < 2 && over(60, 1000.0 / kLevels[level] + 0.3) > 6) {
+      ++level;
+      since = 0;
+      ++changes;
+    } else if (since >= 180 && level > 0 && over(120, 1000.0 / kLevels[level - 1] - 1.0) <= 3) {
+      --level;
+      since = 0;
+      ++changes;
+    }
+    return kLevels[level];
+  }
+};
+AutoCap g_auto_cap;
+std::atomic<int> g_auto_cap_now{0};
+}  // namespace
 
 // katamari-nx (2026-11-02, the user's request: a 30 fps cap in katamari.toml, off by default): renutFrameLimit of
 // renut_engine/frameHooks.cpp, called at the end of the game's Swap (d3d/hooks/device.cpp). With the display's refresh
@@ -52,18 +106,12 @@ int BlurFrameCapNow() {
   const int live = g_frame_cap_live.load(std::memory_order_relaxed);
   if (live >= 0)
     return live;
-  const std::string &v = REXCVAR_GET(frame_cap);
-  return v.empty() || v == "Off" ? 0 : std::atoi(v.c_str());
+  return ParseFrameCap(REXCVAR_GET(frame_cap));
 }
 
-void renutFrameLimit() {
+// The limiter for one cap (0: none).
+static void FrameLimitAt(int fps) {
   using clock = std::chrono::steady_clock;
-  static const int configured = [] {
-    const std::string &v = REXCVAR_GET(frame_cap);
-    return v.empty() || v == "Off" ? 0 : std::atoi(v.c_str());
-  }();
-  const int live = g_frame_cap_live.load(std::memory_order_relaxed);
-  const int fps = live >= 0 ? live : configured;
   // pacman-nx (2026-11-03, pacman_vblank_display_sync, futari-nx's): with no frame cap the display's refresh starts the
   // game's next frame (display_sync.h). The game's speed follows its frames.
   if (fps <= 0) {
@@ -114,6 +162,24 @@ void renutFrameLimit() {
       wait_until(next);
   }
   banjo::profiler::RecordLimiterWait(std::chrono::duration<double, std::milli>(clock::now() - wait_start).count());
+}
+
+void renutFrameLimit() {
+  using clock = std::chrono::steady_clock;
+  static const int configured = ParseFrameCap(REXCVAR_GET(frame_cap));
+  const int live = g_frame_cap_live.load(std::memory_order_relaxed);
+  const int fps = live >= 0 ? live : configured;
+  if (fps != kFrameCapAuto) {
+    g_auto_cap_now.store(0, std::memory_order_relaxed);
+    FrameLimitAt(fps);
+    return;
+  }
+  static clock::time_point released = clock::now();  // the last frame's release (this function's return)
+  const int step = g_auto_cap.Step(std::chrono::duration<double, std::milli>(clock::now() - released).count());
+  if (g_auto_cap_now.exchange(step, std::memory_order_relaxed) != step)
+    REXLOG_INFO("[pacing] frame_cap Auto: {} fps from here ({} changes so far)", step, g_auto_cap.changes);
+  FrameLimitAt(step);
+  released = clock::now();
 }
 
 // banjo-nx's PM4 renderer's D3D-level fast paths (me/banjo_d3d_clear.h, me/banjo_d3d_native.h, defined there because
