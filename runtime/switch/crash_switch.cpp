@@ -11,6 +11,8 @@ extern "C" {
 #include "../diagnostics.h"
 #include "../gpu/gpu.h"
 #include "../gpu/internal.h"
+#include "../gpu/vulkan/pipeline.h"
+#include "../gpu/vulkan/texture_cache.h"
 #include "../hang_marks.h"
 #include "../guest_memory.h"
 #include "../kernel/kernel.h"
@@ -472,11 +474,24 @@ void crash::Install()
                 const uint64_t swapped = gpu::FrameCount();
                 // Past the log's repeat counting: every beat is wanted, as a
                 // frame rate over the run.
+                // And who holds the heap: the texture cache's blocks (in use),
+                // its images alone and its staging, and the pipelines made
+                // (found in the cache / compiled), each of which the driver
+                // keeps shaders for.
+                const vk::textures::Memory textures = vk::textures::MemoryHeld();
+                uint64_t found = 0, compiled = 0;
+                vk::pipeline::PipelinesMade(found, compiled);
                 std::fprintf(stderr, "%s[i] heartbeat %u: %.1f fps, %.1f swaps/s, %llu MB in use, %zu MB of the heap"
-                             " free, last step %s\n",
+                             " free, last step %s; textures %llu MB of blocks (%llu in use), %llu alone, staging %llu"
+                             " MB, %llu reads refused; pipelines %llu found, %llu compiled\n",
                              mw2log::Stamp(), beat, double(presented - lastPresented) * 1000.0 / ms,
                              double(swapped - lastSwapped) * 1000.0 / ms, (unsigned long long)(used >> 20),
-                             heapFree >> 20, crash::LastStep());
+                             heapFree >> 20, crash::LastStep(), (unsigned long long)(textures.blockBytes >> 20),
+                             (unsigned long long)(textures.blockUsed >> 20),
+                             (unsigned long long)(textures.aloneBytes >> 20),
+                             (unsigned long long)(textures.stagingBytes >> 20),
+                             (unsigned long long)textures.readsRefused, (unsigned long long)found,
+                             (unsigned long long)compiled);
                 // Frames that stop for three beats, once they have begun: what
                 // every guest thread waits on and where the GPU's ring is.
                 stalled = (presented == lastPresented && presented &&

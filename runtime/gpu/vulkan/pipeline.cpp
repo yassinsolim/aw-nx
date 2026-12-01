@@ -58,6 +58,7 @@ uint32_t vk::pipeline::GraphicsFamily(void*) { return UINT32_MAX; }
 void vk::pipeline::SetCachePath(const char*) {}
 bool vk::pipeline::CacheLoaded() { return false; }
 bool vk::pipeline::CacheKept() { return false; }
+void vk::pipeline::PipelinesMade(uint64_t& found, uint64_t& compiled) { found = compiled = 0; }
 void vk::pipeline::SetDevice(const std::string&) {}
 std::string vk::pipeline::DeviceId(void*) { return {}; }
 void* vk::pipeline::ChooseDevice(void*, const std::string&, uint32_t*) { return nullptr; }
@@ -1639,6 +1640,11 @@ namespace
 
 void vk::pipeline::SetCachePath(const char* path) { g_cachePath = path ? path : ""; }
 bool vk::pipeline::CacheLoaded() { return g.cacheLoaded; }
+void vk::pipeline::PipelinesMade(uint64_t& found, uint64_t& compiled)
+{
+    found = c.found.load(std::memory_order_relaxed);
+    compiled = c.compiled.load(std::memory_order_relaxed);
+}
 bool vk::pipeline::CacheKept() { return g.cacheKept; }
 void vk::pipeline::SetDevice(const std::string& id) { g_wantedDevice = id; }
 bool vk::pipeline::CreationFeedback() { return g.creationFeedback; }

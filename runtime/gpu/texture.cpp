@@ -439,26 +439,44 @@ gpu::TextureData gpu::ReadTexture(const TextureFetch& fetch, const uint8_t* base
                                   const uint8_t* mips)
 {
     TextureData out;
+    ReadTextureInto(out, fetch, base, mips);
+    return out;
+}
+
+void gpu::ReadTextureInto(TextureData& out, const TextureFetch& fetch, const uint8_t* base,
+                          const uint8_t* mips)
+{
+    // What `out` held is replaced, but its two vectors keep their memory: the
+    // texture cache's re-reads hand the same ones back every segment.
+    {
+        std::vector<uint8_t> bytes = std::move(out.bytes);
+        std::vector<TextureData::Level> levels = std::move(out.levels);
+        bytes.clear();
+        levels.clear();
+        out = TextureData{};
+        out.bytes = std::move(bytes);
+        out.levels = std::move(levels);
+    }
     const TextureFormatInfo info = TextureFormatOf(fetch.Format());
-    if (!info.known) { out.error = "unknown texture format"; return out; }
-    if (info.bitsPerBlock % 8) { out.error = "sub-byte block size"; return out; }
+    if (!info.known) { out.error = "unknown texture format"; return; }
+    if (info.bitsPerBlock % 8) { out.error = "sub-byte block size"; return; }
 
     const uint32_t bytesPerBlock = info.bitsPerBlock / 8;
     // The tiled address function works in whole blocks of a power-of-two size;
     // the odd formats that are not (96-bit float triples) never appear here.
-    if (bytesPerBlock & (bytesPerBlock - 1)) { out.error = "block size not a power of two"; return out; }
+    if (bytesPerBlock & (bytesPerBlock - 1)) { out.error = "block size not a power of two"; return; }
 
     out.width  = fetch.Width();
     out.height = fetch.Height();
     out.blocksWide = (out.width  + info.blockWidth  - 1) / info.blockWidth;
     out.blocksHigh = (out.height + info.blockHeight - 1) / info.blockHeight;
     out.bytesPerBlock = bytesPerBlock;
-    if (!out.blocksWide || !out.blocksHigh) { out.error = "empty texture"; return out; }
+    if (!out.blocksWide || !out.blocksHigh) { out.error = "empty texture"; return; }
 
     const TextureExtents extents = ExtentsOf(fetch);
     const bool readBase = base && extents.baseBytes;
     const uint32_t maxLevel = mips && extents.mipBytes ? extents.maxLevel : 0;
-    if (!readBase && !maxLevel) { out.error = "no level to read"; return out; }
+    if (!readBase && !maxLevel) { out.error = "no level to read"; return; }
     out.minLevel = maxLevel ? extents.minLevel : 0;
     if (!readBase) out.minLevel = std::max(out.minLevel, 1u);
 
@@ -472,6 +490,21 @@ gpu::TextureData gpu::ReadTexture(const TextureFetch& fetch, const uint8_t* base
 
     const uint32_t bytesPerBlockLog2 = Log2Ceil(bytesPerBlock);
     const uint32_t packedLevel = PackedLevelOf(fetch);
+    // The whole size first, so the levels are added without the vector
+    // growing (and copying) once per level.
+    {
+        size_t total = 0;
+        for (uint32_t level = 0; level <= maxLevel; level++)
+        {
+            const uint32_t w = std::max(out.width >> level, 1u), h = std::max(out.height >> level, 1u);
+            const uint32_t layers = out.volume ? std::max(fetch.Depth() >> level, 1u) : out.layers;
+            total = ((total + 15) & ~size_t(15)) + size_t((w + info.blockWidth - 1) / info.blockWidth) *
+                                                       ((h + info.blockHeight - 1) / info.blockHeight) *
+                                                       bytesPerBlock * layers;
+        }
+        out.bytes.reserve(total);
+        out.levels.reserve(maxLevel + 1);
+    }
     for (uint32_t level = 0; level <= maxLevel; level++)
     {
         TextureData::Level l;
@@ -556,7 +589,6 @@ gpu::TextureData gpu::ReadTexture(const TextureFetch& fetch, const uint8_t* base
     if (fetch.Format() == 58 && out.bytesPerBlock == 8) ExpandDxt3a(out);
 
     out.ok = true;
-    return out;
 }
 
 namespace

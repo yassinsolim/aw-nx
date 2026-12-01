@@ -44,6 +44,9 @@ namespace vk::pipeline
     // Whether this run's cache is written back to that file for the next
     // (pipeline_cache_rules.h: not under a Mali driver older than r38).
     bool CacheKept();
+    // Pipelines made this run: found in the cache, and compiled by the driver
+    // (for the heartbeat).
+    void PipelinesMade(uint64_t& found, uint64_t& compiled);
 
     // A device's VkPhysicalDeviceIDProperties::deviceUUID, in hex: which of
     // the machine's devices it is. `physical` is a VkPhysicalDevice.
