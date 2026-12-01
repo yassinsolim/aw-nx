@@ -1517,6 +1517,165 @@ FpcrCost MeasureFpcrCost(u64 tick_freq) {
   return out;
 }
 
+// aw-nx (2026-12-01, SwitchCores): switch_core_trace, where each core's time goes inside a frame. The 10 s report
+// says how much CPU a thread had, not when, nor on which core, nor what the frame waited for. A burst (the times of
+// switch_core_trace, seconds after the start; switch_core_trace_ms long) records:
+//  - per core, every switch_core_trace_us: that core's idle time and the time each of the busiest threads ran ON
+//    THAT CORE in the window. A sampler thread pinned to the core at 0x29 takes it: its wake-up switches out whoever
+//    ran there, so the kernel's per-core thread times (InfoType_ThreadTickCount with a core) are exact at that moment;
+//  - every blocking kernel call of every thread (the wait statistics' wraps): from, to, when it was signalled or due,
+//    the address waited on, and every signal of an address with its thread (who woke whom);
+//  - the game's frame marks (the render thread's present: 0; the game thread's Swap: 1).
+// The burst is written to logs/rex/rex_coretrace_<n>.txt when it ends (hw/tools/coretrace16.py reads it). The
+// samplers cost about 2 % of each core while a burst runs and nothing between bursts (their threads are gone).
+constexpr u32 kCtMaxSlots = 48, kCtMaxEvents = 1u << 18, kCtMaxMarks = 2048, kCtSignal = kWaitKinds + 1;
+struct CtEvent {
+  u64 from;
+  u32 ticks, late, addr;  // late: ticks from the signal or the due time to running again (UINT32_MAX: not known)
+  u16 slot;
+  u8 kind;  // a WaitKind, kWaitKinds: a yield, kCtSignal: a signal of addr
+};
+struct CoreTrace {
+  std::atomic<u32> active{0};
+  u32 handles[kCtMaxSlots]{}, slot_of[kCtMaxSlots]{}, slot_count = 0, cap = 0;
+  u64 window_ns = 1000000, start = 0;
+  u64* at[4]{};
+  u64* idle[4]{};
+  u32* cpu[4]{};
+  std::atomic<u32> samples[4]{};
+  CtEvent* events = nullptr;
+  std::atomic<u32> event_count{0}, mark_count{0};
+  u64 marks[kCtMaxMarks]{};
+  Thread threads[4]{};
+  bool started[4]{};
+};
+CoreTrace g_ct;
+
+inline bool CtOn() { return g_ct.active.load(std::memory_order_relaxed) != 0; }
+
+void CoreTraceSampler(void* arg) {
+  const int core = int(reinterpret_cast<uintptr_t>(arg));
+  const u32 n = g_ct.slot_count;
+  u64 last[kCtMaxSlots]{}, last_idle = 0;
+  for (u32 k = 0; k < n; ++k) svcGetInfo(&last[k], InfoType_ThreadTickCount, g_ct.handles[k], u64(core));
+  svcGetInfo(&last_idle, InfoType_IdleTickCount, INVALID_HANDLE, u64(core));
+  while (CtOn()) {
+    __real_svcSleepThread(s64(g_ct.window_ns));
+    const u32 i = g_ct.samples[core].load(std::memory_order_relaxed);
+    if (i >= g_ct.cap) break;
+    g_ct.at[core][i] = armGetSystemTick();
+    u64 idle = last_idle;
+    svcGetInfo(&idle, InfoType_IdleTickCount, INVALID_HANDLE, u64(core));
+    g_ct.idle[core][i] = idle - last_idle;
+    last_idle = idle;
+    for (u32 k = 0; k < n; ++k) {
+      u64 t = last[k];
+      svcGetInfo(&t, InfoType_ThreadTickCount, g_ct.handles[k], u64(core));
+      g_ct.cpu[core][size_t(i) * n + k] = u32(t - last[k]);
+      last[k] = t;
+    }
+    g_ct.samples[core].store(i + 1, std::memory_order_release);
+  }
+}
+
+// The profiler thread starts a burst: the busiest threads of the last report, a sampler per core of the process.
+bool CoreTraceStart(u64 burst_ms, u64 window_us) {
+  CoreTrace& t = g_ct;
+  u64 process_mask = 0;
+  if (R_FAILED(svcGetInfo(&process_mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))) return false;
+  t.window_ns = window_us * 1000;
+  const u32 cap = u32(burst_ms * 1000 / window_us) + 64;
+  if (!t.events) t.events = static_cast<CtEvent*>(std::malloc(sizeof(CtEvent) * kCtMaxEvents));
+  if (!t.events) return false;
+  if (cap != t.cap) {
+    for (int c = 0; c < 4; ++c) {
+      std::free(t.at[c]);
+      std::free(t.idle[c]);
+      std::free(t.cpu[c]);
+      t.at[c] = static_cast<u64*>(std::malloc(sizeof(u64) * cap));
+      t.idle[c] = static_cast<u64*>(std::malloc(sizeof(u64) * cap));
+      t.cpu[c] = static_cast<u32*>(std::malloc(sizeof(u32) * cap * kCtMaxSlots));
+      if (!t.at[c] || !t.idle[c] || !t.cpu[c]) {
+        t.cap = 0;
+        return false;
+      }
+    }
+    t.cap = cap;
+  }
+  std::vector<size_t> order;
+  for (size_t i = 0; i < kMaxThreads; ++i)
+    if (g_slots[i].handle.load() && g_slots[i].seen) order.push_back(i);
+  std::sort(order.begin(), order.end(), [](size_t a, size_t b) { return g_slots[a].cpu > g_slots[b].cpu; });
+  t.slot_count = u32(std::min<size_t>(order.size(), kCtMaxSlots));
+  for (u32 k = 0; k < t.slot_count; ++k) {
+    t.slot_of[k] = u32(order[k]);
+    t.handles[k] = g_slots[order[k]].handle.load();
+  }
+  t.event_count.store(0);
+  t.mark_count.store(0);
+  t.start = armGetSystemTick();
+  t.active.store(1, std::memory_order_release);
+  for (int c = 0; c < 4; ++c) {
+    t.samples[c].store(0);
+    t.started[c] = ((process_mask >> c) & 1) &&
+                   R_SUCCEEDED(__real_threadCreate(&t.threads[c], CoreTraceSampler,
+                                                   reinterpret_cast<void*>(uintptr_t(c)), nullptr, 0x4000, 0x29, c)) &&
+                   R_SUCCEEDED(threadStart(&t.threads[c]));
+  }
+  return true;
+}
+
+void CoreTraceEnd(unsigned number, u64 tick_freq) {
+  CoreTrace& t = g_ct;
+  const u64 end = armGetSystemTick();
+  t.active.store(0, std::memory_order_release);
+  for (int c = 0; c < 4; ++c) {
+    if (!t.started[c]) continue;
+    threadWaitForExit(&t.threads[c]);
+    threadClose(&t.threads[c]);
+    t.started[c] = false;
+  }
+  __real_svcSleepThread(20000000);  // a wait that began in the burst may still be writing its event
+  svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3B);  // the writing takes no core from the game
+  char path[320];
+  std::snprintf(path, sizeof(path), "%srex_coretrace_%u.txt", RexSwitchLogDir(), number);
+  if (FILE* f = std::fopen(path, "w")) {
+    static char buffer[1 << 16];
+    std::setvbuf(f, buffer, _IOFBF, sizeof(buffer));
+    std::fprintf(f, "B %u %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", number, t.start, end, tick_freq,
+                 t.window_ns);
+    for (u32 k = 0; k < t.slot_count; ++k) {
+      s32 priority = -1, preferred = -2;
+      u64 mask = 0;
+      svcGetThreadPriority(&priority, t.handles[k]);
+      svcGetThreadCoreMask(&preferred, &mask, t.handles[k]);
+      std::fprintf(f, "T %u %u 0x%X %d 0x%X %s\n", k, t.slot_of[k], unsigned(priority), int(preferred), unsigned(mask),
+                   g_slots[t.slot_of[k]].name[0] ? g_slots[t.slot_of[k]].name : "?");
+    }
+    for (int c = 0; c < 4; ++c) {
+      const u32 n = t.samples[c].load(std::memory_order_acquire);
+      for (u32 i = 0; i < n; ++i) {
+        std::fprintf(f, "C %d %" PRIu64 " %" PRIu64, c, t.at[c][i] - t.start, t.idle[c][i]);
+        for (u32 k = 0; k < t.slot_count; ++k)
+          if (const u32 v = t.cpu[c][size_t(i) * t.slot_count + k]) std::fprintf(f, " %u:%u", k, v);
+        std::fputc('\n', f);
+      }
+    }
+    const u32 marks = std::min(t.mark_count.load(), kCtMaxMarks);
+    for (u32 i = 0; i < marks; ++i)
+      std::fprintf(f, "M %u %" PRIu64 "\n", unsigned(t.marks[i] & 1), (t.marks[i] >> 1) - t.start);
+    const u32 events = std::min(t.event_count.load(), kCtMaxEvents);
+    for (u32 i = 0; i < events; ++i) {
+      const CtEvent& e = t.events[i];
+      std::fprintf(f, "E %u %u %" PRId64 " %u %d %x\n", unsigned(e.slot), unsigned(e.kind), s64(e.from - t.start),
+                   e.ticks, e.late == UINT32_MAX ? -1 : int(e.late), e.addr);
+    }
+    std::fprintf(f, "X %u events%s\n", events, t.event_count.load() > kCtMaxEvents ? " (more were dropped)" : "");
+    std::fclose(f);
+  }
+  svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2A);
+}
+
 void ProfilerMain(void*) {
   const u64 tick_freq = armGetSystemTickFreq();
 
@@ -1591,6 +1750,25 @@ void ProfilerMain(void*) {
                            (stats == "true" || stats == "1" ? kWaitStatsBit : 0),
                        std::memory_order_release);
   }
+  // aw-nx (2026-12-01): switch_core_trace = "200,260,330" (seconds after the start), each a burst of
+  // switch_core_trace_ms (2500) in windows of switch_core_trace_us (1000). It needs the waits' wraps: the statistics on.
+  std::vector<u64> ct_times;
+  {
+    const std::string list = rex::cvar::GetFlagByName("switch_core_trace");
+    for (size_t at = 0; at < list.size();) {
+      size_t end = list.find(',', at);
+      if (end == std::string::npos) end = list.size();
+      const long v = std::strtol(list.substr(at, end - at).c_str(), nullptr, 10);
+      if (v > 0) ct_times.push_back(u64(v));
+      at = end + 1;
+    }
+    std::sort(ct_times.begin(), ct_times.end());
+    if (!ct_times.empty()) g_wait_modes.fetch_or(kWaitStatsBit, std::memory_order_release);
+  }
+  const u64 ct_ms = u64(key_int("switch_core_trace_ms", 100, 10000, 2500));
+  const u64 ct_us = u64(key_int("switch_core_trace_us", 250, 20000, 1000));
+  size_t ct_next = 0;
+  u64 ct_until = 0;
 
   u64 counters_last[kCounterCount]{};
   for (unsigned i = 0; i < kCounterCount; ++i) {
@@ -1634,6 +1812,18 @@ void ProfilerMain(void*) {
   size_t mode_index = 0;
   while (true) {
     __real_svcSleepThread(sample_stacks ? sample_interval_ns : requeue_mode ? requeue_ns : kPassiveIntervalNs);
+    if (ct_until != 0 || ct_next < ct_times.size()) {
+      const u64 now = armGetSystemTick();
+      if (ct_until != 0) {
+        if (now >= ct_until) {
+          CoreTraceEnd(unsigned(ct_next), tick_freq);
+          ct_until = 0;
+        }
+      } else if (now - start >= ct_times[ct_next] * tick_freq) {
+        ++ct_next;
+        if (CoreTraceStart(ct_ms, ct_us)) ct_until = armGetSystemTick() + ct_ms * tick_freq / 1000;
+      }
+    }
 
     // aw-nx (2026-11-30): switch_requeue 2 is the sampler's pause and resume of one thread and nothing else (1 is this
     // thread's wake-up alone): which part of the sampler made the game faster.
@@ -2256,10 +2446,13 @@ inline WakeStamp& StampOf(const void* address) {
   const uintptr_t a = reinterpret_cast<uintptr_t>(address);
   return g_wake_stamps[((a >> 2) ^ (a >> 12)) & 1023];
 }
+inline void CtNote(unsigned kind, u64 from, u64 to, u64 late_from, const void* address);
 inline void StampSignal(const void* address) {
   WakeStamp& s = StampOf(address);
-  s.tick.store(armGetSystemTick(), std::memory_order_relaxed);
+  const u64 now = armGetSystemTick();
+  s.tick.store(now, std::memory_order_relaxed);
   s.key.store(reinterpret_cast<uintptr_t>(address), std::memory_order_relaxed);
+  if (CtOn()) CtNote(kCtSignal, now, now, 0, address);
 }
 inline u64 StampRead(const void* address) {
   const WakeStamp& s = StampOf(address);
@@ -2268,8 +2461,16 @@ inline u64 StampRead(const void* address) {
              : 0;
 }
 
+inline void CtNote(unsigned kind, u64 from, u64 to, u64 late_from, const void* address) {
+  Slot* slot = CurrentSlot();
+  const u32 i = g_ct.event_count.fetch_add(1, std::memory_order_relaxed);
+  if (i >= kCtMaxEvents) return;
+  g_ct.events[i] = {from, u32(to - from), late_from >= from && late_from <= to ? u32(to - late_from) : UINT32_MAX,
+                    u32(reinterpret_cast<uintptr_t>(address)), u16(slot ? slot - g_slots : 0xFFFF), u8(kind)};
+}
 // One wait of 'kind' from 'from' to 'now'. late_from: when the thread was woken or due (0: not known).
-void WaitNote(unsigned kind, u64 from, u64 now, u64 late_from) {
+void WaitNote(unsigned kind, u64 from, u64 now, u64 late_from, const void* address = nullptr) {
+  if (CtOn()) CtNote(kind, from, now, late_from, address);
   Slot* slot = CurrentSlot();
   if (!slot) return;
   std::atomic<u64>* v = &slot->wv[kind * kWvPerKind];
@@ -2317,6 +2518,7 @@ void __wrap_svcSleepThread(s64 nano) {
     }
   }
   if ((modes & kWaitStatsBit) && nano > 0) WaitNote(kWaitSleep, from, now, from + armNsToTicks(u64(nano)));
+  if (nano <= 0 && CtOn()) CtNote(kWaitKinds, from, now, 0, nullptr);
 }
 
 Result __wrap_svcWaitForAddress(void* address, u32 arb_type, s64 value, s64 timeout) {
@@ -2326,7 +2528,8 @@ Result __wrap_svcWaitForAddress(void* address, u32 arb_type, s64 value, s64 time
   const u64 from = armGetSystemTick();
   const Result rc = __real_svcWaitForAddress(address, arb_type, value, timeout);
   if (boosted) BoostEnd();
-  if (modes & kWaitStatsBit) WaitNote(kWaitAddress, from, armGetSystemTick(), LateFrom(rc, from, u64(timeout), address));
+  if (modes & kWaitStatsBit)
+    WaitNote(kWaitAddress, from, armGetSystemTick(), LateFrom(rc, from, u64(timeout), address), address);
   return rc;
 }
 
@@ -2343,7 +2546,8 @@ Result __wrap_svcWaitProcessWideKeyAtomic(u32* key, u32* tag_location, u32 self_
   const u64 from = armGetSystemTick();
   const Result rc = __real_svcWaitProcessWideKeyAtomic(key, tag_location, self_tag, timeout);
   if (boosted) BoostEnd();
-  if (modes & kWaitStatsBit) WaitNote(kWaitCondvar, from, armGetSystemTick(), LateFrom(rc, from, timeout, tag_location));
+  if (modes & kWaitStatsBit)
+    WaitNote(kWaitCondvar, from, armGetSystemTick(), LateFrom(rc, from, timeout, tag_location), tag_location);
   return rc;
 }
 
@@ -2360,7 +2564,7 @@ Result __wrap_svcArbitrateLock(u32 wait_tag, u32* tag_location, u32 self_tag) {
   const u64 from = armGetSystemTick();
   const Result rc = __real_svcArbitrateLock(wait_tag, tag_location, self_tag);
   if (boosted) BoostEnd();
-  if (modes & kWaitStatsBit) WaitNote(kWaitLock, from, armGetSystemTick(), StampRead(tag_location));
+  if (modes & kWaitStatsBit) WaitNote(kWaitLock, from, armGetSystemTick(), StampRead(tag_location), tag_location);
   return rc;
 }
 
@@ -2427,11 +2631,19 @@ void RexSwitchPerfIntervalSwap(unsigned vblanks) {
   g_interval_swap.store(vblanks, std::memory_order_relaxed);
 }
 
+// aw-nx (2026-12-01): a frame mark in the core trace's burst (0: the render thread's present, 1: the game's Swap).
+void RexSwitchCoreTraceMark(unsigned kind) {
+  if (!CtOn()) return;
+  const u32 i = g_ct.mark_count.fetch_add(1, std::memory_order_relaxed);
+  if (i < kCtMaxMarks) g_ct.marks[i] = (armGetSystemTick() << 1) | (kind & 1);
+}
+
 void RexSwitchPerfCount(unsigned id) {
   if (id < kCounterCount) {
     CounterOf(id).fetch_add(1, std::memory_order_relaxed);
   }
   if (id == 0) {
+    if (CtOn()) RexSwitchCoreTraceMark(0);
     // Counter 0 is presents. The console overlay clears the "alive" mark and the resolution mark and
     // only waits 100 ms, so it has to be answered on every frame, not once per second. It is writing a
     // few bytes to shared memory.

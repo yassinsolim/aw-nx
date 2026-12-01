@@ -294,6 +294,18 @@ REXCVAR_DEFINE_INT32(switch_requeue, 0, "Banjo/Enhancements",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(switch_requeue_ms, 1, "Banjo/Enhancements", "Switch: switch_requeue's interval in milliseconds (1-100)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// aw-nx (2026-12-01, SwitchCores): read by name by the SDK's profiler thread (switch_perf.cpp, CoreTrace).
+REXCVAR_DEFINE_STRING(switch_core_trace, "", "Banjo/Enhancements",
+                      "Switch, a measurement: seconds after the start (comma-separated) at which a burst is recorded "
+                      "to logs/rex/rex_coretrace_<n>.txt: per core and per millisecond its idle time and which thread "
+                      "ran there, every blocking kernel call and signal of every thread, and the frame marks. It turns "
+                      "the wait statistics on. Empty: off")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(switch_core_trace_ms, 2500, "Banjo/Enhancements", "Switch: a core trace burst's length (100-10000 ms)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(switch_core_trace_us, 1000, "Banjo/Enhancements",
+                     "Switch: the core trace's window (250-20000 us; each window wakes a sampler on every core)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // aw-nx (2026-11-30): the campaign's job worker (sub_825E1AB0) calls this from the pass that found no job and starts
 // over at once (tools/aw_worker_spin.py puts the call there).
 REXCVAR_DEFINE_BOOL(aw_worker_spin_yield, true, "Banjo/Enhancements",

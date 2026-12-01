@@ -24,6 +24,10 @@ extern "C" void RexSwitchPerfCount(unsigned id);
 // section (sdk/src/ui/switch_perf.cpp; only Mass Effect's native renderer reported them before; a stub on the PC).
 extern "C" void RexSwitchPerfHitch(uint64_t start, uint64_t end);
 #if REX_PLATFORM_SWITCH
+// aw-nx (2026-12-01): the game's Swap as mark 1 of switch_core_trace's burst (sdk/src/ui/switch_perf.cpp).
+extern "C" void RexSwitchCoreTraceMark(unsigned kind);
+#endif
+#if REX_PLATFORM_SWITCH
 static inline uint64_t ReadSystemTick() {
   uint64_t tick;
   __asm__ __volatile__("mrs %x0, cntpct_el0" : "=r"(tick));
@@ -170,6 +174,9 @@ State& S() {
 }  // namespace
 
 void OnGameFrame() {
+#if REX_PLATFORM_SWITCH
+  RexSwitchCoreTraceMark(1);
+#endif
   banjo::renut_gpu::StatsGameFrame();
   banjo::profiler::FrameBoundaryAtSwap();  // blur-nx (2026-11-18): the profiler's frame marks, for a game without Present
   // culdcept-nx (2026-11-19): banjo_renderdoc_game_s's frame tick. Its only caller was N&B's appMainDraw hook
