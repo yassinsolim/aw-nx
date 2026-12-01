@@ -27,9 +27,10 @@ namespace horizon
     void ScreenSize(uint32_t& width, uint32_t& height);
     bool Docked();
 
-    // The CPU, GPU and memory clocks the game wants (MW2_CPU_MHZ, MW2_GPU_MHZ,
-    // MW2_EMC_MHZ; MW2_CLOCKS=0 leaves the system's), after the switches are
-    // read; and the system's own again, on every way out.
+    // The clocks MW2_CLOCKS chose (clock_choice.h: the console's own, which
+    // the game only reads, unless the player chose Nintendo's highest or the
+    // overclock), after the switches are read; and the system's own again,
+    // first on every way out.
     void SetClocks();
     void RestoreClocks();
 

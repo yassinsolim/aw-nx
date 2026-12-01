@@ -423,6 +423,9 @@ extern "C" bool aw_nx_exception(uint32_t type, ThreadExceptionFrameA64* frame, c
         guest::CommitOnTouch(reinterpret_cast<const void*>(frame->far)))
         return true;
 
+    // The process ends when this returns (exception_entry.S): the clocks are
+    // given back before the report, which reads memory that may fault again.
+    horizon::RestoreClocks();
     Report(type, *frame, saved);
     crash::OnFault();
     return false;
@@ -574,9 +577,11 @@ void crash::StopHangMonitor() { g_ending.store(true, std::memory_order_relaxed);
 
 // How the process is leaving, written before it does: an exit nobody logged
 // otherwise looks, from the outside, exactly like a crash. The first caller
-// writes it; the frame-pointer chain is the caller's.
+// writes it; the frame-pointer chain is the caller's. The clocks are given
+// back first, so a report that faults part-way cannot leave them changed.
 extern "C" void aw_nx_report_exit(const char* how, int code)
 {
+    horizon::RestoreClocks();
     static std::atomic<bool> once{ false };
     if (once.exchange(true)) return;
     std::fflush(stderr);
@@ -614,7 +619,6 @@ extern "C" void aw_nx_report_exit(const char* how, int code)
     }
     std::fflush(stderr);
     if (g_report) { std::fclose(g_report); g_report = nullptr; }
-    horizon::RestoreClocks();
 }
 
 // libnx's own fatal path: a service it could not start, a heap it could not get.

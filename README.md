@@ -144,11 +144,14 @@ tools, Report a problem** ([Reporting a problem](#reporting-a-problem)).
 Measured on an OLED, handheld, 1280x720, with the default **Graphics:
 Adaptive**: the 3D scene is drawn a little smaller and the sun's shadows left
 out while the console is behind, and distant models switch to simpler meshes
-sooner. The HUD and menus are always full resolution. "OC" is the optional
-[overclock](#overclocking-optional) (CPU 1963.5 / GPU 1075.2 MHz); "stock" is
-the console's own fastest rates (1785 / 921.6).
+sooner. The HUD and menus are always full resolution. These figures were
+taken at raised clocks, which are now a choice of yours
+([Clocks](#clocks)): "Max" is **Clocks: Nintendo's highest** (CPU 1785 / GPU
+921.6 MHz) and "OC" is **Clocks: Overclock** (1963.5 / 1075.2 with
+Horizon-OC). The default, the console's own clocks (CPU 1020 MHz), gives
+fewer frames; it has not been measured for this table yet.
 
-| Scene | Stock, Full quality | Stock, Adaptive | **OC, Adaptive** |
+| Scene | Max, Full quality | Max, Adaptive | **OC, Adaptive** |
 | --- | --- | --- | --- |
 | Menus, front end, lobby | 60 | 60 | **60** |
 | Multiplayer, Venus, 6 bots | 40 | 56 | **55 to 57** |
@@ -158,7 +161,7 @@ the console's own fastest rates (1785 / 921.6).
 
 A wider **Field of view** costs a few frames (90: 52 to 61 on Venus).
 **Frame rate limit: 30** gives an even 30 where a level is too much for 60.
-The original 2017 console tops out at the stock rates.
+The original 2017 console tops out at Nintendo's highest.
 
 ## Known limits
 
@@ -178,8 +181,9 @@ The original 2017 console tops out at the stock rates.
   "Your rank and unlocked items have been reset" once: the two versions keep
   their stats differently. With **Unlock everything** on (the default)
   everything stays unlocked.
-- **Overclocking** is optional; if you use Horizon-OC, keep its RAM overclock
-  off, which crashed the game ([Overclocking](#overclocking-optional)).
+- **The clocks are the console's own** unless you choose otherwise
+  ([Clocks](#clocks)); if you use Horizon-OC's overclock, keep its RAM
+  overclock off, which crashed the game.
 - **Rarely the game closes with a graphics error** (about once in three hours
   of play in testing; the log says "the Vulkan device was lost"). Start it
   again; if it happens to you often, [report it](#reporting-a-problem).
@@ -218,7 +222,7 @@ and **A** types a name or address; **B** goes back):
 | Frame rate limit | 60 or 30 |
 | Frame rate counter | off, or on: the frames shown in the last second, the longest of them and a graph of the last hundred, at the top left |
 | Graphics | Adaptive (nearer 60) or Full quality (every pixel and shadow, 40 to 45 in a match) |
-| Clocks | overclocked where Horizon-OC is installed, or stock |
+| Clocks | **Console's own** (the default: the game changes no clock), **Nintendo's highest** (CPU 1785 / GPU 921.6 / memory 1600 MHz) or **Overclock** (1963.5 / 1075.2 / 1600 with Horizon-OC) ([Clocks](#clocks)) |
 | Log | the game's log in `sdmc:/aw-nx/aw.log` (on): what a bug report needs |
 
 Anything else the runtime takes can go in `sdmc:/aw-nx/.env`, one
@@ -262,17 +266,45 @@ default), make it happen, then make the report.
 | A and B do the opposite of what you are used to | **Settings, Buttons**: *Xbox positions* puts confirm where the Xbox's A is (the Switch's B). |
 | No rumble | The game's **Options, Vibration**: a profile made before 0.2.0 has it off. |
 | Slow, or hitching | **Graphics: Adaptive** and **Frame rate limit: 30** help; a [performance report](https://github.com/yassinsolim/aw-nx/issues/new?template=performance-report.yml) with **Settings, Frame rate counter** on (a photo or clip of where it drops) helps us. |
-| "Device lost" or 2520-0000 with Horizon-OC | Turn its RAM overclock off ([Overclocking](#overclocking-optional)). |
+| "Device lost" or 2520-0000 with Horizon-OC | Turn its RAM overclock off ([Clocks](#overclock-with-horizon-oc)). |
 | `setup.sh` stops at "Unsupported Advanced Warfare executable" | The disc image is another version, or damaged: it must be the 2014 USA/Europe Game Disc. |
 
-## Overclocking (optional)
+## Clocks
 
-Everything above runs without it: at the stock rates a match is 56 fps with
-the adaptive default. With [Horizon-OC](https://github.com/Horizon-OC/Horizon-OC)
-(tested: 1.1.0 on Atmosphère 1.10.2, on a V2, Lite or OLED) the game asks its
-`hoc-clk` sysmodule for the CPU and GPU overclock through the same temporary
-override its overlay uses, and clears it at exit, so Horizon-OC's own caps,
-thermal and power limits still apply:
+**By default the game never changes the console's clocks.** With **Settings,
+Clocks: Console's own** (the default, `MW2_CLOCKS` unset in `.env`) the CPU
+stays at the 1020 MHz every game gets, and the graphics chip and memory at
+the console's own rates for handheld or docked play. The game opens no clock
+tool's service, so sys-clk, Horizon-OC or any other clock tool keeps whatever
+you set in it.
+
+**Versions 0.1.0 to 0.3.0 raised the clocks by default**, without saying so
+here: to CPU 1963.5 / GPU 1075.2 / memory 1600 MHz where Horizon-OC was
+installed, and to 1785 / 921.6 / 1600 elsewhere. Since this version that
+happens only when you choose it. A `.env` from those versions with
+`MW2_CLOCKS=stock` in it gets the console's own now as well; choose
+Nintendo's highest again for 1785.
+
+| Clocks (launcher) | `.env` | CPU / GPU / memory, MHz | |
+| --- | --- | --- | --- |
+| **Console's own** (default) | no `MW2_CLOCKS` line (or `console`, `0`) | 1020 / the console's handheld or docked rate / the console's | the game sets nothing |
+| **Nintendo's highest** | `MW2_CLOCKS=max` | 1785 / 921.6 / 1600 | the highest rates in the console's own tables: more frames, more heat, shorter battery |
+| **Overclock** | `MW2_CLOCKS=oc` | 1963.5 / 1075.2 / 1600 with Horizon-OC; Nintendo's highest without it | about a tenth more frames than Nintendo's highest; needs [Horizon-OC](#overclock-with-horizon-oc) |
+
+With either of the last two the console's own clocks come back when the game
+closes; if the system ended the game before it could, at its next start (the
+game keeps `sdmc:/aw-nx/clocks.txt` while it holds the clocks). If sys-clk
+has a profile for this game, leave Clocks at Console's own: the two would
+both set them.
+
+### Overclock with Horizon-OC
+
+Everything above runs without it. With
+[Horizon-OC](https://github.com/Horizon-OC/Horizon-OC) (tested: 1.1.0 on
+Atmosphère 1.10.2, on a V2, Lite or OLED) and **Clocks: Overclock** (or
+Nintendo's highest), the game asks its `hoc-clk` sysmodule for the rates
+through the same temporary override its overlay uses, and clears it at exit,
+so Horizon-OC's own caps, thermal and power limits still apply:
 
 1. Copy Horizon-OC's release to the SD card (`atmosphere/kips/hoc.kip`, the
    `hoc-clk` contents, `config/horizon-oc/`, the overlay).
@@ -388,8 +420,8 @@ The online builder's workflow is kept in `switch/builder/` and published as
 | `MW2_SCENE_SHARE=<percent>` | | a fixed smaller 3D scene, HUD and text stay sharp |
 | `MW2_FPS_LIMIT=30` | 60 | an even 30 fps |
 | `MW2_FOV=<degrees>` | | multiplayer's field of view (the launcher's setting) |
-| `MW2_CLOCKS=oc\|stock\|0` | `oc` | the launcher's Clocks setting: `oc` asks Horizon-OC for CPU 1963.5 / GPU 1075.2 MHz and falls back to the stock rates without it; `stock` is 1785 / 921.6; `0` leaves the system's. The memory is 1600 in both. The system's are put back at exit |
-| `MW2_CPU_MHZ`, `MW2_GPU_MHZ`, `MW2_EMC_MHZ` | | a rate of one's own for one clock |
+| `MW2_CLOCKS=console\|max\|oc` | unset: the console's own | the launcher's Clocks setting ([Clocks](#clocks)). Unset, `console` or `0` (or anything else): the game changes no clock. `max`: Nintendo's highest, CPU 1785 / GPU 921.6 / memory 1600 MHz. `oc`: CPU 1963.5 / GPU 1075.2 / memory 1600 asked of Horizon-OC's hoc-clk, Nintendo's highest without it. Versions 0.1.0 to 0.3.0 overclocked when it was unset. The console's own are put back at exit |
+| `MW2_CPU_MHZ`, `MW2_GPU_MHZ`, `MW2_EMC_MHZ` | | with `max` or `oc` only: a rate of one's own for one clock |
 | `MW2_LOG_FILE=sdmc:/aw-nx/aw.log` | set by the launcher's Log | the runtime's log |
 
 ### Where the frame time goes
@@ -433,7 +465,7 @@ the console's meshes.
 | `stage.py` | Pushes a folder to the SD card through nxdev, resumably. |
 | `bot.py` | sys-botbase client (TCP 6000): screenshots and button presses. |
 | `recover.py` | Hands-free recovery after a run: HOME menu, close the title, hbmenu by title takeover, nxdev back by nxlink, every step checked against a screenshot. |
-| `hbl_core3.py` | Patches `hbl.nsp`'s NPDM so homebrew may use core 3 (see [Overclocking](#overclocking-optional)). |
+| `hbl_core3.py` | Patches `hbl.nsp`'s NPDM so homebrew may use core 3 (see [Overclock with Horizon-OC](#overclock-with-horizon-oc)). |
 
 A test cycle writes `.env`, pushes the NRO if it changed, launches, drives the
 game with sys-botbase, records the screen with SysDVR (RTSP), recovers, and

@@ -7,6 +7,27 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **The game no longer changes the console's clocks unless you choose it.**
+  Versions 0.1.0 to 0.3.0 raised them on every console by default -- CPU
+  1963.5 / GPU 1075.2 / memory 1600 MHz where Horizon-OC was installed, 1785 /
+  921.6 / 1600 elsewhere -- and the README did not say so. Now the default,
+  **Settings, Clocks: Console's own**, sets no clock and opens no clock tool's
+  service: the CPU stays at 1020 MHz, the graphics chip and memory at the
+  console's handheld or docked rates, and sys-clk, Horizon-OC and other clock
+  tools keep what they set. **Nintendo's highest** (`MW2_CLOCKS=max`, 1785 /
+  921.6 / 1600) and **Overclock** (`MW2_CLOCKS=oc`, 1963.5 / 1075.2 / 1600 with
+  Horizon-OC) are choices in the launcher; `MW2_CLOCKS=stock` from 0.3.0 now
+  means the console's own. With either choice the console's own come back on
+  every way out, a crash's too (before, a fault ended the process with the
+  clocks still raised), at the rates of the mode the console is in then (before,
+  the start's: docked after starting in the hand, the graphics chip went back
+  to its handheld rate); a run the system ended first leaves
+  `sdmc:/aw-nx/clocks.txt`, and the next start puts back what that run left
+  (`runtime/switch/clock_choice.h`, `tests/clock_choice_test.cpp`). The
+  Switch 2 build reads and sets no clock, as before. Expect fewer frames at
+  the default than the figures in the README, which were taken at Nintendo's
+  highest and the overclock.
+
 - **Xbox LIVE with title update 17 (`awmp17.nro`) ended in "The Call of Duty:
   Advanced Warfare service is not available at this time" about a minute after
   the menu opened** (`EXE_DEMONWARE_DISCONNECT` in the log). The updated

@@ -457,10 +457,14 @@ namespace
                   "and mesh, at 40 to 45 in a match.",
                   { { "", "Adaptive" }, { "0", "Full quality" } }, "" },
                 { "MW2_CLOCKS", "Clocks",
-                  "With Horizon-OC (V2, Lite, OLED) the game asks for 1963 MHz of CPU and 1075 of GPU, about a "
-                  "tenth more frames; keep its RAM overclock off, which crashed the game. Stock stays at 1785 and "
-                  "921 MHz and lasts longer on battery.",
-                  { { "", "Overclocked where installed" }, { "stock", "Stock" } }, "" },
+                  "Console's own (the default): the game changes no clock. The CPU stays at 1020 MHz, the graphics "
+                  "chip and memory at the console's own rates in the hand or docked, and sys-clk or Horizon-OC keep "
+                  "what they set. Nintendo's highest: CPU 1785, graphics 921.6, memory 1600 MHz, more frames for "
+                  "more heat and battery. Overclock: 1963.5 and 1075.2 MHz with Horizon-OC (V2, Lite, OLED; keep its "
+                  "RAM overclock off, which crashed the game), Nintendo's highest without it. The console's own "
+                  "come back when the game closes.",
+                  { { "", "Console's own" }, { "max", "Nintendo's highest" }, { "oc", "Overclock (Horizon-OC)" } },
+                  "" },
 #else
                 // The Switch 2's fixed resolution and its edge smoothing
                 // (runtime/switch/system_switch.cpp, gpu/vulkan/sharpen.cpp).

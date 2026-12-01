@@ -140,6 +140,16 @@ add_executable(pipeline-cache-test
 target_include_directories(pipeline-cache-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME pipeline-cache COMMAND pipeline-cache-test)
 
+# ---- the Switch's clocks ---------------------------------------------------
+# Which clocks the game asks the Switch for (runtime/switch/clock_choice.h):
+# none by default, Nintendo's highest or the overclock only when the player
+# chose them, and the console's own rates back at exit, the dock's or the
+# hand's as the console is then. A console is not needed to say so.
+add_executable(clock-choice-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/clock_choice_test.cpp")
+target_include_directories(clock-choice-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME clock-choice COMMAND clock-choice-test)
+
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
@@ -154,4 +164,5 @@ if(WIN32)
     target_link_options(demonware-test PRIVATE -static)
     target_link_options(demonware-aw17-test PRIVATE -static)
     target_link_options(pipeline-cache-test PRIVATE -static)
+    target_link_options(clock-choice-test PRIVATE -static)
 endif()
