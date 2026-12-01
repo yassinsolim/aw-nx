@@ -528,6 +528,25 @@ void horizon::RestoreClocks()
                 clkrstSetClockRate(&clock.session, hz);
         }
     std::remove(LeftFile());
+    // Read back for the log. hoc-clk puts its own rates back on its next
+    // tick (300 ms): until the CPU leaves the game's rate, a second at most.
+    Clock& cpu = g_clocks[clocks::kCpu];
+    for (int wait = 0; g_hocOpen && cpu.open && wait < 20; ++wait)
+    {
+        u32 hz = 0;
+        if (R_FAILED(clkrstGetClockRate(&cpu.session, &hz)) || hz + 1000000 < cpu.held.wanted) break;
+        svcSleepThread(50000000);
+    }
+    char line[160];
+    int at = 0;
+    for (Clock& clock : g_clocks)
+    {
+        u32 hz = 0;
+        if (clock.open) clkrstGetClockRate(&clock.session, &hz);
+        at += std::snprintf(line + at, sizeof line - size_t(at), "%s%s %.1f", at ? ", " : "", ClockName(clock),
+                            hz / 1e6);
+    }
+    LOGI("clocks: given back%s: %s MHz (%s)", g_hocOpen ? " to hoc-clk" : "", line, docked ? "docked" : "handheld");
 }
 
 void horizon::Initialise(int, char**)
