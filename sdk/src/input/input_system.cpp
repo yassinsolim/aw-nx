@@ -58,6 +58,11 @@ REXCVAR_DEFINE_INT32(input_script_sticks, 0, "Input",
                      "input poll, both analog sticks of user 0 wander at random (a new direction every 1.5 s, eased "
                      "between them): the left stick moves the player, the right turns the camera. 0: off")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// aw-nx (2026-12-01): a route found by hand after the scripted menus (hw/tools/drive14.py).
+REXCVAR_DEFINE_INT32(input_script_hand_over, 0, "Input",
+                     "Test automation with input_script: from this many seconds after the first input poll the script "
+                     "stops and user 0 is read from the real controllers again. 0: the script for the whole run")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // culdcept-nx (2026-11-19, a second local player for a test route: Culdcept Saga's Versus join): user 1's presses.
 REXCVAR_DEFINE_STRING(input_script_p2, "", "Input",
                       "Test automation: as input_script, for user 1 (the second controller): while set, user 1 always "
@@ -556,12 +561,18 @@ bool InputSystem::IsUserConnected(uint32_t user_index) {
   return !ids.empty();
 }
 
+// aw-nx (2026-12-01, input_script_hand_over): whether user 0 is the script's now.
+static bool ScriptRules() {
+  if (InputScript().empty()) return false;
+  static const int32_t hand_over = REXCVAR_GET(input_script_hand_over);
+  return hand_over <= 0 || ScriptSeconds() < double(hand_over);
+}
 X_RESULT InputSystem::GetState(uint32_t user_index, X_INPUT_STATE* out_state) {
   SCOPE_profile_cpu_f("hid");
   // banjo-nx (2026-10-19, input latency): the late input delay (first read after a Swap) and the latency probe.
   rex::latency::BeforeInputRead();
   rex::latency::NoteInputRead();
-  if (user_index == 0 && !InputScript().empty()) {  // input_script: only the scripted presses
+  if (user_index == 0 && ScriptRules()) {  // input_script: only the scripted presses
     const uint16_t buttons = ScriptedButtons();
     static uint32_t packet = 1;
     static uint16_t last = 0;
@@ -711,7 +722,7 @@ X_RESULT InputSystem::SetState(uint32_t user_index, X_INPUT_VIBRATION* vibration
 X_RESULT InputSystem::GetKeystroke(uint32_t user_index, uint32_t flags,
                                    X_INPUT_KEYSTROKE* out_keystroke) {
   SCOPE_profile_cpu_f("hid");
-  if ((user_index == 0 || user_index == 0xFF) && !InputScript().empty()) {
+  if ((user_index == 0 || user_index == 0xFF) && ScriptRules()) {
     // input_script: menus read key events; one down / up event per change of the scripted buttons.
     static uint16_t reported = 0;
     const uint16_t buttons = ScriptedButtons();
