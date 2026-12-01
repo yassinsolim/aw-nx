@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>  // aw-nx (2026-12-01): RunOnCopyHelpers
 #include <memory>
 #include <string>  // blur-nx (2026-11-17): ResolveRemakeReport
 #include <vector>
