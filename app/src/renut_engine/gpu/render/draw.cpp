@@ -631,6 +631,12 @@ REXCVAR_DEFINE_BOOL(banjo_renut_diag_edram_carry_always, false, "Banjo/Renut",
                     "carry's pass runs, on a game that never needs it")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
+// aw-nx (2026-12-01): StreamFormHash.
+REXCVAR_DEFINE_BOOL(aw_renut_form_share, false, "Banjo/Enhancements",
+                    "A range of vertices converted at every kick is converted once for every declaration that reads "
+                    "the stream through the same elements (place, size, conversion, type, host stride), not once a "
+                    "declaration: the queued copy is also kept under the stream's own form. The same bytes")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DECLARE(bool, banjo_renut_neon_compare);  // banjo-nx (2026-10-20, from sa2-nx): backend/queued.cpp
 REXCVAR_DECLARE(bool, aw_renut_diag_convert_census);  // aw-nx (2026-11-30): render/vertex_format.cpp
 REXCVAR_DECLARE(bool, asura_deko3d_vtx_state_dedupe);  // aw-nx (2026-12-01): banjo_renut_deko3d.cpp (WideFirstOn)
@@ -7980,6 +7986,28 @@ void FillCensusNote(const StreamKey &key, u32 bytes) {
   }
 }
 
+// aw-nx (2026-12-01, aw_renut_form_share): a hash of what decides a stream's converted bytes: its host stride and each
+// element's place, size, conversion and type. Two declarations whose elements of a stream are the same in these
+// convert its vertices to the same bytes, whatever else they declare; the queued streams are also kept under this
+// (in the layout hash's place of the key), so that a range drawn through both is converted once a kick.
+std::atomic<uint64_t> g_form_shared[2];  // streams that drew another declaration's copy, their bytes
+bool FormShareOn() {
+  static const bool on = REXCVAR_GET(aw_renut_form_share) || REXCVAR_GET(aw_renut_wide_first);
+  return on;
+}
+uint64_t StreamFormHash(const HostVertexStream &hs) {
+  if (hs.form_hash)
+    return hs.form_hash;
+  uint64_t h = HashMix(0xA57F0C3D5B1E9A77ull, hs.host_stride);
+  for (const HostVertexElement &e : hs.elements) {
+    h = HashMix(h, uint64_t(e.guest_offset) << 32 | e.host_offset);
+    h = HashMix(h, uint64_t(e.host_size) << 32 | uint64_t(e.conversion) << 8 | uint64_t(e.swap_halves));
+    h = HashMix(h, uint64_t(e.type.format) << 32 | uint64_t(e.type.is_signed) << 1 | uint64_t(e.type.is_integer));
+    h = HashMix(h, uint64_t(e.type.swizzle[0]) << 24 | uint64_t(e.type.swizzle[1]) << 16 |
+                       uint64_t(e.type.swizzle[2]) << 8 | e.type.swizzle[3] | uint64_t(e.components) << 32);
+  }
+  return hs.form_hash = h | 1;
+}
 // aw-nx (2026-12-01, aw_renut_wide_first): the wide declarations seen for a guest stream form (its slot, guest stride,
 // endian mode and where the float4 lies in the guest vertex), the last one first. A narrow stream is one float4 copied
 // to a 16-byte host vertex; a wide one starts with the same and holds one or two more elements.
@@ -8129,7 +8157,7 @@ bool BindStreams(const GuestDevice &device, const DrawCall &call, const ShaderRe
         WideFirstLead(hs.elements[0])) {
       const size_t elements = hs.elements.size();
       if (elements >= 2 && elements <= 3 && hs.host_stride == 16 * elements) {
-        WidePartnerNote(stream, src, hs, layout_hash);
+        WidePartnerNote(stream, src, hs, StreamFormHash(hs));
       } else if (const WidePartner *w = elements == 1 && hs.host_stride == 16
                                             ? WidePartnerFor(stream, src, hs.elements[0])
                                             : nullptr;
@@ -8170,6 +8198,16 @@ bool BindStreams(const GuestDevice &device, const DrawCall &call, const ShaderRe
     }
     bool older = false;
     const UploadAllocation *queued_alloc = queued ? FindQueuedStream(key, &older) : nullptr;
+    // aw-nx (2026-12-01, aw_renut_form_share): the copy another declaration of the same form queued.
+    const bool form_shared = queued && !cached && src.stride && !src.held && FormShareOn();
+    StreamKey form_key = key;
+    if (form_shared) {
+      form_key.layout_hash = StreamFormHash(hs);
+      if (!queued_alloc && (queued_alloc = FindQueuedStream(form_key, &older)) != nullptr) {
+        g_form_shared[0].fetch_add(1, std::memory_order_relaxed);
+        g_form_shared[1].fetch_add(bytes, std::memory_order_relaxed);
+      }
+    }
     // banjo-nx (2026-10-23, batch 6, banjo_renut_kick_reuse): verify mode converts a kept stream again and compares.
     if (queued_alloc && older && banjo::renut_gpu::StoreCardsVerifyOn()) {
       static std::vector<u8> fresh;
@@ -8209,6 +8247,8 @@ bool BindStreams(const GuestDevice &device, const DrawCall &call, const ShaderRe
         g_stream_fills.push_back(fill);
         FillCensusNote(key, bytes);
         AddQueuedStream(key, alloc);
+        if (form_shared)
+          AddQueuedStream(form_key, alloc);
       }
     }
     const plume::RenderVertexBufferView view(alloc.ref, bytes);
@@ -11120,14 +11160,19 @@ std::string ParallelFillsReport() {
 }
 
 std::string WideFirstReport() {
-  if (!REXCVAR_GET(aw_renut_wide_first))
+  if (!REXCVAR_GET(aw_renut_wide_first) && !REXCVAR_GET(aw_renut_form_share))
     return {};
   const uint64_t made = g_wide_first[0].exchange(0, std::memory_order_relaxed),
                  found = g_wide_first[1].exchange(0, std::memory_order_relaxed),
-                 bytes = g_wide_first[2].exchange(0, std::memory_order_relaxed);
-  return fmt::format("narrow streams drawn from their wide copy (aw_renut_wide_first): {} whose wide copy was queued "
-                     "for them, {} that found it queued; {:.1f} MB of narrow copies not made; {} wide forms known",
-                     made, found, double(bytes) / 1048576.0, g_wide_partner_count);
+                 bytes = g_wide_first[2].exchange(0, std::memory_order_relaxed),
+                 shared = g_form_shared[0].exchange(0, std::memory_order_relaxed),
+                 shared_bytes = g_form_shared[1].exchange(0, std::memory_order_relaxed);
+  return fmt::format("streams drawn from another declaration's copy of the same form (aw_renut_form_share): {}, {:.1f} "
+                     "MB not converted again; narrow streams drawn from their wide copy (aw_renut_wide_first): {} "
+                     "whose wide copy was queued for them, {} that found it queued; {:.1f} MB of narrow copies not "
+                     "made; {} wide forms known",
+                     shared, double(shared_bytes) / 1048576.0, made, found, double(bytes) / 1048576.0,
+                     g_wide_partner_count);
 }
 
 void FlushVertexFillsLocked() {

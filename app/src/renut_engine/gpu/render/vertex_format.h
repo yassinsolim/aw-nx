@@ -93,6 +93,7 @@ struct HostVertexStream {
   u32 location_mask = 0;       // deadpool-nx: a bit for each element's location in this stream
   u32 guest_vertex_bytes = 0;  // deadpool-nx: the largest guest_offset + element size of one vertex
   std::vector<HostVertexElement> elements;
+  mutable uint64_t form_hash = 0;  // aw-nx (2026-12-01, aw_renut_form_share): render/draw.cpp StreamFormHash; 0 not made
 };
 
 // Host layout for a whole declaration. Elements whose usage has no host
