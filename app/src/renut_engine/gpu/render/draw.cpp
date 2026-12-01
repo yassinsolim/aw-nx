@@ -510,6 +510,17 @@ REXCVAR_DEFINE_INT32(banjo_renut_whole_over_cap_mb, 256, "Banjo/Enhancements",
                      "A whole-buffer copy may take the stream cache this far past banjo_renut_stream_cache_mb, so that "
                      "the range copies it replaces can go. The same picture. 0: refused at the limit like any other copy")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// aw-nx (2026-12-01): WholeRangeHeld's frames.
+REXCVAR_DEFINE_INT32(aw_renut_whole_stable_frames, 3, "Banjo/Enhancements",
+                     "A vertex buffer gets its whole-buffer copy only once it was also unwritten for this many "
+                     "frames (before: three kicks, which one split frame passes). Advanced Warfare writes its two "
+                     "skinned-vertex buffers in turn, a frame each, and every skinned model binds one from its own "
+                     "offset to the buffer's end: in Seoul's fall each such binding got a copy of up to 1.8 MB that "
+                     "the next frame's skinning made stale (1 to 3 GB converted and 2 GB hashed in 10 s on the "
+                     "console, the render thread 20 ms a frame). The same picture: such a draw converts its own "
+                     "range, as in the pod. 0: kicks alone")
+    .range(0, 600)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_renut_diag_fast_census, false, "Banjo/Diagnostics",
                     "Renut's renderer (2026-10-26, the record-time draw path's stage 1): every 10 s, what changed from "
                     "draw to draw (the recording's field bits, the chain's breaks, the float constant groups) and how "
@@ -1686,6 +1697,7 @@ private:
 
 struct CachedStream {
   uint64_t whole_seen = UINT64_MAX;  // banjo-nx (2026-10-26, stage 2): g_flush_serial its whole range was clean from
+  uint64_t whole_seen_frame = 0;     // aw-nx (2026-12-01): g_stream_cache_frame then (aw_renut_whole_stable_frames)
   uint64_t hash = 0;  // guest bytes at the last conversion, or of the copy
   u32 stable = 0;     // flushes in a row that converted the same bytes
   u32 drops = 0;      // copies dropped because the guest bytes changed
@@ -6659,11 +6671,19 @@ bool ProveIndexCopy(const IndexKey &key, CachedIndices &c) {
 }
 
 // Whether a whole range is due its copy: unwritten (the cards) since 'seen', kWholeStableFlushes kicks ago or more;
-// 'seen' restarts when it was written.
-bool WholeRangeHeld(const u8 *data, size_t bytes, uint64_t &seen) {
+// 'seen' restarts when it was written. aw-nx (2026-12-01): with 'seen_frame' (the vertex streams) also
+// aw_renut_whole_stable_frames frames ago or more.
+bool WholeRangeHeld(const u8 *data, size_t bytes, uint64_t &seen, uint64_t *seen_frame = nullptr) {
   if (seen == UINT64_MAX || !PagesClean(data, bytes, seen)) {
     seen = g_flush_serial;
+    if (seen_frame)
+      *seen_frame = g_stream_cache_frame;
     return false;
+  }
+  if (seen_frame) {
+    static const uint64_t frames = uint64_t(std::max(REXCVAR_GET(aw_renut_whole_stable_frames), 0));
+    if (g_stream_cache_frame < *seen_frame + frames)
+      return false;
   }
   return g_flush_serial >= seen + kWholeStableFlushes;
 }
@@ -6873,7 +6893,7 @@ CachedStream *WholeStreamCopy(const StreamKey &key, const HostVertexStream &hs) 
     WholeCensusNote(key, kWholeCensusDynamic, 0);
     return WholeMiss<CachedStream>(kWhyStreamDynamic);
   }
-  if (!WholeRangeHeld(key.guest, size_t(key.count) * key.stride, c.whole_seen)) {
+  if (!WholeRangeHeld(key.guest, size_t(key.count) * key.stride, c.whole_seen, &c.whole_seen_frame)) {
     WholeCensusNote(key, kWholeCensusWritten, 0);
     return WholeMiss<CachedStream>(kWhyStreamWritten);
   }
