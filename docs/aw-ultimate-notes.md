@@ -1220,6 +1220,10 @@ statements give.
   compiler may swap: the rule the console guard has had since 30 November); with NaN payloads the same and the
   payload. x86-64: plain inputs 0 different; 5 of 6,000 hostile calls differ in a NaN beyond that rule, not looked
   into.
+- **The guard on the console** (`22d88190g`: `-DSASRT_HOT_GUARD_FORMS=ON -DSASRT_HOT_IN_PLACE=OFF`,
+  `banjo_hot_guard_calls=4000 banjo_hot_guard_period=64`, `l60-guard`): `sub_825BB460` 12,558 calls compared with
+  the original's statements (registers and every stored byte), 0 not comparable, **0 differences**; over all copies
+  11.08 M calls compared, 0 differences (1,880 registers differing in a NaN's sign).
 - **On the console** the natives took every call: 61,000 to 78,000 kernel calls and 25 to 50 M vertices per 10 s,
   **0 declined**.
 
@@ -1259,3 +1263,7 @@ not measured here.
 | G3 shadows, G4 post | 1.35 ms of 22 at stock; no key makes the maps smaller. Post: the game's own composite, 4 ms at stock |
 | G6 per-draw GPU profile | Done at stock (SwitchRebase9); not in this mode |
 | G7 ZCULL, early depth, compression | On (`banjo_deko3d_zcull`, `_early_z`, `_depth_compression`) |
+
+On the console: `sdmc:/switch/aw-rebase/aw-rebase.nro` is `AW Rebase (test) switch build 22d88190 2026-12-01`,
+SHA-256 `3725239403e3dedb…493c3a4b16`, read back from the card (the same as `hw/builds/22d88190`). The player's
+settings file there was not touched.
