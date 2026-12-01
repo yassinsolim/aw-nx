@@ -430,7 +430,16 @@ void horizon::SetClocks()
     }
     else
     {
-        g_hocOpen = HasService("hoc:clk") && R_SUCCEEDED(smGetService(&g_hoc, "hoc:clk"));
+        // MW2_CLOCKS_NO_HOC=1, for a test only: the clkrst path of a console
+        // without Horizon-OC, on one with it. hoc-clk puts its own rates back
+        // on its next tick, and KeepClocks sets the game's again; a player
+        // never wants it.
+        const char* noHoc = std::getenv("MW2_CLOCKS_NO_HOC");
+        const bool skipHoc = noHoc && std::strcmp(noHoc, "1") == 0;
+        if (skipHoc)
+            LOGW("clocks: MW2_CLOCKS_NO_HOC=1 (a test): set through clkrst, as without Horizon-OC; hoc-clk, if it"
+                 " runs, puts its own back on its next tick");
+        g_hocOpen = !skipHoc && HasService("hoc:clk") && R_SUCCEEDED(smGetService(&g_hoc, "hoc:clk"));
         for (Clock& clock : g_clocks)
         {
             if (!clock.open) continue;
