@@ -44,6 +44,11 @@ static bool g_on = false;
 bool On() { return g_on; }
 std::atomic<uint64_t> g_calls{0}, g_vertices{0}, g_declined{0};
 }  // namespace banjo::hand::awskin
+// aw-nx (2026-12-01, aw_gpu_skin): no call is taken for the GPU here; the GPU's kernels are compared below.
+namespace banjo::awgpuskin {
+bool On() { return false; }
+bool Take(uint32_t, PPCContext&, uint8_t*) { return false; }
+}  // namespace banjo::awgpuskin
 
 #include "hot/n_825BB460.h"
 
@@ -211,6 +216,70 @@ uint32_t FirstDifferent(const uint8_t* a, const uint8_t* b, uint32_t count, bool
   return count;
 }
 
+// aw-nx (2026-12-01, aw_gpu_skin): the GPU's kernels (app/src/renut_engine/gpu/shaders/host/aw_skin_kernels.hlsli and
+// aw_skin_ops.hlsli, the text aw_skin_cs.hlsl includes) run here as C++ for one vertex at a time, from the same guest
+// memory, against what the natives wrote. A multiply-add and the reciprocal square root are this build's (fused and
+// the NEON estimate with the Switch build's definitions), so the results are the natives' bit for bit by the rule
+// above; on the GPU those two operations are the GPU's own.
+namespace shader {
+using uint = uint32_t;
+const uint8_t* g_mem = nullptr;
+float asfloat(uint v) { return std::bit_cast<float>(v); }
+uint asuint(float v) { return std::bit_cast<uint>(v); }
+float mad(float a, float b, float c) {
+  return std::bit_cast<float>(uint(simde_mm_cvtsi128_si32(simde_mm_castps_si128(
+      REX_VMADDFP(simde_mm_set1_ps(a), simde_mm_set1_ps(b), simde_mm_set1_ps(c))))));
+}
+float rsqrt(float a) {
+  return std::bit_cast<float>(uint(simde_mm_cvtsi128_si32(simde_mm_castps_si128(REX_VRSQRTEFP(simde_mm_set1_ps(a))))));
+}
+struct AwSkinIn {
+  uint sv0, sv1, sh0, sh1, sh2, sh3, sc0, sc1, sc2, sc3, ta0, ta1, ta2, ta3, tb0, tb1, tb2, tb3, blend, bones;
+};
+struct AwSkinOut {
+  uint x, y, z, w, p0, p1;
+};
+uint Be16(uint address) { return uint(g_mem[address]) << 8 | g_mem[address + 1]; }
+uint Be32(uint address) { return Be16(address) << 16 | Be16(address + 2); }
+uint AwWeight(AwSkinIn i, uint k) { return Be16(i.blend + k); }
+uint AwBone(AwSkinIn i, uint k, uint shift, uint row, uint lane) {
+  return Be32(((i.bones + (Be16(i.blend + k) >> shift) + row) & ~15u) + 4u * (3u - lane));
+}
+#define AW_PRECISE
+#define AW_MAD(a, b, c) mad(a, b, c)
+#include "../app/src/renut_engine/gpu/shaders/host/aw_skin_ops.hlsli"
+#include "../app/src/renut_engine/gpu/shaders/host/aw_skin_kernels.hlsli"
+
+// aw_skin_cs.hlsl's main for vertex `v` of a kernel call, the 24 guest bytes written to `out`.
+void Vertex(uint kind, uint src, uint stride, uint blend, uint scale, uint bones, uint v, uint8_t* out) {
+  const uint p = src + v * stride;
+  const uint word0 = Be32(p), word1 = Be32(p + 4);
+  AwSkinIn i;
+  i.sv0 = Be32(p + 12);
+  i.sv1 = Be32(p + 8);
+  i.sh0 = uint(int(word1 << 16) >> 16);
+  i.sh1 = uint(int(word1) >> 16);
+  i.sh2 = uint(int(word0 << 16) >> 16);
+  i.sh3 = uint(int(word0) >> 16);
+  i.sc0 = Be32(scale + 12);
+  i.sc1 = Be32(scale + 8);
+  i.sc2 = Be32(scale + 4);
+  i.sc3 = Be32(scale);
+  i.ta0 = Be32(0x843A35A0u + 12); i.ta1 = Be32(0x843A35A0u + 8); i.ta2 = Be32(0x843A35A0u + 4); i.ta3 = Be32(0x843A35A0u);
+  i.tb0 = Be32(0x843A3A40u + 12); i.tb1 = Be32(0x843A3A40u + 8); i.tb2 = Be32(0x843A3A40u + 4); i.tb3 = Be32(0x843A3A40u);
+  i.blend = blend + v * (2u + 4u * kind);
+  i.bones = bones;
+  const AwSkinOut o = kind == 0 ? AwSkin1(i) : kind == 1 ? AwSkin2(i) : kind == 2 ? AwSkin3(i) : AwSkin4(i);
+  const uint words[6] = {o.x, o.y, o.z, o.w, o.p0, o.p1};
+  for (int w = 0; w < 6; ++w) {
+    const uint be = __builtin_bswap32(words[w]);
+    memcpy(out + 4 * w, &be, 4);
+  }
+}
+}  // namespace shader
+bool g_shader_compare = false;
+uint64_t g_shader_vertices = 0, g_shader_different = 0;
+
 void Call(Pair& m, Stats& st, int mode) {
   // mode 0: plain bones; 1: hostile; 2: plain with the output not aligned; 3: NaN payloads
   uint32_t counts[4];
@@ -278,6 +347,47 @@ void Call(Pair& m, Stats& st, int mode) {
   const uint64_t mode_b = FloatMode();
   SetFloatMode(mode_before);
   st.native_calls += banjo::hand::awskin::g_calls.load() - before;
+  if (g_shader_compare) {
+    // The four kernel calls as sub_825BB460 makes them (its stride from the surface's flags, the scale on its stack:
+    // four copies of the surface's float), each vertex by the shader's kernels, in the mode the natives left. A
+    // kernel's loop works in pairs (the two-bone one in fours and a pair), so it writes up to one vertex past its
+    // count, and the two-bone one a vertex less for a count of 4n + 3: the vertices it does write are compared.
+    const uint8_t* const cpu = m.b.base + out;
+    std::vector<uint8_t> gpu(cpu, cpu + size_t(total) * 24);
+    uint8_t scale_bytes[16];
+    for (int k = 0; k < 4; ++k) memcpy(scale_bytes + 4 * k, m.b.base + kSurf + 136, 4);
+    memcpy(m.b.base + kStack - 2048, scale_bytes, 16);
+    shader::g_mem = m.b.base;
+    SetFloatMode(mode_b);
+    uint32_t done = 0, blend_at = blend;
+    for (uint32_t kind = 0; kind < 4; ++kind) {
+      const uint32_t n = counts[kind];
+      const uint32_t written = kind == 1 ? std::min(n, (n & ~3u) + ((n & 3u) ? 2u : 0u)) : n;
+      // A kernel whose output is not on a 16-byte line (an odd number of vertices before it) stores every pair from
+      // the line's start: 8 bytes early, over the packed words of the vertex before. Such a call is left to the CPU
+      // (aw_gpu_skin.cpp Take), and the packed words it writes over are not compared.
+      if (((out + done * 24) & 15u) == 0) {
+        for (uint32_t v = 0; v < written; ++v)
+          shader::Vertex(kind, src + done * stride, stride, blend_at, kStack - 2048, kind == 0 ? kMatrices : kQuats, v,
+                         gpu.data() + size_t(done + v) * 24);
+        g_shader_vertices += written;
+      }
+      done += n;
+      blend_at += n * (2 + 4 * kind);
+      if (done && done < total && ((out + done * 24) & 15u) == 8)
+        memcpy(gpu.data() + size_t(done) * 24 - 8, cpu + size_t(done) * 24 - 8, 8);
+    }
+    SetFloatMode(mode_before);
+    Stats ignored;
+    if (const uint32_t v = FirstDifferent(gpu.data(), cpu, total, mode == 3, ignored); v != total) {
+      if (g_shader_different++ < 8) {
+        printf("SHADER DIFFERENT vertex %u of %u:", v, total);
+        for (int w = 0; w < 6; ++w) printf(" %08X/%08X", Get32(gpu.data() + 24 * v + 4 * w), Get32(cpu + 24 * v + 4 * w));
+        printf(" (shader/native); counts %u %u %u %u, stride %u, mode %d\n", counts[0], counts[1], counts[2], counts[3],
+               stride, mode);
+      }
+    }
+  }
 
   bool same = mode_a == mode_b && memcmp(&ca.fpscr, &cb.fpscr, sizeof(ca.fpscr)) == 0;
   struct Span {
@@ -347,6 +457,7 @@ int main(int argc, char** argv) {
   static const char* const names[] = {"plain bones", "hostile floats", "output not aligned", "NaN payloads"};
   for (int mode = 0; mode < 4; ++mode) {
     Tables(m, true);
+    g_shader_compare = true;
     Stats st;
     const uint64_t d0 = banjo::hand::awskin::g_declined.load(), v0 = banjo::hand::awskin::g_vertices.load();
     for (uint64_t i = 0; i < (mode == 2 ? calls / 8 : calls); ++i) Call(m, st, mode);
@@ -362,6 +473,10 @@ int main(int argc, char** argv) {
       bad = 1;
     }
   }
+  g_shader_compare = false;
+  printf("the GPU's kernels (aw_skin_kernels.hlsli as C++) against the natives: %" PRIu64 " vertices, %" PRIu64
+         " calls different\n", g_shader_vertices, g_shader_different);
+  bad += g_shader_different != 0 || g_shader_vertices == 0;
   {  // other bytes in the tables: every call declined, the copies' results either way
     Tables(m, false);
     Stats st;

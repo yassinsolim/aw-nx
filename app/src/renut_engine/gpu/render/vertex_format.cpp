@@ -1007,6 +1007,34 @@ void ConvertVertices(const HostVertexStream &stream, const u8 *guest, u32 guest_
                   vertex_count, endian, host);
 }
 
+// aw-nx (2026-12-01, aw_gpu_skin): the forms FusedConvert takes, for the pass that writes them on the GPU.
+bool AwSkinFormOf(const HostVertexStream &stream, AwSkinForm &form) {
+  const u32 element_count = u32(stream.elements.size());
+  if (element_count < 1 || element_count > 3 || stream.host_stride != 16 * element_count)
+    return false;
+  const HostVertexElement &first = stream.elements[0];
+  if (first.conversion != ElementConversion::Copy32 || first.swap_halves || first.host_size != 16 ||
+      first.host_offset != 0 || first.guest_offset != 0)
+    return false;
+  form = AwSkinForm{};
+  form.host_stride = stream.host_stride;
+  for (u32 i = 1; i < element_count; ++i) {
+    const HostVertexElement &e = stream.elements[i];
+    const u8 *s = e.type.swizzle;
+    if (e.conversion != ElementConversion::ExpandFloat || e.type.format != k2_10_10_10 || e.host_offset != 16 * i ||
+        (e.guest_offset != 16 && e.guest_offset != 20) || s[0] != 0 || s[1] != 1 || s[2] != 2 ||
+        (s[3] != 3 && s[3] != 5))
+      return false;
+    const ComponentTables &t = PackedComponentTables();
+    form.packed[i - 1] = 1 + e.guest_offset / 4;
+    form.t10[i - 1] = t.b10[TableIndex(e.type)];
+    form.tw[i - 1] = s[3] == 3 ? t.b2[TableIndex(e.type)] : kFusedOnes;
+    form.key |= uint64_t(form.packed[i - 1] | TableIndex(e.type) << 4 | (s[3] == 3 ? 0x40u : 0u)) << (8 * i);
+  }
+  form.key |= element_count;
+  return true;
+}
+
 static void ConvertVerticesBody(const HostVertexElement *elements, u32 element_count, u32 host_stride_in,
                                 const u8 *guest, u32 guest_stride, u32 vertex_count, u32 endian, u8 *host);
 

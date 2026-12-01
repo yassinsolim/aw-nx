@@ -34,6 +34,7 @@
 #include <rex/hook.h>
 
 #include "renut_engine/gpu/banjo_renut_tuning.h"  // banjo-nx: CountFenceQuery
+#include "cpu/aw_gpu_skin.h"  // aw-nx (2026-12-01, aw_gpu_skin): SetRenderFrame
 #include "renut_engine/gpu/banjo_renut_checks.h"  // banjo-nx (package 27c): QueueKickFlush
 #include "renut_engine/gpu/banjo_renut_select.h"
 #if defined(__SWITCH__)
@@ -974,7 +975,7 @@ void D3DDevice_Swap_hook(u32 device_va, u32 front_buffer, u32 parameters) {
   // blur-nx (2026-11-17): the game frames the captures' video waits on (banjo_video_s) and the D3D census reads, counted
   // here rather than in the Present hook (hooks/draw.cpp, which ends in this hook through native::Swap): Blur swaps
   // without Present, so the count stayed 0 and the video never got its first frame (no file in any Ryujinx run).
-  g_banjo_game_frames.fetch_add(1, std::memory_order_relaxed);
+  const uint64_t game_frames = g_banjo_game_frames.fetch_add(1, std::memory_order_relaxed) + 1;
   rex::latency::NoteGuestSwap();  // banjo-nx (2026-10-19, input latency): the probe
   const uint64_t swap_ordinal = rex::latency::SwapCount();
   FlushDeferredVertices(device_va);
@@ -1021,7 +1022,8 @@ void D3DDevice_Swap_hook(u32 device_va, u32 front_buffer, u32 parameters) {
       for (int i = 0; i < 4; ++i)
         scaler[i] = i32(u32(p[i]));
   }
-  render_thread::QueueFrame([front_buffer, swap_ordinal, scaler] {
+  render_thread::QueueFrame([front_buffer, swap_ordinal, scaler, game_frames] {
+    banjo::awgpuskin::SetRenderFrame(game_frames);  // aw-nx (2026-12-01, aw_gpu_skin): the draws after are this frame's
     PresentImage image;
     {
       std::lock_guard lock(State().mutex);

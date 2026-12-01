@@ -1579,6 +1579,8 @@ void StatsGameFrame() {
     REXLOG_INFO("[renut] {}", fc);
   if (const std::string fv = ::renut::gpu::FusedVerifyReport(); !fv.empty())  // aw-nx (2026-11-30)
     REXLOG_INFO("[renut] {}", fv);
+  if (const std::string gs = ::renut::gpu::AwGpuSkinReport(); !gs.empty())  // aw-nx (2026-12-01, aw_gpu_skin)
+    REXLOG_INFO("{}", gs);
   if (const std::string pf = ::renut::gpu::ParallelFillsReport(); !pf.empty())  // aw-nx (2026-12-01)
     REXLOG_INFO("[renut] {}", pf);
   if (const std::string wf = ::renut::gpu::WideFirstReport(); !wf.empty())  // aw-nx (2026-12-01)

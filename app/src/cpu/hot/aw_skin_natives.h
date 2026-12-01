@@ -12,6 +12,14 @@ namespace banjo::hand::awskin {
 bool On();
 // The calls and vertices the natives took, and the calls they declined (the 10 s line of banjo_enhancements.cpp).
 extern std::atomic<uint64_t> g_calls, g_vertices, g_declined;
+}  // namespace banjo::hand::awskin
+// aw-nx (2026-12-01, aw_gpu_skin; app/src/cpu/aw_gpu_skin.cpp): a kernel call taken for the GPU (its inputs kept, the
+// vertices written by aw_skin_cs when a draw binds them); false: the call is the CPU's.
+namespace banjo::awgpuskin {
+bool On();
+bool Take(uint32_t kind, PPCContext& ctx, uint8_t* base);
+}  // namespace banjo::awgpuskin
+namespace banjo::hand::awskin {
 
 using V = simde__m128;   // one lane of four vertices
 using I = simde__m128i;
@@ -1196,6 +1204,7 @@ template <class S>
 namespace banjo::hand::n_825B9928 {
 template <class S>
 [[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
+  if (::banjo::awgpuskin::On() && ::banjo::awgpuskin::Take(0u, ctx, base)) return true;
   return ::banjo::hand::awskin::On() && ::banjo::hand::awskin::Skin_825B9928(ctx, base, s);
 }
 }  // namespace banjo::hand::n_825B9928
@@ -1203,6 +1212,7 @@ template <class S>
 namespace banjo::hand::n_825B9BD8 {
 template <class S>
 [[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
+  if (::banjo::awgpuskin::On() && ::banjo::awgpuskin::Take(1u, ctx, base)) return true;
   return ::banjo::hand::awskin::On() && ::banjo::hand::awskin::Skin_825B9BD8(ctx, base, s);
 }
 }  // namespace banjo::hand::n_825B9BD8
@@ -1210,6 +1220,7 @@ template <class S>
 namespace banjo::hand::n_825BA7E8 {
 template <class S>
 [[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
+  if (::banjo::awgpuskin::On() && ::banjo::awgpuskin::Take(2u, ctx, base)) return true;
   return ::banjo::hand::awskin::On() && ::banjo::hand::awskin::Skin_825BA7E8(ctx, base, s);
 }
 }  // namespace banjo::hand::n_825BA7E8
@@ -1217,6 +1228,7 @@ template <class S>
 namespace banjo::hand::n_825BAD60 {
 template <class S>
 [[gnu::always_inline]] inline bool Native(PPCContext& __restrict ctx, uint8_t* base, S& s) {
+  if (::banjo::awgpuskin::On() && ::banjo::awgpuskin::Take(3u, ctx, base)) return true;
   return ::banjo::hand::awskin::On() && ::banjo::hand::awskin::Skin_825BAD60(ctx, base, s);
 }
 }  // namespace banjo::hand::n_825BAD60

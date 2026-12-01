@@ -127,6 +127,17 @@ void ConvertVertices(const HostVertexElement *elements, u32 element_count, u32 h
 // aw-nx (2026-11-30, aw_renut_diag_convert_census): the 10 s line of the conversions by form; empty with the key off.
 std::string ConvertCensusReport();
 std::string FusedVerifyReport();  // aw-nx (2026-11-30, aw_renut_fused_convert_verify); empty with the key off
+// aw-nx (2026-12-01, aw_gpu_skin): a stream that is a float4 position (guest offset 0) alone or followed by one or two
+// 2:10:10:10 elements at guest offsets 16 and 20 (the forms Advanced Warfare draws its skinned models with): what
+// aw_skin_cs needs to write its host vertices. false: another form.
+struct AwSkinForm {
+  u32 host_stride = 0;
+  u32 packed[2] = {};            // 0, or 1 + the guest word the element at host offset 16 * (i + 1) decodes
+  const float *t10[2] = {};      // 1,024 floats: a 10-bit field's value
+  const float *tw[2] = {};       // 4 floats: the two-bit field's (ones where the declaration fixes w at 1)
+  uint64_t key = 0;              // equal for equal forms
+};
+bool AwSkinFormOf(const HostVertexStream &stream, AwSkinForm &form);
 
 const char *UsageSemantic(u8 usage);
 bool VertexInputLocation(u8 usage, u8 usage_index, u32 &location);  // deadpool-nx

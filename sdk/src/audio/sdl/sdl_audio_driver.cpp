@@ -150,8 +150,30 @@ bool SDLAudioDriver::Initialize() {
   sdl_stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &desired_spec,
                                           SDLCallback, this);
   if (!sdl_stream_) {
-    REXAPU_ERROR("SDL_OpenAudioDeviceStream() failed: {}", SDL_GetError());
-    return false;
+    // aw-nx (2026-12-01): a PC with no playback endpoint at all (a test machine with nothing plugged in). The
+    // registration failed, and Advanced Warfare then calls a null pointer at its start. The driver runs without a
+    // device instead: a thread takes the queued frames at the frame rate and asks for the next, nothing is heard.
+    REXAPU_ERROR("SDL_OpenAudioDeviceStream() failed: {}; no device: the frames are dropped at their rate",
+                 SDL_GetError());
+    active_pump_ = true;
+    pump_ = std::thread([this]() {
+      using Clock = std::chrono::steady_clock;
+      const auto interval = std::chrono::nanoseconds(1'000'000'000ll * channel_samples_ / frame_frequency_);
+      auto deadline = Clock::now() + interval;
+      while (active_pump_.load(std::memory_order_relaxed)) {
+        std::this_thread::sleep_until(deadline);
+        deadline = std::max(deadline + interval, Clock::now() - 4 * interval);
+        {
+          std::unique_lock<std::mutex> guard(frames_mutex_);
+          if (!frames_queued_.empty()) {
+            frames_unused_.push(frames_queued_.front());
+            frames_queued_.pop();
+          }
+        }
+        semaphore_->Release(1, nullptr);
+      }
+    });
+    return true;
   }
 
   SDL_AudioDeviceID sdl_device = SDL_GetAudioStreamDevice(sdl_stream_);

@@ -306,6 +306,13 @@ REXCVAR_DEFINE_INT32(switch_core_trace_ms, 2500, "Banjo/Enhancements", "Switch: 
 REXCVAR_DEFINE_INT32(switch_core_trace_us, 1000, "Banjo/Enhancements",
                      "Switch: the core trace's window (250-20000 us; each window wakes a sampler on every core)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// aw-nx (2026-12-01, SwitchSkinning): read by name by the SDK's profiler thread (switch_perf.cpp, Core3ProbeMain).
+REXCVAR_DEFINE_STRING(switch_core3_probe, "", "Banjo/Enhancements",
+                      "Switch, a measurement: seconds after the start (comma-separated) at which a thread pinned to "
+                      "core 3 spins 120 ms at each priority from 0x3B up to 0x1C and logs/rex/rex_core3_probe.txt "
+                      "gets the part it ran (the rest went to threads above that priority) and the running "
+                      "processes' program ids. The game loses core 3 for about two seconds each time. Empty: off")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // aw-nx (2026-11-30): the campaign's job worker (sub_825E1AB0) calls this from the pass that found no job and starts
 // over at once (tools/aw_worker_spin.py puts the call there).
 REXCVAR_DEFINE_BOOL(aw_worker_spin_yield, true, "Banjo/Enhancements",

@@ -59,6 +59,7 @@ extern "C" char *fake_heap_end;  // libnx: the end of the malloc heap
 #include "renut_engine/gpu/backend/video_internal.h"
 #include "renut_engine/gpu/backend/render_thread.h"  // aw-nx (2026-11-29): FramesDone / FramesQueued (the readbacks)
 #include "renut_engine/gpu/banjo_renut_tuning.h"
+#include "cpu/aw_gpu_skin.h"  // aw-nx (2026-12-01, aw_gpu_skin)
 #include "renut_engine/gpu/sasrt_gpu_round.h"  // sasrt-nx (2026-11-08): the GPU round
 #include "renut_engine/gpu/ultimate.h"
 // renut-ultimate: the host shaders this file makes itself (sasrt-nx's 16-bit fixed-point resolve).
@@ -639,7 +640,9 @@ REXCVAR_DEFINE_BOOL(aw_renut_form_share, false, "Banjo/Enhancements",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DECLARE(bool, banjo_renut_neon_compare);  // banjo-nx (2026-10-20, from sa2-nx): backend/queued.cpp
 REXCVAR_DECLARE(bool, aw_renut_diag_convert_census);  // aw-nx (2026-11-30): render/vertex_format.cpp
+#if defined(PLUME_DEKO3D)  // (aw_gpu_skin's PC build: the key is defined with the deko3d back end only)
 REXCVAR_DECLARE(bool, asura_deko3d_vtx_state_dedupe);  // aw-nx (2026-12-01): banjo_renut_deko3d.cpp (WideFirstOn)
+#endif
 
 namespace renut::gpu {
 
@@ -8024,7 +8027,11 @@ std::atomic<uint64_t> g_wide_first[3];  // narrow binds of a wide copy made for 
 bool WideFirstOn() {
   // The narrow pass binds the wide copy's stride: deko3d takes a bind's stride only with asura_deko3d_vtx_state_dedupe
   // (the pipeline's otherwise), so the key does nothing without it.
+#if defined(PLUME_DEKO3D)
   static const bool on = REXCVAR_GET(aw_renut_wide_first) && REXCVAR_GET(asura_deko3d_vtx_state_dedupe);
+#else
+  static const bool on = false;
+#endif
   return on;
 }
 inline bool WideFirstLead(const HostVertexElement &e) {
@@ -10686,6 +10693,566 @@ bool ConvertExportedStreamsLocked(VideoState &s, const GuestDevice &device, cons
   return true;
 }
 
+// aw-nx (2026-12-01, aw_gpu_skin): Advanced Warfare's skinned vertices from the GPU (cpu/aw_gpu_skin.h keeps the
+// game's kernel calls as groups; shaders/host/aw_skin_cs.hlsl writes their host vertices).
+//
+// A draw whose vertex stream starts at a fresh group's address takes that stream from here. The first such draw of a
+// frame with a given vertex layout (the depth and shadow passes' position alone, the lit passes' position and two
+// normals) has ONE compute pass write every fresh group of the game's buffer in that layout (a batch): a pass and its
+// two waits a layout a frame, not a pass a model. The host vertices mirror the guest buffer: a group whose guest
+// vertices would start `d` bytes into the batch's range has its host vertices at d * f (f = 1 for a 16-byte host
+// vertex, 2 for 32 or 48), so a draw's stream is found from its address alone.
+//
+// Which groups are a draw's buffer's: the game fills two buffers in turn, and every skinned draw binds one from its
+// own offset to the buffer's end, so the fetch constant's end names the buffer; a batch takes the fresh groups
+// between the end below (the other buffer's) and its own. The groups of the scene before and after are fresh too
+// (aw_gpu_skin.h) but lie in the other buffer.
+namespace awskin {
+
+constexpr u32 kMaxGroups = 4096;
+constexpr u32 kGroupWords = 16;                 // AwSkinGroupWords: a group in the frame's data
+constexpr uint64_t kModelsCap = 64u << 20;      // the models' data starts again from nothing beyond this
+constexpr uint64_t kDestCap = 48u << 20;        // a batch of more host bytes is refused
+
+struct Batch {
+  u32 end = 0;                 // the buffer's end (the draw's fetch constant)
+  uint64_t form = 0;
+  u32 lo = 0, hi = 0;          // the guest range its groups cover
+  u32 factor = 1, host_stride = 0;
+  const plume::RenderBuffer *dest = nullptr;
+  uint64_t dest_offset = 0, dest_bytes = 0;
+  u32 slot = 0;
+  std::vector<uint64_t> members;  // its groups' numbers, sorted
+};
+struct Model {
+  u32 stride = 0, count = 0, kind = 0, sig = 0;
+  u32 src_offset = 0, blend_offset = 0;
+};
+struct BoneCopy {
+  u32 bytes = 0, offset = 0;
+};
+// aw_gpu_skin_verify: a batch's host vertices as the CPU's skinning and conversion give them, and the copy of the
+// GPU's to compare when the slot's lists have finished.
+struct Check {
+  std::unique_ptr<plume::RenderBuffer> readback;
+  std::vector<u8> expected;
+  std::vector<std::pair<u32, u32>> runs;  // offset in the batch's host bytes, vertices
+  u32 host_stride = 0;
+};
+
+std::vector<Batch> g_batches;
+std::unordered_map<uint64_t, Model> g_models;
+std::unordered_map<uint64_t, BoneCopy> g_bone_copies[kFramesInFlight];
+std::vector<Check> g_checks[kFramesInFlight];
+u8 *g_frame_map[kFramesInFlight] = {};
+u8 *g_models_map = nullptr;
+// Off deko3d (the PC's D3D12 and Vulkan: a CPU-written buffer cannot be bound for unordered access there) the frame's
+// data and the models' are written into memory of ours and copied to a GPU buffer through the upload ring before the
+// pass (Flush); on deko3d the buffers themselves are mapped.
+struct Staged {
+  std::vector<u8> shadow;
+  uint64_t flushed = 0;
+};
+Staged g_frame_staged[kFramesInFlight], g_models_staged;
+u32 g_ends[4] = {};
+u32 g_end_count = 0;
+bool g_ends_many = false;
+banjo::awgpuskin::Group g_groups[kMaxGroups];
+// The 10 s line's.
+struct Stats {
+  uint64_t batches = 0, groups = 0, vertices = 0, draws = 0, again = 0, other_form = 0, other_stream = 0, inside = 0,
+           refused = 0, model_bytes = 0, bone_bytes = 0, checked = 0, bad_position = 0, bad_packed = 0, off_packed = 0,
+           nan = 0;
+  double worst = 0.0;
+} g_stats;
+
+bool Mapped(std::unique_ptr<plume::RenderBuffer> &buffer, uint64_t &capacity, u8 *&map, uint64_t size,
+            const char *name, Staged &staged) {
+  if (buffer && capacity >= size && map)
+    return true;
+  map = nullptr;
+  if (IsDeko3D()) {
+    if (!EnsureBuffer(buffer, capacity, size, plume::RenderBufferDesc::UploadBuffer(0, StorageBufferFlags()), name))
+      return false;
+    map = static_cast<u8 *>(buffer->map());
+    return map != nullptr;
+  }
+  if (!EnsureBuffer(buffer, capacity, size, plume::RenderBufferDesc::DefaultBuffer(0, StorageBufferFlags()), name))
+    return false;
+  staged.shadow.resize(size_t(capacity));
+  staged.flushed = 0;
+  map = staged.shadow.data();
+  return true;
+}
+
+// The bytes written since the last pass, to the GPU buffer (nothing to do on deko3d).
+bool Flush(plume::RenderCommandList *cmd, plume::RenderBuffer *buffer, Staged &staged, const u8 *map, uint64_t used) {
+  if (IsDeko3D() || staged.flushed >= used)
+    return true;
+  cmd->barriers(plume::RenderBarrierStage::COPY, plume::RenderBufferBarrier(buffer, plume::RenderBufferAccess::WRITE));
+  while (staged.flushed < used) {
+    const u32 bytes = u32(std::min<uint64_t>(used - staged.flushed, 1u << 20));
+    UploadAllocation piece = Video::UploadsLocked().Allocate(bytes, 256);
+    if (!piece)
+      return false;
+    std::memcpy(piece.cpu, map + staged.flushed, bytes);
+    cmd->copyBufferRegion(plume::RenderBufferReference(buffer, staged.flushed), piece.ref, bytes);
+    staged.flushed += bytes;
+  }
+  cmd->barriers(plume::RenderBarrierStage::COMPUTE, plume::RenderBufferBarrier(buffer, plume::RenderBufferAccess::WRITE));
+  return true;
+}
+
+uint64_t Align(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1); }
+
+// A model's vertices and blend records in the models' buffer (guest bytes), copied on its first group.
+bool ModelOf(VideoState &s, const banjo::awgpuskin::Group &g, Model &out) {
+  const uint64_t key = uint64_t(g.src) << 32 | g.blend;
+  if (auto it = g_models.find(key); it != g_models.end()) {
+    const Model &m = it->second;
+    if (m.stride == g.stride && m.count >= g.count && m.kind == g.kind && m.sig == g.sig) {
+      out = m;
+      return true;
+    }
+  }
+  const u32 record = 2u + 4u * g.kind;
+  const uint64_t src_bytes = Align(uint64_t(g.count - 1) * g.stride + 16, 16);
+  const uint64_t blend_bytes = Align(uint64_t(g.count) * record + 4, 16);
+  const u8 *src = GuestPtr<const u8>(g.src), *blend = GuestPtr<const u8>(g.blend);
+  if (!src || !blend)
+    return false;
+  if (!s.aw_skin_models || s.aw_skin_models_used + src_bytes + blend_bytes > s.aw_skin_models_capacity) {
+    // None yet, or full: a larger buffer (at the cap a new one of the same size), and every model is copied again as
+    // it is drawn. The passes recorded so far keep the old buffer until their slot is done.
+    uint64_t want = std::max<uint64_t>(s.aw_skin_models_capacity + 1, 8u << 20);
+    if (s.aw_skin_models && s.aw_skin_models_capacity >= kModelsCap) {
+      want = s.aw_skin_models_capacity;
+      Video::RetireLocked(std::move(s.aw_skin_models));
+      s.aw_skin_models_capacity = 0;
+    }
+    g_models_map = nullptr;
+    if (!Mapped(s.aw_skin_models, s.aw_skin_models_capacity, g_models_map, want, "aw skin models", g_models_staged))
+      return false;
+    s.aw_skin_models_used = 0;
+    g_models.clear();
+    if (src_bytes + blend_bytes > s.aw_skin_models_capacity)
+      return false;
+  }
+  Model m;
+  m.stride = g.stride;
+  m.count = g.count;
+  m.kind = g.kind;
+  m.sig = g.sig;
+  m.src_offset = u32(s.aw_skin_models_used);
+  std::memcpy(g_models_map + m.src_offset, src, size_t(uint64_t(g.count - 1) * g.stride + 16));
+  m.blend_offset = u32(s.aw_skin_models_used + src_bytes);
+  std::memcpy(g_models_map + m.blend_offset, blend, size_t(uint64_t(g.count) * record));
+  s.aw_skin_models_used += src_bytes + blend_bytes;
+  g_stats.model_bytes += src_bytes + blend_bytes;
+  g_models[key] = m;
+  out = m;
+  return true;
+}
+
+// The buffer's end a draw gives, remembered; the range of the buffer it ends: from the nearest end below.
+u32 RangeLow(u32 end) {
+  bool known = false;
+  u32 below = 0;
+  for (u32 i = 0; i < g_end_count; ++i) {
+    known |= g_ends[i] == end;
+    if (g_ends[i] < end)
+      below = std::max(below, g_ends[i]);
+  }
+  if (!known) {
+    if (g_end_count < std::size(g_ends)) {
+      g_ends[g_end_count++] = end;
+      RGPU_INFO("[aw] aw_gpu_skin: a skinned vertex buffer ends at {:08X} ({} known)", end, g_end_count);
+    } else if (!g_ends_many) {
+      g_ends_many = true;
+      RGPU_WARN("[aw] aw_gpu_skin: more than {} buffer ends ({:08X}): a batch takes every fresh group", g_end_count,
+                end);
+    }
+  }
+  return g_ends_many ? 0u : below;
+}
+
+// Writes the fresh groups of [low, end) in `form` (a compute pass, recorded now: before the draw's framebuffer is
+// bound) and returns their batch, or null.
+const Batch *MakeBatch(VideoState &s, u32 low, u32 end, const AwSkinForm &form, const HostVertexStream &hs) {
+  using banjo::awgpuskin::Group;
+  const u32 slot = s.frame;
+  const u32 count = banjo::awgpuskin::Collect(low, g_ends_many ? 0xFFFFFFFFu : end, g_groups, kMaxGroups);
+  if (!count)
+    return nullptr;
+  const u32 factor = form.host_stride > 24 ? 2u : 1u;
+  // The groups' models first: a full models' buffer starts again, and then every group of this batch is copied anew.
+  static Model models[kMaxGroups];
+  static bool usable[kMaxGroups];
+  for (u32 pass = 0; pass < 2; ++pass) {
+    const plume::RenderBuffer *before = s.aw_skin_models.get();
+    for (u32 i = 0; i < count; ++i)
+      usable[i] = ModelOf(s, g_groups[i], models[i]);
+    if (pass == 1 || !before || s.aw_skin_models.get() == before)
+      break;
+  }
+  u32 lo = 0xFFFFFFFFu, hi = 0;
+  uint64_t bone_room = 0, workgroups = 0;
+  for (u32 i = 0; i < count; ++i) {
+    const Group &g = g_groups[i];
+    lo = std::min(lo, g.out);
+    hi = std::max(hi, g.out + g.count * 24u);
+    bone_room += Align(g.bone_bytes, 16);
+    workgroups += (g.count + 63u) / 64u;
+  }
+  const uint64_t dest_bytes = Align(uint64_t(hi - lo) * factor + form.host_stride, 256);
+  if (dest_bytes > kDestCap) {
+    ++g_stats.refused;
+    return nullptr;
+  }
+  // The frame's data, in one piece of the slot's buffer: bones, groups, map, decode tables.
+  const uint64_t need = Align(bone_room, 256) + Align(uint64_t(count) * kGroupWords * 4, 256) +
+                        Align(workgroups * 4, 256) + Align(2 * 4112, 256) + 256;
+  {
+    const plume::RenderBuffer *before = s.aw_skin_frame[slot].get();
+    if (!Mapped(s.aw_skin_frame[slot], s.aw_skin_frame_capacity[slot], g_frame_map[slot],
+                s.aw_skin_frame_used[slot] + need, "aw skin frame data", g_frame_staged[slot]))
+      return nullptr;
+    if (s.aw_skin_frame[slot].get() != before) {
+      s.aw_skin_frame_used[slot] = 0;
+      g_bone_copies[slot].clear();
+    }
+  }
+  {
+    const plume::RenderBuffer *before = s.aw_skin_dest[slot].get();
+    if (!EnsureBuffer(s.aw_skin_dest[slot], s.aw_skin_dest_capacity[slot], s.aw_skin_dest_used[slot] + dest_bytes,
+                      plume::RenderBufferDesc::DefaultBuffer(0, StorageBufferFlags() | plume::RenderBufferFlag::VERTEX),
+                      "aw skin vertices"))
+      return nullptr;
+    if (s.aw_skin_dest[slot].get() != before)
+      s.aw_skin_dest_used[slot] = 0;
+  }
+  u8 *const frame = g_frame_map[slot];
+  uint64_t &used = s.aw_skin_frame_used[slot];
+  const bool verify = banjo::awgpuskin::Verify();
+  Check check;
+  if (verify) {
+    check.expected.assign(size_t(dest_bytes), 0);
+    check.host_stride = form.host_stride;
+  }
+
+  // The groups' records; a group whose model or bones cannot be had is left out (its vertices stay unwritten).
+  std::vector<u32> records;
+  std::vector<u32> map;
+  records.reserve(size_t(count) * kGroupWords);
+  map.reserve(size_t(workgroups));
+  Batch batch;
+  batch.members.reserve(count);
+  uint64_t vertices = 0;
+  u32 kept = 0;
+  for (u32 i = 0; i < count; ++i) {
+    const Group &g = g_groups[i];
+    if (!usable[i]) {
+      ++g_stats.refused;
+      continue;
+    }
+    BoneCopy &copy = g_bone_copies[slot][g.bone_pos];
+    if (copy.bytes < g.bone_bytes) {
+      const u8 *bytes = banjo::awgpuskin::BoneBytes(g);
+      if (!bytes) {
+        ++g_stats.refused;
+        continue;
+      }
+      copy.bytes = g.bone_bytes;
+      copy.offset = u32(used);
+      std::memcpy(frame + used, bytes, g.bone_bytes);
+      used += Align(g.bone_bytes, 16);
+      g_stats.bone_bytes += g.bone_bytes;
+    }
+    const u32 dest_rel = (g.out - lo) * factor;
+    u32 words[kGroupWords] = {g.kind | g.stride << 8, g.count,       models[i].src_offset,
+                              models[i].blend_offset, g.bones,       copy.offset - g.bone_first,
+                              dest_rel,               u32(map.size())};
+    std::memcpy(&words[8], g.scale, 16);
+    records.insert(records.end(), words, words + kGroupWords);
+    map.insert(map.end(), (g.count + 63u) / 64u, kept);
+    batch.members.push_back(g.pos);
+    vertices += g.count;
+    ++kept;
+    if (verify) {
+      // The CPU skinned too: its 24-byte vertices at the group's address, converted as a draw would have them.
+      if (const u8 *guest = GuestPhysicalPtr<const u8>(g.out)) {
+        ConvertVertices(hs, guest, 24, g.count, 2, check.expected.data() + dest_rel);
+        check.runs.emplace_back(dest_rel, g.count);
+      }
+    }
+  }
+  if (!kept)
+    return nullptr;
+  std::sort(batch.members.begin(), batch.members.end());
+  used = Align(used, 256);
+  AwSkinPush push{};
+  push.groups = u32(used);
+  std::memcpy(frame + used, records.data(), records.size() * 4);
+  used += Align(records.size() * 4, 256);
+  push.map = u32(used);
+  std::memcpy(frame + used, map.data(), map.size() * 4);
+  used += Align(map.size() * 4, 256);
+  push.decode = u32(used);
+  for (u32 e = 0; e < 2; ++e) {
+    if (!form.packed[e])
+      continue;
+    std::memcpy(frame + used + e * 4112, form.t10[e], 4096);
+    std::memcpy(frame + used + e * 4112 + 4096, form.tw[e], 16);
+  }
+  used += Align(2 * 4112, 256);
+  push.threads = u32(map.size()) * 64u;
+  push.dest_offset = u32(s.aw_skin_dest_used[slot]);
+  push.host_stride = form.host_stride;
+  push.packed[0] = form.packed[0];
+  push.packed[1] = form.packed[1];
+  // The game's two run-time tables the kernels read as operands (lane 0 is the last word, as lvx gives it).
+  const u8 *ta = GuestPtr<const u8>(0x843A35A0u), *tb = GuestPtr<const u8>(0x843A3A40u);
+  if (!ta || !tb)
+    return nullptr;
+  for (u32 lane = 0; lane < 4; ++lane) {
+    u32 a, b;
+    std::memcpy(&a, ta + 4 * (3 - lane), 4);
+    std::memcpy(&b, tb + 4 * (3 - lane), 4);
+    push.ta[lane] = std::byteswap(a);
+    push.tb[lane] = std::byteswap(b);
+  }
+
+  plume::RenderBuffer *const dest = s.aw_skin_dest[slot].get();
+  const plume::RenderBuffer *buffers[kAwSkinBuffers] = {s.aw_skin_frame[slot].get(), s.aw_skin_models.get(), dest};
+  std::unique_ptr<plume::RenderDescriptorSet> &set = s.aw_skin_set[slot];
+  if (!set || std::memcmp(buffers, s.aw_skin_set_buffers[slot], sizeof(buffers)) != 0) {
+    if (set)
+      Video::RetireLocked(std::move(set));  // passes recorded before still use it
+    set = detail::CreateAwSkinSet(s);
+    if (!set)
+      return nullptr;
+    for (u32 i = 0; i < kAwSkinBuffers; ++i)
+      set->setBuffer(i, const_cast<plume::RenderBuffer *>(buffers[i]));
+    std::memcpy(s.aw_skin_set_buffers[slot], buffers, sizeof(buffers));
+  }
+  plume::RenderCommandList *cmd = s.command_list;
+  static const uint32_t kProfileLabel = gpu_profile::Label("aw skinning");
+  gpu_profile::Mark(s, kProfileLabel);
+  if (!Flush(cmd, s.aw_skin_frame[slot].get(), g_frame_staged[slot], frame, used) ||
+      !Flush(cmd, s.aw_skin_models.get(), g_models_staged, g_models_map, s.aw_skin_models_used))
+    return nullptr;
+  cmd->barriers(plume::RenderBarrierStage::COMPUTE, plume::RenderBufferBarrier(dest, plume::RenderBufferAccess::WRITE));
+  cmd->setComputePipelineLayout(s.aw_skin_layout.get());
+  cmd->setPipeline(s.aw_skin_pipeline.get());
+  cmd->setComputeDescriptorSet(set.get(), 0);
+  cmd->setComputePushConstants(0, &push, 0, sizeof(push));
+  cmd->dispatch(u32(map.size()), 1, 1);
+  if (verify) {
+    check.readback = s.device->createBuffer(plume::RenderBufferDesc::ReadbackBuffer(dest_bytes));
+    if (check.readback) {
+      cmd->barriers(plume::RenderBarrierStage::COPY, plume::RenderBufferBarrier(dest, plume::RenderBufferAccess::READ));
+      cmd->copyBufferRegion(plume::RenderBufferReference(check.readback.get()),
+                            plume::RenderBufferReference(dest, push.dest_offset), dest_bytes);
+      g_checks[slot].push_back(std::move(check));
+    }
+  }
+  cmd->barriers(plume::RenderBarrierStage::GRAPHICS, plume::RenderBufferBarrier(dest, plume::RenderBufferAccess::READ));
+  // The compute pipeline replaced the graphics one, and the barriers end any render pass (as
+  // ConvertExportedStreamsLocked).
+  g_bound.pipeline = nullptr;
+  g_bound.framebuffer = nullptr;
+
+  batch.end = end;
+  batch.form = form.key;
+  batch.lo = lo;
+  batch.hi = hi;
+  batch.factor = factor;
+  batch.host_stride = form.host_stride;
+  batch.dest = dest;
+  batch.dest_offset = push.dest_offset;
+  batch.dest_bytes = dest_bytes;
+  batch.slot = slot;
+  s.aw_skin_dest_used[slot] += dest_bytes;
+  ++g_stats.batches;
+  g_stats.groups += kept;
+  g_stats.vertices += vertices;
+  // The batch of the same buffer and form before it (a group came after it was made) is replaced.
+  for (Batch &b : g_batches) {
+    if (b.end == end && b.form == form.key) {
+      b = std::move(batch);
+      ++g_stats.again;
+      return &b;
+    }
+  }
+  g_batches.push_back(std::move(batch));
+  return &g_batches.back();
+}
+
+// aw_gpu_skin_verify: the GPU's vertices of a finished slot against the CPU's. A position within 1e-4 of its size
+// (or 1e-3 absolute); a packed component within one step of its 10 bits (the GPU's multiply-add and reciprocal
+// square root round on their own: a value at a step's edge lands on either side).
+void RunChecks(u32 slot) {
+  for (Check &c : g_checks[slot]) {
+    const u8 *gpu = static_cast<const u8 *>(c.readback->map());
+    if (!gpu)
+      continue;
+    for (const auto &[offset, count] : c.runs) {
+      for (u32 v = 0; v < count; ++v) {
+        const u8 *a = gpu + offset + size_t(v) * c.host_stride, *b = c.expected.data() + offset + size_t(v) * c.host_stride;
+        ++g_stats.checked;
+        if (std::memcmp(a, b, c.host_stride) == 0)
+          continue;
+        float x[12], y[12];
+        std::memcpy(x, a, c.host_stride);
+        std::memcpy(y, b, c.host_stride);
+        // A vertex with a NaN in its position (a bone the game left unset: nothing of it is drawn as a shape) is not
+        // compared further: its normals come from the same NaN, and which NaN an operation gives is the machine's.
+        if (std::isnan(y[0]) || std::isnan(y[1]) || std::isnan(y[2]) || std::isnan(y[3])) {
+          ++g_stats.nan;
+          continue;
+        }
+        bool bad = false;
+        for (u32 k = 0; k < 4; ++k) {
+          const double d = std::fabs(double(x[k]) - double(y[k]));
+          if (!(d <= 1e-3 || d <= 1e-4 * std::fabs(double(y[k]))))
+            bad = true;
+          else
+            g_stats.worst = std::max(g_stats.worst, d / std::max(1.0, std::fabs(double(y[k]))));
+        }
+        g_stats.bad_position += bad;
+        bool off = false, wrong = false;  // (not "far": a macro of the Windows headers)
+        for (u32 k = 4; k < c.host_stride / 4; ++k) {
+          const double d = std::fabs(double(x[k]) - double(y[k]));
+          off |= d != 0.0;
+          wrong |= !(d <= 1.01 / 511.0);
+        }
+        g_stats.off_packed += off && !wrong;
+        g_stats.bad_packed += wrong;
+        if ((bad || wrong) && g_stats.bad_position + g_stats.bad_packed <= 8)
+          RGPU_WARN("[aw] aw_gpu_skin_verify: a vertex differs: GPU {} {} {} {} | CPU {} {} {} {}; packed GPU {} {} {} | "
+                    "CPU {} {} {}", x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3], c.host_stride > 16 ? x[4] : 0.f,
+                    c.host_stride > 16 ? x[5] : 0.f, c.host_stride > 16 ? x[6] : 0.f, c.host_stride > 16 ? y[4] : 0.f,
+                    c.host_stride > 16 ? y[5] : 0.f, c.host_stride > 16 ? y[6] : 0.f);
+      }
+    }
+    c.readback->unmap();
+  }
+  g_checks[slot].clear();
+}
+
+}  // namespace awskin
+
+// Whether one of the device's vertex streams starts at a fresh group (FastDrawLocked sends such a draw the full way).
+bool AwGpuSkinDraw(const GuestDevice &device, u32 used_mask) {
+  if (!banjo::awgpuskin::On()) [[likely]]
+    return false;
+  u32 lo, hi;
+  banjo::awgpuskin::Window(lo, hi);
+  for (u32 left = used_mask; left; left &= left - 1) {
+    const u32 stream = u32(std::countr_zero(left));
+    const u32 base = device.VertexFetchWord(d3d::kFirstVertexFetchIndex + d3d::StreamFetchIndex(stream), 0) & ~3u;
+    if (base < lo || base >= hi)
+      continue;
+    banjo::awgpuskin::Group group;
+    if (banjo::awgpuskin::Find(base, group))
+      return true;
+  }
+  return false;
+}
+
+// The draw's streams that are fresh groups' vertices, from the GPU's (their batch made on its first draw). false:
+// such a stream cannot be had (the draw is dropped: the CPU did not write it).
+bool AwGpuSkinStreamsLocked(VideoState &s, const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs,
+                            const u32 *shader_strides, const VertexDeclarationRecord &declaration, const Geometry &g,
+                            GpuStreams &out) {
+  using namespace awskin;
+  u32 lo, hi;
+  banjo::awgpuskin::Window(lo, hi);
+  for (u32 left = declaration.layout.used_mask; left; left &= left - 1) {
+    const u32 stream = u32(std::countr_zero(left));
+    if (stream == 0 && call.up_vertices)
+      continue;
+    const u32 fetch_index = d3d::kFirstVertexFetchIndex + d3d::StreamFetchIndex(stream);
+    const u32 base = device.VertexFetchWord(fetch_index, 0) & ~3u;
+    const u32 size = device.VertexFetchWord(fetch_index, 1) & 0x3FFFFFCu;
+    if (base < lo || base >= hi)
+      continue;
+    banjo::awgpuskin::Group group;
+    if (!banjo::awgpuskin::Find(base, group)) {
+      ++g_stats.inside;  // inside the groups' addresses and not a group's start: the CPU's vertices (or none)
+      continue;
+    }
+    const HostVertexStream &hs = declaration.layout.streams[stream];
+    const StreamSource src = GetStreamSource(device, call, vs, shader_strides, stream);
+    AwSkinForm form;
+    if (src.stride != 24 || src.endian != 2) {
+      ++g_stats.other_stream;
+      return false;
+    }
+    if (!AwSkinFormOf(hs, form)) {
+      ++g_stats.other_form;
+      return false;
+    }
+    const u32 end = base + size;
+    const Batch *batch = nullptr;
+    for (const Batch &b : g_batches) {
+      if (b.end == end && b.form == form.key && b.slot == s.frame && base >= b.lo && base < b.hi &&
+          std::binary_search(b.members.begin(), b.members.end(), group.pos)) {
+        batch = &b;
+        break;
+      }
+    }
+    if (!batch) {
+      const u32 low = RangeLow(end);
+      batch = MakeBatch(s, low, end, form, hs);
+      if (!batch || base < batch->lo || !std::binary_search(batch->members.begin(), batch->members.end(), group.pos)) {
+        ++g_stats.refused;
+        return false;
+      }
+    }
+    const uint64_t offset = uint64_t(base - batch->lo) * batch->factor + uint64_t(g.first_vertex) * form.host_stride;
+    const uint64_t bytes = uint64_t(g.vertex_range) * form.host_stride;
+    if (!bytes || offset + bytes > batch->dest_bytes) {
+      ++g_stats.refused;
+      return false;
+    }
+    out.ref[stream] = plume::RenderBufferReference(batch->dest, batch->dest_offset + offset);
+    out.bytes[stream] = u32(bytes);
+    ++g_stats.draws;
+  }
+  return true;
+}
+
+// A slot's lists have finished: its batches, bone copies and checks.
+void AwGpuSkinSlotDone(VideoState &s, u32 slot) {
+  using namespace awskin;
+  if (!banjo::awgpuskin::KeyOn())
+    return;
+  RunChecks(slot);
+  std::erase_if(g_batches, [slot](const Batch &b) { return b.slot == slot; });
+  g_bone_copies[slot].clear();
+  s.aw_skin_frame_used[slot] = 0;
+  g_frame_staged[slot].flushed = 0;
+  s.aw_skin_dest_used[slot] = 0;
+}
+
+std::string AwGpuSkinRenderLine() {
+  using namespace awskin;
+  const Stats t = std::exchange(g_stats, Stats{});
+  std::string line = fmt::format(
+      "{} passes ({} made again), {} groups, {} vertices; {} draws' streams from them; left to the other paths: {} "
+      "streams inside the groups' addresses that start no group; dropped: {} draws of another stride or endian, {} of "
+      "another form, {} refused (no batch, model or bones); copied: models {:.2f} MB, bones {:.2f} MB",
+      t.batches, t.again, t.groups, t.vertices, t.draws, t.inside, t.other_stream, t.other_form, t.refused,
+      double(t.model_bytes) / 1048576.0, double(t.bone_bytes) / 1048576.0);
+  if (banjo::awgpuskin::Verify())
+    line += fmt::format(" | verify: {} vertices compared ({} more with a NaN position, not compared), {} positions "
+                        "and {} vertices' packed components over the tolerance, {} vertices with a packed component "
+                        "one step off; largest position difference within it {:.3g} of the value (or of 1)",
+                        t.checked - t.nan, t.nan, t.bad_position, t.bad_packed, t.off_packed, t.worst);
+  return line;
+}
+
 // Stands in for a null vertex declaration: the vertex shader fetches its data
 // by address (vfetchMemory), and any input it declares reads the zero stream.
 VertexDeclarationRecord &NoDeclaration() {
@@ -12589,6 +13156,8 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
   const GuestDevice device(device_state);
   if (!device.valid())
     return FastMiss(kFastNoState);
+  if (AwGpuSkinDraw(device, 0xFFFFu))  // aw-nx (2026-12-01, aw_gpu_skin): its streams come from a compute pass
+    return FastMiss(kFastSpecial);
 
   // banjo-nx (2026-10-28, host packets): this state's packet, when one holds (its first lines came an op ago). The slot
   // gets this draw's answers at the end when it has none for this state, or stale ones. A/B 65's off half neither takes
@@ -16631,8 +17200,11 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   u32 tessellation[4] = {};
   // banjo-nx (2026-10-26, API-level stage 2): from whole-buffer copies when every stream and the indices have one.
   CachedStream *whole_copies[kMaxVertexStreams] = {};
-  const bool whole = WholeGeometryLocked(device, call, *vs, shader_strides, declaration->layout,
-                                         declaration->layout_hash, geometry, whole_copies);
+  // aw-nx (2026-12-01, aw_gpu_skin): a draw of the GPU's skinned vertices takes its own range of them (no whole copy
+  // of guest bytes the CPU did not write).
+  const bool aw_skin = AwGpuSkinDraw(device, declaration->layout.used_mask);
+  const bool whole = !aw_skin && WholeGeometryLocked(device, call, *vs, shader_strides, declaration->layout,
+                                                     declaration->layout_hash, geometry, whole_copies);
   whole_seq = whole ? index_hint.seq : 0;  // banjo-nx (2026-10-26, stage 4): see likely_whole
   if (whole) {
     ++g_whole_draws;
@@ -16663,8 +17235,10 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   for (u32 i = 0; i < prefetch_stream_count; ++i)
     g_stream_memo.PrefetchSlot(prefetch_streams[i]);
   GpuStreams gpu_streams;
-  if (!whole && !ConvertExportedStreamsLocked(s, device, call, *vs, shader_strides, *declaration, geometry,
-                                              gpu_streams)) {
+  if (!whole && (!ConvertExportedStreamsLocked(s, device, call, *vs, shader_strides, *declaration, geometry,
+                                               gpu_streams) ||
+                 (aw_skin && !AwGpuSkinStreamsLocked(s, device, call, *vs, shader_strides, *declaration, geometry,
+                                                     gpu_streams)))) {
     ++g_dropped_draws[kDropStreams];
     return false;
   }
@@ -17386,11 +17960,21 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   return true;
 }
 
+// aw-nx (2026-12-01, aw_gpu_skin): the 10 s line (the game side's counts and the renderer's); empty with the key off.
+std::string AwGpuSkinReport() {
+  if (!banjo::awgpuskin::KeyOn())
+    return {};
+  return fmt::format("[aw] GPU skinning (aw_gpu_skin{}): {} | {}", banjo::awgpuskin::On() ? "" : ", not ready",
+                     banjo::awgpuskin::Report(), AwGpuSkinRenderLine());
+}
+
 namespace detail {
 
 void ReleaseCacheCopiesLocked(uint32_t slot) {
   g_copy_pool.ReleaseSlot(slot);
 }
+
+void AwGpuSkinSlotDoneLocked(uint32_t slot) { AwGpuSkinSlotDone(State(), slot); }
 
 // sasrt-nx (2026-10-30, sasrt_renut_resolve_readback): Renut's resolves stay on the GPU, but a game's CPU may read one: Sonic
 // Transformed's average scene luminance, resolved into a 1x1 k_32_FLOAT texture and locked by the tone mapper. With nothing

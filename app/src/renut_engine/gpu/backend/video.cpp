@@ -37,6 +37,7 @@
 #include "renut_engine/gpu/backend/render_thread.h"
 #include "renut_engine/gpu/backend/video_internal.h"
 #include "renut_engine/gpu/banjo_renut_tuning.h"
+#include "cpu/aw_gpu_skin.h"  // aw-nx (2026-12-01, aw_gpu_skin)
 #include "renut_engine/gpu/ultimate.h"  // ilomilo-nx (2026-11-25): IlomiloGsNoClipOn
 #include "renut_engine/gpu/banjo_renut_record.h"  // banjo-nx (package 28b): banjo_renut_record_worker
 #include "renut_engine/gpu/render/surfaces.h"  // banjo-nx (2026-10-28): NoteGpuFrameForDynamicResolution
@@ -58,6 +59,7 @@
 #include "host_shaders/point_sprite_noclip_gs.spirv.h"    // ilomilo-nx (2026-11-25)
 #include "host_shaders/stream_convert_cs.spirv.h"
 #include "host_shaders/fetch_copy_cs.spirv.h"  // sasrt-nx (2026-11-08)
+#include "host_shaders/aw_skin_cs.spirv.h"  // aw-nx (2026-12-01, aw_gpu_skin)
 #include "host_shaders/texel_readback_cs.spirv.h"  // sasrt-nx (2026-11-08)
 #include "host_shaders/target_readback_cs.spirv.h"
 #include "host_shaders/texture_mip_ps.spirv.h"
@@ -85,6 +87,7 @@
 #include "host_shaders/point_sprite_noclip_gs.deko3d.h"    // ilomilo-nx (2026-11-25)
 #include "host_shaders/stream_convert_cs.deko3d.h"
 #include "host_shaders/fetch_copy_cs.deko3d.h"  // sasrt-nx (2026-11-08)
+#include "host_shaders/aw_skin_cs.deko3d.h"  // aw-nx (2026-12-01, aw_gpu_skin)
 #include "host_shaders/texel_readback_cs.deko3d.h"  // sasrt-nx (2026-11-08)
 #include "host_shaders/target_readback_cs.deko3d.h"
 #include "host_shaders/texture_mip_ps.deko3d.h"
@@ -113,6 +116,7 @@
 #include "host_shaders/point_sprite_noclip_gs.dxil.h"    // ilomilo-nx (2026-11-25)
 #include "host_shaders/stream_convert_cs.dxil.h"
 #include "host_shaders/fetch_copy_cs.dxil.h"  // sasrt-nx (2026-11-08)
+#include "host_shaders/aw_skin_cs.dxil.h"  // aw-nx (2026-12-01, aw_gpu_skin)
 #include "host_shaders/texel_readback_cs.dxil.h"  // sasrt-nx (2026-11-08)
 #include "host_shaders/target_readback_cs.dxil.h"
 #include "host_shaders/texture_mip_ps.dxil.h"
@@ -558,6 +562,35 @@ void BuildFetchCopyPipeline(VideoState &s) {
   s.fetch_copy_pipeline->setName("sasrt fetch copy");
 }
 
+// aw-nx (2026-12-01, aw_gpu_skin): see shaders/host/aw_skin_cs.hlsl. Built only with the key; without the pipeline the
+// CPU skins (banjo::awgpuskin::SetReady).
+plume::RenderDescriptorSetBuilder AwSkinSetBuilder() {
+  plume::RenderDescriptorSetBuilder buffers;
+  buffers.begin();
+  buffers.addReadWriteByteAddressBuffer(0, kAwSkinBuffers);  // u0, space0
+  buffers.end();
+  return buffers;
+}
+
+void BuildAwSkinPipeline(VideoState &s) {
+  if (!banjo::awgpuskin::KeyOn())
+    return;
+  plume::RenderPipelineLayoutBuilder layout;
+  layout.begin(false, false);
+  layout.addDescriptorSet(AwSkinSetBuilder());
+  layout.addPushConstant(0, 1, sizeof(AwSkinPush), plume::RenderShaderStageFlag::COMPUTE);
+  layout.end();
+  s.aw_skin_layout = layout.create(s.device.get());
+  s.aw_skin_cs = CreateHostShader(s.device.get(), RENUT_HOST_SHADER(aw_skin_cs), "aw_skin_cs");
+  if (s.aw_skin_layout && s.aw_skin_cs) {
+    s.aw_skin_pipeline = s.device->createComputePipeline(
+        plume::RenderComputePipelineDesc(s.aw_skin_layout.get(), s.aw_skin_cs.get(), 64, 1, 1));
+  }
+  if (s.aw_skin_pipeline)
+    s.aw_skin_pipeline->setName("aw skin");
+  banjo::awgpuskin::SetReady(s.aw_skin_pipeline != nullptr);
+}
+
 // See shaders/host/target_readback_cs.hlsl.
 plume::RenderDescriptorSetBuilder TargetReadbackSetBuilder() {
   plume::RenderDescriptorSetBuilder buffers;
@@ -617,6 +650,10 @@ std::unique_ptr<plume::RenderDescriptorSet> CreateStreamConvertSet(VideoState &s
 
 std::unique_ptr<plume::RenderDescriptorSet> CreateFetchCopySet(VideoState &s) {
   return FetchCopySetBuilder().create(s.device.get());
+}
+
+std::unique_ptr<plume::RenderDescriptorSet> CreateAwSkinSet(VideoState &s) {
+  return AwSkinSetBuilder().create(s.device.get());
 }
 
 std::unique_ptr<plume::RenderDescriptorSet> CreateTargetReadbackSet(VideoState &s) {
@@ -685,6 +722,7 @@ void DrainSlot(VideoState &s, uint32_t slot) {
   s.retired_sets[slot].clear();
   ReleaseCacheCopiesLocked(slot);
   s.exported_streams_used[slot] = 0;
+  AwGpuSkinSlotDoneLocked(slot);  // aw-nx (2026-12-01, aw_gpu_skin; draw.cpp)
   s.gpu_fetch_data_used[slot] = 0;
   s.memexport_scratch_used[slot] = 0;
   for (uint32_t index : s.retired_texture_slots[slot]) {
@@ -1329,6 +1367,7 @@ bool Video::CreateHostDevice() {
   BuildRectangleListShader(s);
   BuildStreamConvertPipeline(s);
   BuildFetchCopyPipeline(s);  // sasrt-nx (2026-11-08)
+  BuildAwSkinPipeline(s);  // aw-nx (2026-12-01, aw_gpu_skin)
   BuildTargetReadbackPipeline(s);
   // Optional: without it, scaled resolve destinations keep one level.
   s.texture_mip_ps =

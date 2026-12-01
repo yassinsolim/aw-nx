@@ -250,6 +250,8 @@ set(RENUT_SOURCES
     src/me/banjo_renderdoc.cpp
     # On/off switches and the startup summary of every performance enhancement (src/cpu/banjo_enhancements.h).
     src/cpu/banjo_enhancements.cpp
+    # aw-nx (2026-12-01, aw_gpu_skin): the skinning kernel calls kept for the GPU (src/cpu/aw_gpu_skin.h).
+    src/cpu/aw_gpu_skin.cpp
     # sa2-nx's CPU rounds: the PC side of the post-codegen self-checks and the censuses (empty on the Switch), and
     # the start-up check of every instruction form that only one processor has.
     src/cpu/banjo_codegen_checks.cpp

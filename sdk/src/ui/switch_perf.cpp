@@ -1518,6 +1518,72 @@ FpcrCost MeasureFpcrCost(u64 tick_freq) {
   return out;
 }
 
+// aw-nx (2026-12-01, SwitchSkinning): switch_core3_probe, who takes core 3 from the game. The core trace says another
+// process ran there half the time, not which: the kernel names no other process's thread (svcGetLastThreadInfo
+// answers "unknown thread") and gives no other process's CPU time. What a process can measure is how much of core 3
+// the threads ABOVE a priority take: a thread of ours pinned there spins for a moment at each priority in turn, and
+// the part of that moment it did not run went to threads of a better (or, by turns, the same) priority, the system's
+// and the homebrew modules' alike (a module's main thread priority is in its NPDM). At the seconds listed, written
+// to logs/rex/rex_core3_probe.txt with the running processes' program ids (pm:info). A measurement: the game loses
+// core 3 for the two seconds it takes. Nothing is stopped or changed outside this process.
+struct Core3Probe {
+  Thread thread;
+  std::vector<u64> times;  // seconds after the start
+  u64 tick_freq = 0;
+  u64 start = 0;
+};
+Core3Probe g_core3_probe;
+
+void Core3ProbeMain(void*) {
+  Core3Probe& p = g_core3_probe;
+  char path[256];
+  std::snprintf(path, sizeof(path), "%srex_core3_probe.txt", RexSwitchLogDir());
+  static const u8 kPriorities[] = {0x3B, 0x38, 0x34, 0x30, 0x2F, 0x2E, 0x2D, 0x2C, 0x2B, 0x2A,
+                                   0x28, 0x26, 0x24, 0x22, 0x20, 0x1E, 0x1C};
+  bool listed = false;
+  for (const u64 at : p.times) {
+    while ((armGetSystemTick() - p.start) / p.tick_freq < at) __real_svcSleepThread(200000000ull);
+    FILE* f = std::fopen(path, "a");
+    if (!f) return;
+    if (!listed) {
+      listed = true;
+      u64 pids[256];
+      s32 n = 0;
+      const Result rc = svcGetProcessList(&n, pids, 256);
+      const Result pi = pminfoInitialize();
+      std::fprintf(f, "processes: rc 0x%x, %d; pm:info 0x%x\n", rc, n, pi);
+      for (s32 i = 0; i < n && R_SUCCEEDED(rc) && R_SUCCEEDED(pi); ++i) {
+        u64 program = 0;
+        if (R_SUCCEEDED(pminfoGetProgramId(&program, pids[i])))
+          std::fprintf(f, "P %" PRIu64 " %016" PRIx64 "\n", pids[i], program);
+      }
+      if (R_SUCCEEDED(pi)) pminfoExit();
+    }
+    std::fprintf(f, "probe at %" PRIu64 " s (priority: ran %% of the moment, core 3 idle %%)\n", at);
+    for (const u8 priority : kPriorities) {
+      const Result rc = svcSetThreadPriority(CUR_THREAD_HANDLE, priority);
+      if (R_FAILED(rc)) {
+        std::fprintf(f, "Q 0x%02X not allowed (0x%x)\n", priority, rc);
+        continue;
+      }
+      u64 cpu0 = 0, cpu1 = 0, idle0 = 0, idle1 = 0;
+      svcGetInfo(&idle0, InfoType_IdleTickCount, INVALID_HANDLE, 3);
+      svcGetInfo(&cpu0, InfoType_ThreadTickCount, CUR_THREAD_HANDLE, u64(-1));
+      const u64 t0 = armGetSystemTick(), span = p.tick_freq * 120 / 1000;
+      volatile u64 spin = 0;
+      while (armGetSystemTick() - t0 < span) spin = spin + 1;
+      const u64 t1 = armGetSystemTick();
+      svcGetInfo(&cpu1, InfoType_ThreadTickCount, CUR_THREAD_HANDLE, u64(-1));
+      svcGetInfo(&idle1, InfoType_IdleTickCount, INVALID_HANDLE, 3);
+      std::fprintf(f, "Q 0x%02X %.1f %.1f\n", priority, 100.0 * double(cpu1 - cpu0) / double(t1 - t0),
+                   100.0 * double(idle1 - idle0) / double(t1 - t0));
+      svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3B);
+      __real_svcSleepThread(30000000ull);  // the game gets the core back between the steps
+    }
+    std::fclose(f);
+  }
+}
+
 // aw-nx (2026-12-01, SwitchCores): switch_core_trace, where each core's time goes inside a frame. The 10 s report
 // says how much CPU a thread had, not when, nor on which core, nor what the frame waited for. A burst (the times of
 // switch_core_trace, seconds after the start; switch_core_trace_ms long) records:
@@ -1791,6 +1857,24 @@ void ProfilerMain(void*) {
   const u64 ct_us = u64(key_int("switch_core_trace_us", 250, 20000, 1000));
   size_t ct_next = 0;
   u64 ct_until = 0;
+  // aw-nx (2026-12-01): switch_core3_probe = "150,200" (seconds after the start): Core3ProbeMain.
+  {
+    const std::string list = rex::cvar::GetFlagByName("switch_core3_probe");
+    for (size_t at = 0; at < list.size();) {
+      size_t end = list.find(',', at);
+      if (end == std::string::npos) end = list.size();
+      const long v = std::strtol(list.substr(at, end - at).c_str(), nullptr, 10);
+      if (v > 0) g_core3_probe.times.push_back(u64(v));
+      at = end + 1;
+    }
+    std::sort(g_core3_probe.times.begin(), g_core3_probe.times.end());
+    if (!g_core3_probe.times.empty()) {
+      g_core3_probe.tick_freq = armGetSystemTickFreq();
+      g_core3_probe.start = armGetSystemTick();
+      if (R_SUCCEEDED(__real_threadCreate(&g_core3_probe.thread, Core3ProbeMain, nullptr, nullptr, 0x8000, 0x3B, 3)))
+        threadStart(&g_core3_probe.thread);
+    }
+  }
 
   u64 counters_last[kCounterCount]{};
   for (unsigned i = 0; i < kCounterCount; ++i) {

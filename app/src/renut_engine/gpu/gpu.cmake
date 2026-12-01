@@ -342,6 +342,7 @@ function(renut_gpu_setup TARGET)
     renut_host_shader(${TARGET} point_sprite_noclip_gs gs_6_0 point_sprite_gs.hlsl)
     renut_host_shader(${TARGET} stream_convert_cs cs_6_0)
     renut_host_shader(${TARGET} fetch_copy_cs cs_6_0)  # sasrt-nx (2026-11-08, sasrt_gpu_fetch_copy_compute)
+    renut_host_shader(${TARGET} aw_skin_cs cs_6_0)  # aw-nx (2026-12-01, aw_gpu_skin)
     renut_host_shader(${TARGET} texel_readback_cs cs_6_0)  # sasrt-nx (2026-11-08, sasrt_gpu_texel_readback_compute)
     renut_host_shader(${TARGET} target_readback_cs cs_6_0)
 

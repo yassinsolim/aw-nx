@@ -93,6 +93,21 @@ struct FetchCopyPush {
 };
 static_assert(sizeof(FetchCopyPush) == 16);
 constexpr uint32_t kFetchCopyBuffers = 4;
+// aw-nx (2026-12-01, aw_gpu_skin): matches AwSkinPush in shaders/host/aw_skin_cs.hlsl; its set: the frame's data, the
+// models' vertices and blend records, the host vertices. A group there is 16 words (AwSkinGroupWords in draw.cpp).
+struct AwSkinPush {
+  uint32_t groups;
+  uint32_t map;
+  uint32_t threads;
+  uint32_t dest_offset;
+  uint32_t host_stride;
+  uint32_t packed[2];
+  uint32_t decode;
+  uint32_t ta[4];
+  uint32_t tb[4];
+};
+static_assert(sizeof(AwSkinPush) == 64);
+constexpr uint32_t kAwSkinBuffers = 3;
 // stream_convert_cs: the export buffers of the slots come first in its set.
 constexpr uint32_t kStreamConvertBuffers = kFramesInFlight + 1;
 constexpr uint32_t kStreamConvertMaxStrideWords = 255;
@@ -295,6 +310,23 @@ struct VideoState {
   std::unique_ptr<plume::RenderBuffer> exported_streams[kFramesInFlight];
   uint64_t exported_streams_capacity[kFramesInFlight] = {};
   uint64_t exported_streams_used[kFramesInFlight] = {};
+  // aw-nx (2026-12-01, aw_gpu_skin; draw.cpp AwGpuSkinStreamsLocked): the skinning pass. Per slot: the frame's data
+  // (CPU-written: groups, maps, bones, decode tables) and the host vertices; the models' vertices and blend records
+  // (CPU-written once a model) for all slots. A set is replaced, never rewritten, when its buffers change.
+  std::unique_ptr<plume::RenderPipelineLayout> aw_skin_layout;
+  std::unique_ptr<plume::RenderShader> aw_skin_cs;
+  std::unique_ptr<plume::RenderPipeline> aw_skin_pipeline;
+  std::unique_ptr<plume::RenderDescriptorSet> aw_skin_set[kFramesInFlight];
+  const plume::RenderBuffer *aw_skin_set_buffers[kFramesInFlight][kAwSkinBuffers] = {};
+  std::unique_ptr<plume::RenderBuffer> aw_skin_frame[kFramesInFlight];
+  uint64_t aw_skin_frame_capacity[kFramesInFlight] = {};
+  uint64_t aw_skin_frame_used[kFramesInFlight] = {};
+  std::unique_ptr<plume::RenderBuffer> aw_skin_dest[kFramesInFlight];
+  uint64_t aw_skin_dest_capacity[kFramesInFlight] = {};
+  uint64_t aw_skin_dest_used[kFramesInFlight] = {};
+  std::unique_ptr<plume::RenderBuffer> aw_skin_models;
+  uint64_t aw_skin_models_capacity = 0;
+  uint64_t aw_skin_models_used = 0;
   // Vertex fetch data (vfetchMemory / vfetchBound) some of whose buffers are
   // copied from export windows on the GPU (UploadVertexFetchData).
   std::unique_ptr<plume::RenderBuffer> gpu_fetch_data[kFramesInFlight];

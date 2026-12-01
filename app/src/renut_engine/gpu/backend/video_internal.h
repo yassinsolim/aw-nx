@@ -52,11 +52,15 @@ void CompleteMemExportsLocked(uint32_t slot);
 // Once a slot's lists have finished: the cached vertex and index copies freed
 // while it recorded can be reused (draw.cpp).
 void ReleaseCacheCopiesLocked(uint32_t slot);
+// aw-nx (2026-12-01, aw_gpu_skin): the slot's skinning passes, their data and (aw_gpu_skin_verify) their checks.
+void AwGpuSkinSlotDoneLocked(uint32_t slot);
 
 // A new descriptor set for stream_convert_cs (its buffers unset).
 std::unique_ptr<plume::RenderDescriptorSet> CreateStreamConvertSet(VideoState &s);
 // sasrt-nx (2026-11-08): a new descriptor set for fetch_copy_cs (its buffers unset).
 std::unique_ptr<plume::RenderDescriptorSet> CreateFetchCopySet(VideoState &s);
+// aw-nx (2026-12-01, aw_gpu_skin): a new descriptor set for aw_skin_cs (its buffers unset).
+std::unique_ptr<plume::RenderDescriptorSet> CreateAwSkinSet(VideoState &s);
 // A new descriptor set for target_readback_cs's words buffer (unset).
 std::unique_ptr<plume::RenderDescriptorSet> CreateTargetReadbackSet(VideoState &s);
 // Right after the current list begins / before it ends: its GPU timestamps.
