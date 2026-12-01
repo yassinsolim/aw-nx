@@ -522,6 +522,7 @@ std::string WholeBuffersReport();
 std::string ConvertReuseReport();  // banjo-nx (2026-10-26, banjo_renut_convert_reuse)
 std::string FillCensusReport();  // aw-nx (2026-11-30, aw_renut_diag_convert_census)
 std::string ParallelFillsReport();  // aw-nx (2026-12-01, aw_renut_parallel_fills_kb); empty with the key off
+std::string WideFirstReport();  // aw-nx (2026-12-01, aw_renut_wide_first); empty with the key off
 
 // Once per guest Swap: ages the converted vertex stream cache and drops the
 // streams no draw has read for a while.

@@ -531,6 +531,17 @@ REXCVAR_DEFINE_INT32(aw_renut_parallel_fills_kb, 0, "Banjo/Enhancements",
                      "vertices of one range. 0: the render thread alone")
     .range(0, 65536)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// aw-nx (2026-12-01): WideFirst.
+REXCVAR_DEFINE_BOOL(aw_renut_wide_first, false, "Banjo/Enhancements",
+                    "A range of vertices drawn through a declaration that reads its float4 position alone (the depth "
+                    "and shadow passes of Advanced Warfare's skinned models: a 16-byte host vertex) is converted once "
+                    "through the wider declaration the lit passes read the same vertices with (the position first, "
+                    "then the packed normals: 32 or 48 bytes), and both draw from that one copy, the narrow pass "
+                    "with the wide copy's stride. The console's census of Seoul's pod: 740 MB of 3,300 MB converted "
+                    "in 10 s were such second copies. The same vertices: the position's bytes are converted by the "
+                    "same step at the same place of each host vertex. Only for ranges converted at every kick (no "
+                    "cache entry); a range no wide pass draws costs the wider copy")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_renut_diag_fast_census, false, "Banjo/Diagnostics",
                     "Renut's renderer (2026-10-26, the record-time draw path's stage 1): every 10 s, what changed from "
                     "draw to draw (the recording's field bits, the chain's breaks, the float constant groups) and how "
@@ -622,6 +633,7 @@ REXCVAR_DEFINE_BOOL(banjo_renut_diag_edram_carry_always, false, "Banjo/Renut",
 
 REXCVAR_DECLARE(bool, banjo_renut_neon_compare);  // banjo-nx (2026-10-20, from sa2-nx): backend/queued.cpp
 REXCVAR_DECLARE(bool, aw_renut_diag_convert_census);  // aw-nx (2026-11-30): render/vertex_format.cpp
+REXCVAR_DECLARE(bool, asura_deko3d_vtx_state_dedupe);  // aw-nx (2026-12-01): banjo_renut_deko3d.cpp (WideFirstOn)
 
 namespace renut::gpu {
 
@@ -7968,6 +7980,58 @@ void FillCensusNote(const StreamKey &key, u32 bytes) {
   }
 }
 
+// aw-nx (2026-12-01, aw_renut_wide_first): the wide declarations seen for a guest stream form (its slot, guest stride,
+// endian mode and where the float4 lies in the guest vertex), the last one first. A narrow stream is one float4 copied
+// to a 16-byte host vertex; a wide one starts with the same and holds one or two more elements.
+struct WidePartner {
+  u32 stream = 0, guest_stride = 0, endian = 0, guest_offset = 0;
+  uint64_t layout_hash = 0;
+  u32 host_stride = 0, element_count = 0;
+  HostVertexElement elements[3];
+};
+constexpr u32 kWidePartners = 8;
+WidePartner g_wide_partners[kWidePartners];
+u32 g_wide_partner_count = 0;
+std::atomic<uint64_t> g_wide_first[3];  // narrow binds of a wide copy made for them, of one found, their bytes not made
+bool WideFirstOn() {
+  // The narrow pass binds the wide copy's stride: deko3d takes a bind's stride only with asura_deko3d_vtx_state_dedupe
+  // (the pipeline's otherwise), so the key does nothing without it.
+  static const bool on = REXCVAR_GET(aw_renut_wide_first) && REXCVAR_GET(asura_deko3d_vtx_state_dedupe);
+  return on;
+}
+inline bool WideFirstLead(const HostVertexElement &e) {
+  return e.conversion == ElementConversion::Copy32 && !e.swap_halves && e.host_size == 16 && e.host_offset == 0;
+}
+const WidePartner *WidePartnerFor(u32 stream, const StreamSource &src, const HostVertexElement &lead) {
+  for (u32 i = 0; i < g_wide_partner_count; ++i) {
+    const WidePartner &w = g_wide_partners[i];
+    if (w.stream == stream && w.guest_stride == src.stride && w.endian == src.endian &&
+        w.guest_offset == lead.guest_offset)
+      return &w;
+  }
+  return nullptr;
+}
+void WidePartnerNote(u32 stream, const StreamSource &src, const HostVertexStream &hs, uint64_t layout_hash) {
+  const HostVertexElement &lead = hs.elements[0];
+  WidePartner *w = const_cast<WidePartner *>(WidePartnerFor(stream, src, lead));
+  if (w && w->layout_hash == layout_hash)
+    return;
+  if (!w) {
+    if (g_wide_partner_count == kWidePartners)
+      return;
+    w = &g_wide_partners[g_wide_partner_count++];
+  }
+  w->stream = stream;
+  w->guest_stride = src.stride;
+  w->endian = src.endian;
+  w->guest_offset = lead.guest_offset;
+  w->layout_hash = layout_hash;
+  w->host_stride = hs.host_stride;
+  w->element_count = u32(hs.elements.size());
+  for (u32 i = 0; i < w->element_count; ++i)
+    w->elements[i] = hs.elements[i];
+}
+
 // banjo-nx (2026-10-23, batch 6): 'sources' (or null), the used streams' sources as DrawStreamKeys made them for the
 // draw (GetStreamSource ran twice a stream).
 bool BindStreams(const GuestDevice &device, const DrawCall &call, const ShaderRecord &vs,
@@ -8055,6 +8119,51 @@ bool BindStreams(const GuestDevice &device, const DrawCall &call, const ShaderRe
             stream, hs.host_stride,
             g.per_instance ? plume::RenderInputSlotClassification::PER_INSTANCE_DATA
                            : plume::RenderInputSlotClassification::PER_VERTEX_DATA);
+        BindHashed(cmd, view, slot);
+        continue;
+      }
+    }
+    // aw-nx (2026-12-01, aw_renut_wide_first): a narrow stream converted at every kick draws from the wide copy of
+    // its vertices: the one a wide pass queued, or one queued here for the wide pass to find.
+    if (WideFirstOn() && queued && !cached && src.stride && !src.held && !hs.elements.empty() &&
+        WideFirstLead(hs.elements[0])) {
+      const size_t elements = hs.elements.size();
+      if (elements >= 2 && elements <= 3 && hs.host_stride == 16 * elements) {
+        WidePartnerNote(stream, src, hs, layout_hash);
+      } else if (const WidePartner *w = elements == 1 && hs.host_stride == 16
+                                            ? WidePartnerFor(stream, src, hs.elements[0])
+                                            : nullptr;
+                 w && !FindQueuedStream(key)) {
+        StreamKey wide_key = key;
+        wide_key.layout_hash = w->layout_hash;
+        const u32 wide_bytes = count * w->host_stride;
+        const UploadAllocation *found = FindQueuedStream(wide_key);
+        const UploadAllocation wide = found ? *found : Video::UploadsLocked().Allocate(wide_bytes, 16);
+        if (!wide)
+          return false;
+        if (!found) {
+          PendingStreamFill fill;
+          fill.host_stride = w->host_stride;
+          fill.first_element = u32(g_fill_elements.size());
+          fill.element_count = w->element_count;
+          g_fill_elements.insert(g_fill_elements.end(), w->elements, w->elements + w->element_count);
+          fill.guest = guest;
+          fill.stride = src.stride;
+          fill.count = count;
+          fill.endian = src.endian;
+          fill.host = static_cast<u8 *>(wide.cpu);
+          fill.key = wide_key;
+          fill.cacheable = false;
+          g_stream_fills.push_back(fill);
+          FillCensusNote(wide_key, wide_bytes);
+          AddQueuedStream(wide_key, wide);
+        }
+        g_wide_first[found ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
+        g_wide_first[2].fetch_add(bytes, std::memory_order_relaxed);
+        const plume::RenderVertexBufferView view(wide.ref, wide_bytes);
+        const plume::RenderInputSlot slot(stream, w->host_stride,
+                                          g.per_instance ? plume::RenderInputSlotClassification::PER_INSTANCE_DATA
+                                                         : plume::RenderInputSlotClassification::PER_VERTEX_DATA);
         BindHashed(cmd, view, slot);
         continue;
       }
@@ -11008,6 +11117,17 @@ std::string ParallelFillsReport() {
   return fmt::format("vertex conversions shared with the untile helpers (aw_renut_parallel_fills_kb {}): {} kicks' "
                      "fills of {:.1f} MB in {} pieces, {} of them converted by a helper",
                      REXCVAR_GET(aw_renut_parallel_fills_kb), flushes, double(bytes) / 1048576.0, pieces, helped);
+}
+
+std::string WideFirstReport() {
+  if (!REXCVAR_GET(aw_renut_wide_first))
+    return {};
+  const uint64_t made = g_wide_first[0].exchange(0, std::memory_order_relaxed),
+                 found = g_wide_first[1].exchange(0, std::memory_order_relaxed),
+                 bytes = g_wide_first[2].exchange(0, std::memory_order_relaxed);
+  return fmt::format("narrow streams drawn from their wide copy (aw_renut_wide_first): {} whose wide copy was queued "
+                     "for them, {} that found it queued; {:.1f} MB of narrow copies not made; {} wide forms known",
+                     made, found, double(bytes) / 1048576.0, g_wide_partner_count);
 }
 
 void FlushVertexFillsLocked() {
