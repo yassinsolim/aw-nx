@@ -16,6 +16,7 @@
 #include "volume.h"
 #include "../guest.h"
 #include "../gpu/memory_watch.h"
+#include "../gpu/vulkan/renderer.h"
 #include "../diagnostics.h"
 #include "../env.h"
 #include "../log.h"
@@ -397,6 +398,7 @@ namespace
                 if (name.size() > 4 && name.compare(0, 4, language) == 0) { name.erase(0, 4); break; }
         static const std::string kUpdate = "patch_";
         if (name.size() > kUpdate.size() && name.compare(0, kUpdate.size(), kUpdate) == 0) name.erase(0, kUpdate.size());
+        vk::renderer::LevelLoading();
         std::lock_guard lock(g_levelLock);
         if (name == g_level) return;
         g_level = name;
