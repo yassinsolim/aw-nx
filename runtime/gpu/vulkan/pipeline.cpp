@@ -1298,6 +1298,7 @@ namespace
     constexpr bool kStreamCache = false;
 #endif
     constexpr size_t kStreamPieceBytes = 4u << 20;
+    constexpr size_t kStreamReadBytes = 1u << 20;
 
     // The file handed to the driver whole; `bytes`, its payload, is 0 where
     // nothing of it was taken.
@@ -1331,9 +1332,10 @@ namespace
             return cache;
         }
         uint64_t refused = 0;
+        cache_rules::BufferedReader reader([f](void* to, size_t n) { return std::fread(to, 1, n, f); },
+                                           kStreamReadBytes);
         const cache_rules::Streamed streamed = cache_rules::StreamMesaBlob(
-            size_t(payload), kStreamPieceBytes,
-            [f](void* to, size_t n) { return !n || std::fread(to, 1, n, f) == n; },
+            size_t(payload), kStreamPieceBytes, reader,
             [cache, &refused](const uint8_t* piece, size_t size) {
                 VkPipelineCacheCreateInfo info{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
                 info.initialDataSize = size;

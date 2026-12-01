@@ -35,6 +35,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace vk::pipeline::cache_rules
@@ -105,6 +106,58 @@ namespace vk::pipeline::cache_rules
         uint64_t objects = 0, chunks = 0;
         // Every object the count names was read.
         bool whole = false;
+    };
+
+    // StreamMesaBlob's `read` over a source read a large block at a time,
+    // `block(void* to, size_t bytes)` giving how many it read (0 at the end):
+    // the blob's objects are four small reads each, and a read of the
+    // console's SD card costs about as much small as large (7,203 objects
+    // read straight from the file took 5.4 s for 32 MB). A read as large as
+    // the buffer goes straight through.
+    template <class Block>
+    class BufferedReader
+    {
+    public:
+        BufferedReader(Block block, size_t bytes) : m_block(std::move(block)), m_buffer(bytes ? bytes : 1) {}
+
+        bool operator()(void* to, size_t bytes)
+        {
+            uint8_t* out = static_cast<uint8_t*>(to);
+            while (bytes)
+            {
+                if (m_at == m_have)
+                {
+                    if (bytes >= m_buffer.size()) return Fill(out, bytes);
+                    m_at = 0;
+                    m_have = m_block(static_cast<void*>(m_buffer.data()), m_buffer.size());
+                    if (!m_have) return false;
+                }
+                const size_t take = bytes < m_have - m_at ? bytes : m_have - m_at;
+                std::memcpy(out, m_buffer.data() + m_at, take);
+                m_at += take;
+                out += take;
+                bytes -= take;
+            }
+            return true;
+        }
+
+    private:
+        // Straight into `out`, however many block reads it takes.
+        bool Fill(uint8_t* out, size_t bytes)
+        {
+            while (bytes)
+            {
+                const size_t got = m_block(static_cast<void*>(out), bytes);
+                if (!got) return false;
+                out += got;
+                bytes -= got;
+            }
+            return true;
+        }
+
+        Block m_block;
+        std::vector<uint8_t> m_buffer;
+        size_t m_at = 0, m_have = 0;
     };
 
     // A Mesa blob of `size` bytes, read in order by `read(void* to, size_t

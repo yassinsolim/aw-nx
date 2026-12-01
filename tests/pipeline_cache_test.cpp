@@ -287,6 +287,30 @@ namespace
         Check(s.streamed.whole && s.streamed.chunks == 0, "a blob of no objects is no pieces");
         s = StreamOf(Blob(0), 256, rules::kDriverHeaderBytes);
         Check(!s.streamed.whole && s.streamed.chunks == 0, "a blob of the header alone is nothing");
+
+        // Through BufferedReader over a source that gives at most `most`
+        // bytes a call, with buffers smaller and larger than the objects.
+        for (const size_t buffer : { size_t(1), size_t(7), size_t(64), size_t(4096), size_t(1) << 20 })
+            for (const size_t most : { size_t(1), size_t(5), size_t(1) << 30 })
+            {
+                size_t at = 0;
+                rules::BufferedReader reader(
+                    [&](void* to, size_t n) {
+                        const size_t k = std::min({ n, most, blob.size() - at });
+                        std::memcpy(to, blob.data() + at, k);
+                        at += k;
+                        return k;
+                    },
+                    buffer);
+                std::vector<Object> loaded;
+                bool piecesLoad = true;
+                const rules::Streamed r = rules::StreamMesaBlob(blob.size(), 1000, reader, [&](const uint8_t* p, size_t n) {
+                    piecesLoad = MesaLoad(p, n, loaded) && piecesLoad;
+                });
+                Check(r.whole && piecesLoad && loaded == objects,
+                      "buffered reads of " + std::to_string(buffer) + " bytes from a source giving " +
+                          std::to_string(most) + " a call give every object");
+            }
     }
 }
 
