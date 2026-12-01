@@ -46,6 +46,7 @@ struct Element {
 
 std::mt19937 g_rng(0x5EED);
 uint64_t g_cases = 0, g_vertices = 0, g_failures = 0;
+uint64_t g_piece_cases = 0, g_narrow_cases = 0;  // aw-nx (2026-12-01)
 
 u32 EdgeWord(u32 i) {
   static const u32 kEdges[] = {
@@ -91,6 +92,17 @@ void Run(const std::vector<Element> &elements, u32 guest_stride, const char *nam
     return;
   static const u32 kCounts[] = {0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 100, 205, 1023, 4099};
   constexpr size_t kGuard = 64;
+  // aw-nx (2026-12-01, aw_renut_wide_first): the narrow partner of a wide stream, by render/draw.cpp's rule.
+  const auto lead = [](const HostVertexElement &e) {
+    return e.conversion == ElementConversion::Copy32 && !e.swap_halves && e.host_size == 16 && e.host_offset == 0;
+  };
+  const HostVertexLayout narrow_layout = BuildHostVertexLayout(decl.data(), 1);
+  const HostVertexStream *narrow = nullptr;
+  if (hs.elements.size() >= 2 && hs.elements.size() <= 3 && hs.host_stride == 16 * hs.elements.size() &&
+      lead(hs.elements[0]) && narrow_layout.streams[0].used && narrow_layout.streams[0].elements.size() == 1 &&
+      narrow_layout.streams[0].host_stride == 16 && lead(narrow_layout.streams[0].elements[0]) &&
+      narrow_layout.streams[0].elements[0].guest_offset == hs.elements[0].guest_offset)
+    narrow = &narrow_layout.streams[0];
   for (u32 endian = 0; endian < 4; ++endian) {
     for (u32 count : kCounts) {
       for (u32 pass = 0; pass < 4; ++pass) {
@@ -116,6 +128,35 @@ void Run(const std::vector<Element> &elements, u32 guest_stride, const char *nam
                         "(vertex %zu, host offset %zu): %02X against %02X\n",
                         name, guest_stride, hs.host_stride, endian, count, pass, at, at / hs.host_stride,
                         at % hs.host_stride, a[at], b[at]);
+        }
+        // aw-nx (2026-12-01, aw_renut_parallel_fills_kb): the stream in pieces of whole vertices, each by its own call
+        // (render/draw.cpp ConvertFillsParallel), against the one call.
+        if (count >= 2) {
+          std::vector<u8> c(a.size(), 0xA5);
+          const u32 cuts[] = {0, 1, count / 3 + 1, count - 1, count};
+          for (u32 k = 0; k + 1 < 5; ++k) {
+            if (cuts[k + 1] <= cuts[k])
+              continue;
+            ConvertVertices(hs, guest.data() + size_t(cuts[k]) * guest_stride, guest_stride, cuts[k + 1] - cuts[k],
+                            endian, c.data() + size_t(cuts[k]) * hs.host_stride);
+          }
+          ++g_piece_cases;
+          if (std::memcmp(b.data(), c.data(), b.size()) != 0 && g_failures++ < 20)
+            std::printf("DIFFERENT in pieces: %s, guest stride %u, endian %u, %u vertices, pass %u\n", name,
+                        guest_stride, endian, count, pass);
+        }
+        // aw-nx (2026-12-01, aw_renut_wide_first): the declaration of the first element alone (a float4 copied to a
+        // 16-byte host vertex) against the first 16 bytes of each vertex of the whole stream's conversion.
+        if (narrow && count) {
+          std::vector<u8> n(size_t(count) * 16 + kGuard, 0xA5);
+          ConvertVertices(*narrow, guest.data(), guest_stride, count, endian, n.data());
+          ++g_narrow_cases;
+          bool same = true;
+          for (u32 v = 0; v < count && same; ++v)
+            same = std::memcmp(n.data() + size_t(v) * 16, b.data() + size_t(v) * hs.host_stride, 16) == 0;
+          if (!same && g_failures++ < 20)
+            std::printf("DIFFERENT narrow against wide: %s, guest stride %u, endian %u, %u vertices, pass %u\n", name,
+                        guest_stride, endian, count, pass);
         }
       }
     }
@@ -223,7 +264,8 @@ int main() {
     Run(elements, offset, name);
     Run(elements, offset + 4 * (1 + g_rng() % 3), name);
   }
-  std::printf("%llu conversions of %llu vertices compared, %llu different\n", (unsigned long long)g_cases,
-              (unsigned long long)g_vertices, (unsigned long long)g_failures);
+  std::printf("%llu conversions of %llu vertices compared, %llu in pieces, %llu narrow against wide, %llu different\n",
+              (unsigned long long)g_cases, (unsigned long long)g_vertices, (unsigned long long)g_piece_cases,
+              (unsigned long long)g_narrow_cases, (unsigned long long)g_failures);
   return g_failures ? 1 : 0;
 }

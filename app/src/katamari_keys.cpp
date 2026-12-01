@@ -66,6 +66,8 @@ struct AutoCap {
   uint32_t next = 0;
   float work_ms[120] = {};
   uint64_t changes = 0;
+  uint32_t up_wait = 180;    // frames at a step before the faster one is tried
+  bool stepped_up = false;   // the last change was a step up, not yet held 1,800 frames
   // The cap for the next frame, given the work of the one that just arrived.
   int Step(double ms) {
     work_ms[next] = float(ms);
@@ -79,14 +81,26 @@ struct AutoCap {
         n += work_ms[(next + 120 - k) % 120] > limit;
       return n;
     };
+    // aw-nx (2026-12-01, console run b-ab2-7: 118 changes in 540 s, 60 and 40 in turn every 5 s in the pod, 47.5 fps
+    // against 58.5 uncapped): a frame's work at the slower step says little of the faster one (with time to spare
+    // the threads do not queue for the cores, so the work looks as if it fitted). So a step up that is taken back
+    // within 900 frames doubles the frames the next one waits (180 up to 3,600); a step up that holds 1,800 frames
+    // puts it back to 180.
     if (since >= 60 && level < 2 && over(60, 1000.0 / kLevels[level] + 0.3) > 6) {
+      if (stepped_up && since < 900)
+        up_wait = std::min<uint32_t>(up_wait * 2, 3600);
+      stepped_up = false;
       ++level;
       since = 0;
       ++changes;
-    } else if (since >= 180 && level > 0 && over(120, 1000.0 / kLevels[level - 1] - 1.0) <= 3) {
+    } else if (since >= up_wait && level > 0 && over(120, 1000.0 / kLevels[level - 1] - 1.0) <= 3) {
+      stepped_up = true;
       --level;
       since = 0;
       ++changes;
+    } else if (stepped_up && since >= 1800) {
+      stepped_up = false;
+      up_wait = 180;
     }
     return kLevels[level];
   }
