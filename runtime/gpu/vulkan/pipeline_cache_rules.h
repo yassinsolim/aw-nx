@@ -88,12 +88,14 @@ namespace vk::pipeline::cache_rules
     }
 
     // Mesa's blob, the Switch's NVK's (src/vulkan/runtime/vk_pipeline_cache.c:
-    // vk_pipeline_cache_load, vk_common_GetPipelineCacheData): the driver's
-    // header, a uint32 count, then each object as an int32 type, a uint32 key
-    // size and data size, the key, zeros up to a multiple of 8 from the
-    // blob's start, and the data. Mesa copies every object it loads into an
-    // allocation of its own, so a blob handed over whole is in the heap twice
-    // while it loads.
+    // vk_pipeline_cache_load, vk_common_GetPipelineCacheData; src/util/blob.c):
+    // the driver's header, a uint32 count, then each object as an int32 type,
+    // a uint32 key size and data size, the key, and the data. Every uint32 is
+    // read and written at a multiple of 4 from the blob's start and the data
+    // at a multiple of 8, zeros before them where the bytes before end short
+    // of one. Mesa copies every object it loads into an allocation of its
+    // own, so a blob handed over whole is in the heap twice while it loads.
+    constexpr size_t kMesaWordAlign = 4;    // blob_read_uint32 / blob_write_uint32
     constexpr size_t kMesaAlign = 8;        // VK_PIPELINE_CACHE_BLOB_ALIGN
     constexpr size_t kMesaCountBytes = 4;
     constexpr size_t kMesaObjectHeadBytes = 12;
@@ -133,31 +135,35 @@ namespace vk::pipeline::cache_rules
             chunk.resize(kPrefix);
             inChunk = 0;
         };
-        const auto padTo = [](size_t at) { return (kMesaAlign - at % kMesaAlign) % kMesaAlign; };
+        const auto padTo = [](size_t at, size_t align) { return (align - at % align) % align; };
 
         size_t at = kPrefix;   // in the blob read
         uint32_t i = 0;
         for (; i < count; i++)
         {
+            uint8_t skipped[kMesaAlign];
+            const size_t headPad = padTo(at, kMesaWordAlign);
             uint8_t head[kMesaObjectHeadBytes];
-            if (size - at < sizeof head || !read(head, sizeof head)) break;
-            at += sizeof head;
+            if (size - at < headPad + sizeof head || !read(skipped, headPad) || !read(head, sizeof head)) break;
+            at += headPad + sizeof head;
             uint32_t keySize = 0, dataSize = 0;
             std::memcpy(&keySize, head + 4, 4);
             std::memcpy(&dataSize, head + 8, 4);
             if (keySize > size - at) break;
-            const size_t pad = padTo(at + keySize);
+            const size_t pad = padTo(at + keySize, kMesaAlign);
             if (pad > size - at - keySize || dataSize > size - at - keySize - pad) break;
 
-            const size_t laidOut = sizeof head + keySize + (kMesaAlign - 1) + dataSize;
+            const size_t laidOut =
+                (kMesaWordAlign - 1) + sizeof head + keySize + (kMesaAlign - 1) + dataSize;
             if (inChunk && chunk.size() + laidOut > chunkBytes) flush();
             const size_t start = chunk.size();
-            const size_t keyAt = start + sizeof head;
-            const size_t dataAt = keyAt + keySize + padTo(keyAt + keySize);
+            const size_t headAt = start + padTo(start, kMesaWordAlign);
+            const size_t keyAt = headAt + sizeof head;
+            const size_t dataAt = keyAt + keySize + padTo(keyAt + keySize, kMesaAlign);
             chunk.resize(dataAt + dataSize);
-            std::memcpy(chunk.data() + start, head, sizeof head);
+            std::memset(chunk.data() + start, 0, headAt - start);
+            std::memcpy(chunk.data() + headAt, head, sizeof head);
             std::memset(chunk.data() + keyAt + keySize, 0, dataAt - keyAt - keySize);
-            uint8_t skipped[kMesaAlign];
             if (!read(chunk.data() + keyAt, keySize) || !read(skipped, pad) ||
                 !read(chunk.data() + dataAt, dataSize))
             {

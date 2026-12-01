@@ -146,15 +146,19 @@ namespace
         blob.insert(blob.end(), from, from + size);
     }
 
-    // As vk_common_GetPipelineCacheData writes them: the header, the count,
-    // then each object with its data aligned to 8 from the blob's start.
-    std::vector<uint8_t> MesaBlob(const std::vector<Object>& objects)
+    // As vk_common_GetPipelineCacheData writes them (src/util/blob.c): the
+    // header, the count, then each object, its three words at a multiple of 4
+    // (blob_write_uint32 aligns) and its data at a multiple of 8 from the
+    // blob's start. `heads`: where each object's words are.
+    std::vector<uint8_t> MesaBlob(const std::vector<Object>& objects, std::vector<size_t>* heads = nullptr)
     {
         std::vector<uint8_t> blob = Blob(0);
         const uint32_t count = uint32_t(objects.size());
         Append(blob, &count, 4);
         for (const Object& object : objects)
         {
+            blob.resize((blob.size() + 3) & ~size_t(3), 0);
+            if (heads) heads->push_back(blob.size());
             const uint32_t words[3] = { uint32_t(object.type), uint32_t(object.key.size()),
                                         uint32_t(object.data.size()) };
             Append(blob, words, sizeof words);
@@ -165,8 +169,9 @@ namespace
         return blob;
     }
 
-    // As vk_pipeline_cache_load reads one: false where the header differs
-    // from this device's or the blob is overrun.
+    // As vk_pipeline_cache_load reads one (blob_read_uint32 aligns to 4):
+    // false where the header differs from this device's or the blob is
+    // overrun.
     bool MesaLoad(const uint8_t* blob, size_t size, std::vector<Object>& out)
     {
         if (size < 36 || std::memcmp(blob, Blob(0).data(), 32) != 0) return false;
@@ -175,7 +180,8 @@ namespace
         size_t at = 36;
         for (uint32_t i = 0; i < count; i++)
         {
-            if (size - at < 12) return false;
+            at = (at + 3) & ~size_t(3);
+            if (at > size || size - at < 12) return false;
             uint32_t words[3];
             std::memcpy(words, blob + at, 12);
             at += 12;
@@ -189,7 +195,7 @@ namespace
             at += words[2];
             out.push_back(std::move(object));
         }
-        return true;
+        return at == size;
     }
 
     struct Stream
@@ -235,9 +241,17 @@ namespace
             objects.push_back(object);
         }
         objects[17].data.assign(5000, 0x5A);
-        const std::vector<uint8_t> blob = MesaBlob(objects);
+        std::vector<size_t> heads;
+        const std::vector<uint8_t> blob = MesaBlob(objects, &heads);
         std::vector<Object> whole;
         Check(MesaLoad(blob.data(), blob.size(), whole) && whole == objects, "the test's blob loads as written");
+        size_t padded = 0, offEight = 0;
+        for (size_t i = 1; i < heads.size(); i++)
+        {
+            padded += (objects[i - 1].data.size() % 4) != 0;
+            offEight += heads[i] % 8 != 0;
+        }
+        Check(padded > 5 && offEight > 5, "the test's objects have zeros before their words and words off a multiple of 8");
 
         for (const size_t chunkBytes : { size_t(1), size_t(256), size_t(1000), size_t(4) << 20 })
         {
@@ -262,10 +276,9 @@ namespace
         Check(!s.streamed.whole && s.loaded.size() == objects.size() - 1, "a read that comes up short stops there");
 
         // A data size past the blob's end is not read or allocated.
-        std::vector<uint8_t> lying = MesaBlob({ objects[0], objects[1] });
-        const size_t second = 36 + 12 + objects[0].key.size();
-        const size_t secondAt = ((second + 7) & ~size_t(7)) + objects[0].data.size();
-        Put(lying, secondAt + 8, 0xFFFFFFF0u);
+        std::vector<size_t> lyingHeads;
+        std::vector<uint8_t> lying = MesaBlob({ objects[0], objects[1] }, &lyingHeads);
+        Put(lying, lyingHeads[1] + 8, 0xFFFFFFF0u);
         s = StreamOf(lying, 256, lying.size());
         Check(!s.streamed.whole && s.loaded.size() == 1 && s.largest < 256,
               "an object whose data runs past the blob's end stops the read");

@@ -1299,22 +1299,26 @@ namespace
 #endif
     constexpr size_t kStreamPieceBytes = 4u << 20;
 
-    // A cache made from the file at `path`; `bytes`, its payload, is 0 where
+    // The file handed to the driver whole; `bytes`, its payload, is 0 where
     // nothing of it was taken.
+    VkPipelineCache LoadWhole(const std::string& path, uint64_t& bytes)
+    {
+        bool taken = false;
+        const std::vector<uint8_t> data = ReadCacheFile(path);
+        const VkPipelineCache cache = MakeCache(data, taken);
+        bytes = taken ? data.size() : 0;
+        return cache;
+    }
+
+    // A cache made from the file at `path`, as LoadWhole.
     VkPipelineCache LoadCache(const std::string& path, uint64_t& bytes)
     {
         bytes = 0;
-        bool taken = false;
-        if constexpr (!kStreamCache)
-        {
-            const std::vector<uint8_t> data = ReadCacheFile(path);
-            const VkPipelineCache cache = MakeCache(data, taken);
-            if (taken) bytes = data.size();
-            return cache;
-        }
+        if constexpr (!kStreamCache) return LoadWhole(path, bytes);
 
         uint64_t payload = 0;
         std::FILE* f = OpenCacheFile(path, payload);
+        bool taken = false;
         const VkPipelineCache cache = MakeCache({}, taken);
         if (!f) return cache;
         uint8_t head[cache_rules::kDriverHeaderBytes];
@@ -1344,12 +1348,20 @@ namespace
                 vkDestroyPipelineCache(g.device, part, nullptr);
             });
         std::fclose(f);
-        if (!streamed.whole || refused)
-            LOGW("pipeline: %s read in part: %llu objects in %llu pieces, %llu pieces refused%s", path.c_str(),
-                 (unsigned long long)streamed.objects, (unsigned long long)streamed.chunks,
-                 (unsigned long long)refused, streamed.whole ? "" : ", the file ends inside an object");
-        if (streamed.objects && refused < streamed.chunks) bytes = payload;
-        return cache;
+        if (streamed.whole && !refused)
+        {
+            if (streamed.objects) bytes = payload;
+            return cache;
+        }
+        // Not laid out as Mesa's blob is known to be (a driver update), or a
+        // piece refused: the driver has it whole, as elsewhere, rather than a
+        // cache missing part of the file that would then be written over it.
+        LOGW("pipeline: %s could not be read a piece at a time (%llu objects in %llu pieces, %llu refused%s); it is"
+             " read whole",
+             path.c_str(), (unsigned long long)streamed.objects, (unsigned long long)streamed.chunks,
+             (unsigned long long)refused, streamed.whole ? "" : ", stopped inside an object");
+        vkDestroyPipelineCache(g.device, cache, nullptr);
+        return LoadWhole(path, bytes);
     }
 
     size_t CacheBytes(VkPipelineCache cache)
