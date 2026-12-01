@@ -49,8 +49,12 @@ void PpcVctuxsInPlace(PPCVRegister& d)
 // in the other order.
 
 // Where guest memory starts (runtime/guest_memory.cpp): a hook is given
-// registers and nothing else.
+// registers and nothing else. PPC_EA folds the bank's second window on the
+// Switch 2 (mmio_hook.h, force-included); elsewhere it is the address.
 extern "C" uint8_t* mw2_guest_base();
+#ifndef PPC_EA
+#define PPC_EA(x) (x)
+#endif
 
 namespace
 {
@@ -149,7 +153,7 @@ void PpcVupkd3dHalf4_aa(PPCVRegister& d)
 // As the recompiler does for lvewx, the whole aligned vector is loaded.
 void PpcLvehx(PPCVRegister& d, PPCRegister& b)
 {
-    Store(d, simde_mm_shuffle_epi8(simde_mm_load_si128((const simde__m128i*)(mw2_guest_base() + (b.u32 & ~0xFu))),
+    Store(d, simde_mm_shuffle_epi8(simde_mm_load_si128((const simde__m128i*)(mw2_guest_base() + PPC_EA(b.u32 & ~0xFu))),
                                    simde_mm_load_si128((const simde__m128i*)VectorMaskL)));
 }
 
@@ -240,7 +244,7 @@ void PpcVavgsw_aba(PPCVRegister& d, PPCVRegister& a) { PpcVavgsw(d, a, d); }
 // sixteen, to that address. A register keeps the vector's bytes in reverse.
 void PpcStvebx(PPCVRegister& s, PPCRegister& b)
 {
-    mw2_guest_base()[b.u32] = s.u8[15 - (b.u32 & 0xF)];
+    mw2_guest_base()[PPC_EA(b.u32)] = s.u8[15 - (b.u32 & 0xF)];
 }
 #endif
 

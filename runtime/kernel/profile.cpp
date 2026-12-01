@@ -291,7 +291,7 @@ PPC_FUNC(__imp__XamUserReadProfileSettings)
         if (TypeOf(id) == kBinary)
         {
             const uint32_t length = uint32_t(setting.bytes.size());
-            if (length) std::memcpy(guest::Base() + blob, setting.bytes.data(), length);
+            if (length) std::memcpy(guest::Base() + guest::Fold(blob), setting.bytes.data(), length);
             entry[kValue / 4] = length;
             entry[kData / 4]  = blob;
             blob += length;
@@ -300,7 +300,7 @@ PPC_FUNC(__imp__XamUserReadProfileSettings)
         {
             // The value in the guest's own byte order, exactly as it was given.
             const size_t length = std::min<size_t>(setting.bytes.size(), 8);
-            std::memcpy(guest::Base() + address + kValue, setting.bytes.data(), length);
+            std::memcpy(guest::Base() + guest::Fold(address) + kValue, setting.bytes.data(), length);
         }
     }
 
@@ -340,12 +340,12 @@ PPC_FUNC(__imp__XamUserWriteProfileSettings)
             const uint32_t length = entry[kValue / 4];
             const uint32_t data   = entry[kData / 4];
             if (!data || !length || length > kLargestSetting) continue;
-            setting.bytes.assign(guest::Base() + data, guest::Base() + data + length);
+            setting.bytes.assign(guest::Base() + guest::Fold(data), guest::Base() + guest::Fold(data) + length);
         }
         else
         {
-            setting.bytes.assign(guest::Base() + address + kValue,
-                                 guest::Base() + address + kValue + 8);
+            setting.bytes.assign(guest::Base() + guest::Fold(address) + kValue,
+                                 guest::Base() + guest::Fold(address) + kValue + 8);
         }
         stored[id] = std::move(setting);
         kept++;

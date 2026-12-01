@@ -1441,7 +1441,7 @@ namespace
     {
         if (!physicalAddress) return nullptr;
         const uint32_t va = kernel::FromPhysical(physicalAddress);
-        return va ? guest::Base() + va : nullptr;
+        return va ? guest::Base() + guest::Fold(va) : nullptr;
     }
 
     // Both ranges a texture was read from, as one signature: a rewrite of the

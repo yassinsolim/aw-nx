@@ -613,7 +613,7 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         for (uint32_t corner = 0; corner < call.indexCount; corner++)
         {
             uint32_t words[3];
-            std::memcpy(words, guest::Base() + va + corner * stride * 4, sizeof words);
+            std::memcpy(words, guest::Base() + guest::Fold(va) + corner * stride * 4, sizeof words);
             const float x = std::bit_cast<float>(__builtin_bswap32(words[0]));
             cleared &= words[2] == 0;
             left = std::min(left, x); right = std::max(right, x);
@@ -650,7 +650,7 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
             for (uint32_t corner = 0; corner < 3; corner++)
             {
                 uint32_t words[3];
-                std::memcpy(words, guest::Base() + va + corner * stride * 4, sizeof words);
+                std::memcpy(words, guest::Base() + guest::Fold(va) + corner * stride * 4, sizeof words);
                 const float x = std::bit_cast<float>(__builtin_bswap32(words[0]));
                 const float y = std::bit_cast<float>(__builtin_bswap32(words[1]));
                 z = std::bit_cast<float>(__builtin_bswap32(words[2]));

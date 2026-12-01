@@ -54,5 +54,23 @@ namespace guest
     // not yet committed, as Linux does on first touch. Windows only.
     bool CommitOnTouch(const void* hostAddress);
 
-    inline void* Translate(uint32_t address) { return Base() + address; }
+    // The Switch 2 has no second view of the bank. Homebrew there runs under
+    // kaiHEN, which ends the process on the calls that would map one
+    // (svcMapProcessCodeMemory, svcSetProcessMemoryPermission,
+    // svcMapProcessMemory), and no call it does allow maps one memory twice.
+    // So the 0xC0000000 window is folded onto 0xA0000000 at every access
+    // instead: in the recompiled code (mmio_hook.h, switch/mark_stores.sh)
+    // and here, for the runtime's own reads and writes of guest pointers.
+#if defined(__SWITCH2__)
+    inline constexpr bool kApertureFolded = true;
+#else
+    inline constexpr bool kApertureFolded = false;
+#endif
+    inline constexpr uint32_t Fold(uint32_t address)
+    {
+        if constexpr (!kApertureFolded) return address;
+        return address - (uint32_t((address >> 29) == 6u) << 29);
+    }
+
+    inline void* Translate(uint32_t address) { return Base() + Fold(address); }
 }

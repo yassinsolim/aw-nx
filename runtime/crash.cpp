@@ -33,6 +33,13 @@ void crash::Step(const char* name, const char* what)
 {
     g_step.store(name, std::memory_order_relaxed);
     LOGI("step: %s (%s)", name, what);
+#if defined(MW2_SWITCH)
+    // The log is written half a second at a time there, and a process the
+    // system ends (kaiHEN does, at a call it does not allow) loses what is
+    // held: each step reaches the card before what it names begins. The
+    // steps are a few dozen, all at start-up.
+    std::fflush(stderr);
+#endif
     // MW2_DEBUG_CRASH_AT=<step>: a fault here, on purpose, to see that a
     // crash this early is reported whole (docs/switches.md). Read from the
     // environment as it is now: the first steps come before the switches
@@ -379,7 +386,7 @@ namespace
         for (unsigned i = 0; i < words; i++)
         {
             uint32_t v;
-            std::memcpy(&v, guest::Base() + addr + i * 4, 4);
+            std::memcpy(&v, guest::Base() + guest::Fold(addr) + i * 4, 4);
             v = __builtin_bswap32(v);
             std::fprintf(stderr, "[E]   +%-5u %08lX = %08X (%d)\n", i * 4, addr + i * 4, v, int(v));
         }

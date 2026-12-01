@@ -24,11 +24,34 @@ endif()
 
 get_filename_component(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
+# The Nintendo Switch 2: configured with the ounce-devkit's
+# $DEVKITPRO/libounce/cmake/Switch2.cmake, which sets NINTENDO_SWITCH2 and
+# links libounce for -lnx. NVK is the Switch 2 Horizon Mesa SDK's
+# (AW_NX_MESA_SDK: its portlibs/switch2), and the recompiled code is built
+# for its cores (switch/ppc with -DAW_NX_SWITCH2=ON). switch/windows/build.ps1
+# builds it all under Windows.
+if(NINTENDO_SWITCH2)
+    set(AW_NX_PPC_FOLDER "switch2-ppc")
+    set(AW_NX_MESA_DEFAULT "${DEVKITPRO}/portlibs/switch2")
+else()
+    set(AW_NX_PPC_FOLDER "switch-ppc")
+    set(AW_NX_MESA_DEFAULT "/root/nx/mesa/mesa-unified-install/opt/devkitpro/portlibs/switch")
+endif()
 set(AW_NX_TITLE "aw" CACHE STRING "aw (campaign), awmp (multiplayer) or awmp17 (multiplayer with title update 17: map packs, Exo Zombies)")
-set(AW_NX_PPC_LIBRARY "${ROOT}/out/switch-ppc-${AW_NX_TITLE}/libppc_${AW_NX_TITLE}.a"
+set(AW_NX_PPC_LIBRARY "${ROOT}/out/${AW_NX_PPC_FOLDER}-${AW_NX_TITLE}/libppc_${AW_NX_TITLE}.a"
     CACHE FILEPATH "The recompiled code, from switch/build_ppc.sh")
-set(AW_NX_MESA_SDK "/root/nx/mesa/mesa-unified-install/opt/devkitpro/portlibs/switch"
-    CACHE PATH "Static NVK, from switch/build_mesa.sh")
+set(AW_NX_MESA_SDK "${AW_NX_MESA_DEFAULT}"
+    CACHE PATH "Static NVK, from switch/build_mesa.sh (the Switch 2's: its Horizon Mesa SDK)")
+# devkitA64's tools are MSYS programs under Windows: MSYS turns the POSIX
+# paths on their command line into Windows ones, but not those inside an
+# @file. The objects, a list longer than Windows takes, go through one; the
+# libraries, given by absolute path, stay on the command line.
+if(CMAKE_HOST_SYSTEM_NAME MATCHES "MSYS|MINGW|Windows")
+    set(CMAKE_C_USE_RESPONSE_FILE_FOR_OBJECTS 1)
+    set(CMAKE_CXX_USE_RESPONSE_FILE_FOR_OBJECTS 1)
+    set(CMAKE_C_USE_RESPONSE_FILE_FOR_LIBRARIES 0)
+    set(CMAKE_CXX_USE_RESPONSE_FILE_FOR_LIBRARIES 0)
+endif()
 set(AW_NX_MESA_SOURCE "/root/nx/mesa" CACHE PATH "Mesa's checkout, for the Vulkan headers")
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" AW_NX_VERSION LIMIT_COUNT 1)
 # Not cached, and a change to the file configures again: a build folder kept
@@ -148,7 +171,8 @@ target_compile_definitions(aw_nx PRIVATE
     MW2_TRACE_INDIRECT=1
     MW2_DIAGNOSTICS=$<IF:$<BOOL:${AW_NX_DIAGNOSTICS}>,1,0>
     MW2_XEX_SHA256_SP="${xex_hash_SP}" MW2_XEX_SHA256_MP="${xex_hash_MP}"
-    MW2_DISC_SHA256_SP="${xex_hash_SP}" MW2_DISC_SHA256_MP="${xex_hash_MP}")
+    MW2_DISC_SHA256_SP="${xex_hash_SP}" MW2_DISC_SHA256_MP="${xex_hash_MP}"
+    $<$<BOOL:${NINTENDO_SWITCH2}>:MW2_SWITCH2=1>)
 set(SIMDE_DIR "${ROOT}/XenonRecomp/thirdparty/simde")
 if(NOT EXISTS "${SIMDE_DIR}/simde/simde-common.h" AND EXISTS "${ROOT}/third_party/simde/simde/simde-common.h")
     set(SIMDE_DIR "${ROOT}/third_party/simde")
@@ -187,16 +211,31 @@ endif()
 if(NOT EXISTS "${AW_NX_MESA_SDK}/lib/libvulkan.a")
     message(WARNING "${AW_NX_MESA_SDK}/lib/libvulkan.a is missing -- switch/build_mesa.sh makes it")
 endif()
+if(NINTENDO_SWITCH2)
+    set(AW_NX_PLATFORM_LIB "${NX_ROOT}/lib")   # libounce
+else()
+    set(AW_NX_PLATFORM_LIB "${DEVKITPRO}/libnx/lib")
+endif()
 target_link_directories(aw_nx PRIVATE
     "${AW_NX_MESA_SDK}/lib"
     "${DEVKITPRO}/portlibs/switch/lib"
-    "${DEVKITPRO}/libnx/lib")
+    "${AW_NX_PLATFORM_LIB}")
 # NVK's archives are listed twice for the rescan, as Mesa's own pkg-config
 # does (the link order kyokoxdev/mw2nx uses).
+if(NINTENDO_SWITCH2)
+    # The Mesa SDK's archive by its path: Switch2.cmake puts the devkit's own
+    # portlibs/switch2 ahead of every -L, and its libvulkan.a is OunceVK's.
+    set(AW_NX_VULKAN "${AW_NX_MESA_SDK}/lib/libmesa_vulkan.a")
+    if(NOT EXISTS "${AW_NX_VULKAN}")
+        message(FATAL_ERROR "${AW_NX_VULKAN} is missing: -DAW_NX_MESA_SDK=<the Switch 2 Horizon Mesa SDK's portlibs/switch2>")
+    endif()
+else()
+    set(AW_NX_VULKAN vulkan)
+endif()
 target_link_libraries(aw_nx PRIVATE
     "${AW_NX_PPC_LIBRARY}"
-    vulkan expat zstd z nx
-    vulkan expat zstd z nx
+    "${AW_NX_VULKAN}" expat zstd z nx
+    "${AW_NX_VULKAN}" expat zstd z nx
     stdc++ m)
 target_link_options(aw_nx PRIVATE -pthread
     "LINKER:--gc-sections"
@@ -214,8 +253,13 @@ set(NRO_ICON "${CMAKE_CURRENT_SOURCE_DIR}/icon.jpg")
 if(NOT EXISTS "${NRO_ICON}")
     set(NRO_ICON "${NX_DEFAULT_ICON}")
 endif()
+if(NINTENDO_SWITCH2)
+    set(AW_NX_AUTHOR aw-nx2)
+else()
+    set(AW_NX_AUTHOR aw-nx)
+endif()
 nx_generate_nacp(OUTPUT "${CMAKE_BINARY_DIR}/${AW_NX_TITLE}.nacp"
-    NAME "${NRO_NAME}" AUTHOR "aw-nx" VERSION "${AW_NX_VERSION}")
+    NAME "${NRO_NAME}" AUTHOR "${AW_NX_AUTHOR}" VERSION "${AW_NX_VERSION}")
 nx_create_nro(aw_nx
     OUTPUT "${CMAKE_BINARY_DIR}/${AW_NX_TITLE}.nro"
     NACP "${CMAKE_BINARY_DIR}/${AW_NX_TITLE}.nacp"

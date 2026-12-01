@@ -74,6 +74,15 @@ namespace
         return g_percent.load(std::memory_order_relaxed);
     }
 
+    // MW2_FXAA=1: the frame's edges smoothed on its way to the window, in
+    // place of the sharpening (shaders/sharpen.frag's Smoothed): the Switch
+    // 2 launcher's Anti-aliasing. Off unless asked for.
+    bool Smoothing()
+    {
+        static const bool on = env::Flag("MW2_FXAA");
+        return on;
+    }
+
     template <size_t N>
     VkShaderModule Module(const uint32_t (&words)[N])
     {
@@ -248,14 +257,19 @@ void vk::sharpen::Set(uint32_t percent)
 bool vk::sharpen::Record(const Draw& draw)
 {
     const uint32_t percent = Percent();
+    const bool smoothing = Smoothing();
+    // What the log last named: the percent, or kSmoothed for the smoothing.
+    constexpr uint32_t kSmoothed = 1000;
+    const uint32_t mode = smoothing ? kSmoothed : percent;
     std::lock_guard lock(g_lock);
-    if (g.said != percent && (percent || g.device))
+    if (g.said != mode && (mode || g.device))
     {
-        g.said = percent;
-        if (percent) LOGI("sharpen: the frame goes to the window sharpened, %u%%", percent);
+        g.said = mode;
+        if (smoothing) LOGI("sharpen: the frame goes to the window with its edges smoothed (MW2_FXAA)");
+        else if (percent) LOGI("sharpen: the frame goes to the window sharpened, %u%%", percent);
         else LOGI("sharpen: the frame is copied to the window as it is");
     }
-    if (!percent || draw.slot >= kSlots || draw.to.x <= draw.from.x || draw.to.y <= draw.from.y) return false;
+    if (!mode || draw.slot >= kSlots || draw.to.x <= draw.from.x || draw.to.y <= draw.from.y) return false;
     if (!Create(draw.device, draw.targetFormat)) return false;
     const VkImageView frame = ViewOf(g.frames, draw.frame, kFrameFormat);
     const VkImageView target = ViewOf(g.targets, draw.target, draw.targetFormat);
@@ -303,7 +317,7 @@ bool vk::sharpen::Record(const Draw& draw)
     const Push push{
         { float(place.offset.x), float(place.offset.y), 1.0f / float(place.extent.width),
           1.0f / float(place.extent.height) },
-        { float(percent) / 100.0f, 0, 0, 0 },
+        { float(percent) / 100.0f, smoothing ? 1.0f : 0.0f, 0, 0 },
     };
     vkCmdPushConstants(commands, g.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
     vkCmdDraw(commands, 3, 1, 0, 0);

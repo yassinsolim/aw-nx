@@ -391,7 +391,7 @@ PPC_FUNC(__imp__RtlInitAnsiString)
         return;
     }
 
-    size_t length = std::strlen(reinterpret_cast<const char*>(guest::Base() + source));
+    size_t length = std::strlen(reinterpret_cast<const char*>(guest::Base() + guest::Fold(source)));
     dest->length = uint16_t(length);
     dest->maximumLength = uint16_t(length + 1);
     dest->pointer = source;

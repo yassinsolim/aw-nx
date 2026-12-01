@@ -41,7 +41,7 @@ namespace
 {
     uint32_t Word(uint32_t at)
     {
-        return __builtin_bswap32(*reinterpret_cast<const uint32_t*>(guest::Base() + at));
+        return __builtin_bswap32(*reinterpret_cast<const uint32_t*>(guest::Base() + guest::Fold(at)));
     }
 
     std::atomic<uint32_t> g_unreadable{ 0 };

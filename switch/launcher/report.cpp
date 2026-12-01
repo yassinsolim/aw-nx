@@ -1,4 +1,5 @@
 #include "report.h"
+#include "../../runtime/switch/home.h"
 
 #include <switch.h>
 #include <sys/stat.h>
@@ -13,7 +14,7 @@
 
 namespace
 {
-    constexpr const char* kReportFile = "sdmc:/aw-nx/report.txt";
+    const char* ReportFile() { return home::At("report.txt"); }
 
     // The last `bytes` of a file from the start of a line; empty without it.
     std::string Tail(const char* path, long bytes)
@@ -79,13 +80,14 @@ report::Console report::Read()
 
 std::string report::Write(const Console& console, const content::Found& found, const std::vector<std::string>& env)
 {
-    mkdir("sdmc:/aw-nx", 0777);
-    FILE* file = std::fopen(kReportFile, "w");
-    if (!file) return std::string(kReportFile) + " could not be written.";
+    mkdir(home::At(""), 0777);
+    FILE* file = std::fopen(ReportFile(), "w");
+    if (!file) return std::string(ReportFile()) + " could not be written.";
     const std::time_t now = std::time(nullptr);
     char when[64] = "";
     std::strftime(when, sizeof when, "%Y-%m-%d %H:%M", std::localtime(&now));
     std::fprintf(file, "aw-nx %s report, %s (the console's clock)\n\n", AW_NX_VERSION, when);
+    std::fprintf(file, "Folder:         %s\n", home::At(""));
     std::fprintf(file, "Console:        %s, firmware %s, %s\n", console.model.empty() ? "?" : console.model.c_str(),
                  console.firmware.empty() ? "?" : console.firmware.c_str(),
                  console.atmosphere.empty() ? "no Atmosphere" : ("Atmosphere " + console.atmosphere).c_str());
@@ -101,8 +103,8 @@ std::string report::Write(const Console& console, const content::Found& found, c
     std::string compat;
     for (int n = 1; n <= 6; n++) compat += found.compatibility[n] ? std::to_string(n) : "-";
     std::fprintf(file, "Compatibility:  %s (%zu packages in all)\n", compat.c_str(), found.packages);
-    std::fprintf(file, "Programs:       aw.nro %s, awmp.nro %s, awmp17.nro %s\n", Size("sdmc:/aw-nx/bin/aw.nro").c_str(),
-                 Size("sdmc:/aw-nx/bin/awmp.nro").c_str(), Size("sdmc:/aw-nx/bin/awmp17.nro").c_str());
+    std::fprintf(file, "Programs:       aw.nro %s, awmp.nro %s, awmp17.nro %s\n", Size(home::At("bin/aw.nro")).c_str(),
+                 Size(home::At("bin/awmp.nro")).c_str(), Size(home::At("bin/awmp17.nro")).c_str());
     std::fprintf(file, "\nSettings (.env, the relay password left out):\n");
     for (const std::string& line : env)
         if (line.rfind("MW2_SERVER_PASSWORD=", 0) != 0) std::fprintf(file, "  %s\n", line.c_str());
@@ -112,9 +114,9 @@ std::string report::Write(const Console& console, const content::Found& found, c
         const char* path;
         long bytes;
     } logs[] = {
-        { "exit.txt: how the game last ended", "sdmc:/aw-nx/exit.txt", 16 * 1024 },
-        { "aw.log: the last run, its end", "sdmc:/aw-nx/aw.log", 48 * 1024 },
-        { "aw-previous.log: the run before, its end", "sdmc:/aw-nx/aw-previous.log", 16 * 1024 },
+        { "exit.txt: how the game last ended", home::At("exit.txt"), 16 * 1024 },
+        { "aw.log: the last run, its end", home::At("aw.log"), 48 * 1024 },
+        { "aw-previous.log: the run before, its end", home::At("aw-previous.log"), 16 * 1024 },
     };
     for (const auto& log : logs)
     {
@@ -122,5 +124,5 @@ std::string report::Write(const Console& console, const content::Found& found, c
         std::fprintf(file, "\n---- %s ----\n%s", log.name, text.empty() ? "(none)\n" : text.c_str());
         if (!text.empty() && text.back() != '\n') std::fputc('\n', file);
     }
-    return std::fclose(file) == 0 ? "" : std::string(kReportFile) + " could not be written.";
+    return std::fclose(file) == 0 ? "" : std::string(ReportFile()) + " could not be written.";
 }

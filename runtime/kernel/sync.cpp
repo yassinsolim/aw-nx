@@ -67,7 +67,7 @@ namespace
 
     uint32_t LoadWord(uint32_t address)
     {
-        uint32_t* const word = reinterpret_cast<uint32_t*>(guest::Base() + address);
+        uint32_t* const word = reinterpret_cast<uint32_t*>(guest::Base() + guest::Fold(address));
         if (Aligned(address)) return mw2::AtomicRef<uint32_t>(*word).load();
         NoteUnaligned(address);
         std::lock_guard held(UnalignedLock());
@@ -78,7 +78,7 @@ namespace
 
     void StoreWord(uint32_t address, uint32_t value)
     {
-        uint32_t* const word = reinterpret_cast<uint32_t*>(guest::Base() + address);
+        uint32_t* const word = reinterpret_cast<uint32_t*>(guest::Base() + guest::Fold(address));
         if (Aligned(address)) { mw2::AtomicRef<uint32_t>(*word).store(value); return; }
         NoteUnaligned(address);
         std::lock_guard held(UnalignedLock());
@@ -87,7 +87,7 @@ namespace
 
     bool CompareExchangeWord(uint32_t address, uint32_t& expected, uint32_t desired)
     {
-        uint32_t* const word = reinterpret_cast<uint32_t*>(guest::Base() + address);
+        uint32_t* const word = reinterpret_cast<uint32_t*>(guest::Base() + guest::Fold(address));
         if (Aligned(address))
             return mw2::AtomicRef<uint32_t>(*word).compare_exchange_strong(expected, desired);
         NoteUnaligned(address);

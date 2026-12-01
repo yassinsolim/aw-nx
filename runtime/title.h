@@ -75,6 +75,18 @@
 
 #define T_Com_Error            82450EF8   // the first eight instructions of the disc's; of the functions that leave by longjmp (821ED5F0) the one with 592 callers
 #define T_Cbuf_AddText         82472B80   // the disc's first twelve instructions, and the same "p<digit> " prefix parse (112, 80, 48, 50, 32)
+// The gamepad's layout put into effect, (controller): the profile's buttons
+// and sticks configurations run as "exec <name>" through
+// Cmd_ExecuteSingleCommand(localClientNum, controller, text), at the
+// profile's load and at each change in the options. The Switch 2's Switch
+// layout follows it with the title's bind_swap (console.cpp).
+#define T_Gamepad_ApplyConfig  8259F2B0
+#define T_Cmd_ExecuteSingleCommand 82473B48
+// The function every way out of an online game goes through: it shuts the
+// session and the DemonWare connection down and raises Com_Error with
+// its message, EXE_DEMONWARE_DISCONNECT when it is given none (r4 in title
+// update 17). online/demonware.cpp logs who called it.
+#define T_Online_Disconnect    822C89F0
 #define T_D3D_Present          82119608   // the disc's, instruction for instruction (2096 bytes)
 #define T_D3D_ArenaWait        8210D670   // the same (180 bytes)
 #define T_D3D_GpuWaitPoll      82119F00   // the disc's sub_8210EFD8, instruction for instruction
@@ -347,6 +359,18 @@
 // campaign's function: the D3D9 ones match instruction for instruction.
 #define T_Com_Error            82485478   // 0.79 of the campaign's; one of the functions that leave by longjmp
 #define T_Cbuf_AddText         824A2308   // the same "p<digit> " prefix parse (112, 80, 48, 50, 32)
+// The gamepad's layout put into effect, (controller): the profile's buttons
+// and sticks configurations run as "exec <name>" through
+// Cmd_ExecuteSingleCommand(localClientNum, controller, text), at the
+// profile's load and at each change in the options. The Switch 2's Switch
+// layout follows it with the title's bind_swap (console.cpp).
+#define T_Gamepad_ApplyConfig  825ED3D0
+#define T_Cmd_ExecuteSingleCommand 824A3458
+// The function every way out of an online game goes through: it shuts the
+// session and the DemonWare connection down and raises Com_Error with
+// its message, EXE_DEMONWARE_DISCONNECT when it is given none (r4 in title
+// update 17). online/demonware.cpp logs who called it.
+#define T_Online_Disconnect    822CFA28
 #define T_D3D_Present          8210E6E0   // the one caller of VdSwap
 #define T_D3D_ArenaWait        82102508
 // The poll every one of D3D's waits on the GPU calls between checks: it
@@ -547,6 +571,16 @@
 // MW3's sub_8228CA48 instruction for instruction: (localClientNum, text) with
 // the "p<digit> " client prefix parse.
 #define T_Cbuf_AddText         82408B70
+// The gamepad's layout put into effect, (controller): the profile's buttons
+// and sticks configurations run as "exec <name>" through
+// Cmd_ExecuteSingleCommand(localClientNum, controller, text), at the
+// profile's load and at each change in the options. The Switch 2's Switch
+// layout follows it with the title's bind_swap (console.cpp).
+#define T_Gamepad_ApplyConfig  8224FC20
+#define T_Cmd_ExecuteSingleCommand 82409FD8
+// Key_KeynumToString(key, translate): a key's shown name (translate) or its
+// name (0), which some prompts draw by themselves (console.cpp).
+#define T_Key_KeynumToString   8223FFE0
 // The Lua library's error function, luaL_error: the variadic function with the
 // most callers in the executable (874, all in the interpreter's library); it
 // formats into the state, adds where the script was, and raises.

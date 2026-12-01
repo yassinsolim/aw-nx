@@ -35,7 +35,12 @@ namespace
             u64 process = 0;
             if (R_FAILED(svcGetInfo(&process, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) || !(process & 0b111))
                 process = 0b111;
+#ifdef MW2_SWITCH2
+            // The Switch 2 gives an application more cores: every one its mask has.
+            u32 cores = u32(process & 0xFF);
+#else
             u32 cores = u32(process & 0b1111);
+#endif
             const char* asked = std::getenv("MW2_CORE3");
             if (asked && asked[0] == '0') cores &= 0b111;
             LOGI("switch: the process may run on cores 0x%X; its threads use 0x%X%s", u32(process), cores,

@@ -63,7 +63,7 @@ namespace
     std::string GuestString(uint32_t address, size_t limit)
     {
         if (!address) return {};
-        const char* p = reinterpret_cast<const char*>(guest::Base() + address);
+        const char* p = reinterpret_cast<const char*>(guest::Base() + guest::Fold(address));
         size_t n = 0;
         while (n < limit && p[n]) n++;
         return std::string(p, n);

@@ -30,13 +30,56 @@ precision highp int;
 layout(push_constant) uniform Push
 {
     highp vec4 place;    // the frame's left and top in the window, and one over its width and height there
-    highp vec4 params;   // the sharpening, 0 to 1; the rest unused
+    highp vec4 params;   // the sharpening, 0 to 1; 1 for the edge smoothing below in its place; the rest unused
 } push;
 layout(set = 0, binding = 0) uniform mediump sampler2D frame;
 layout(location = 0) out vec4 colour;
 
 // This is set at the limit of providing unnatural results for sharpening.
 const float kLimit = 0.25 - (1.0 / 16.0);
+
+// Edge smoothing (MW2_FXAA, sharpen.cpp), for a title that draws its frame
+// with no multisampling: fast approximate anti-aliasing as Timothy Lottes
+// described it (FXAA, NVIDIA 2009-2011), in its small form -- the luma of
+// four corners a frame texel away finds an edge and its direction, and two
+// and then four taps along it blend across the step; the four-tap blend is
+// kept unless it leaves the neighbourhood's range of luma. Its taps are in
+// the frame's texels, whatever size it is drawn at in the window.
+const float kEdgeThreshold = 1.0 / 8.0;
+const float kEdgeThresholdMin = 1.0 / 24.0;
+const float kReduceMul = 1.0 / 8.0;
+const float kReduceMin = 1.0 / 128.0;
+const float kSpanMax = 8.0;
+
+float Luma(vec3 rgb) { return dot(rgb, vec3(0.299, 0.587, 0.114)); }
+
+vec3 Smoothed(highp vec2 at)
+{
+    highp vec2 texel = 1.0 / vec2(textureSize(frame, 0));
+    vec3 nw = textureLod(frame, at + vec2(-1.0, -1.0) * texel, 0.0).rgb;
+    vec3 ne = textureLod(frame, at + vec2(1.0, -1.0) * texel, 0.0).rgb;
+    vec3 sw = textureLod(frame, at + vec2(-1.0, 1.0) * texel, 0.0).rgb;
+    vec3 se = textureLod(frame, at + vec2(1.0, 1.0) * texel, 0.0).rgb;
+    vec3 m = textureLod(frame, at, 0.0).rgb;
+    float lumaNw = Luma(nw), lumaNe = Luma(ne), lumaSw = Luma(sw), lumaSe = Luma(se), lumaM = Luma(m);
+    float lumaMin = min(lumaM, min(min(lumaNw, lumaNe), min(lumaSw, lumaSe)));
+    float lumaMax = max(lumaM, max(max(lumaNw, lumaNe), max(lumaSw, lumaSe)));
+    // No edge worth the taps: most of the frame stops here.
+    if (lumaMax - lumaMin < max(kEdgeThresholdMin, lumaMax * kEdgeThreshold)) return m;
+
+    // Across the gradient: along the edge.
+    highp vec2 direction = vec2(-((lumaNw + lumaNe) - (lumaSw + lumaSe)), (lumaNw + lumaSw) - (lumaNe + lumaSe));
+    float reduce = max((lumaNw + lumaNe + lumaSw + lumaSe) * (0.25 * kReduceMul), kReduceMin);
+    float scale = 1.0 / (min(abs(direction.x), abs(direction.y)) + reduce);
+    direction = clamp(direction * scale, vec2(-kSpanMax), vec2(kSpanMax)) * texel;
+
+    vec3 two = 0.5 * (textureLod(frame, at + direction * (1.0 / 3.0 - 0.5), 0.0).rgb +
+                      textureLod(frame, at + direction * (2.0 / 3.0 - 0.5), 0.0).rgb);
+    vec3 four = two * 0.5 + 0.25 * (textureLod(frame, at + direction * -0.5, 0.0).rgb +
+                                    textureLod(frame, at + direction * 0.5, 0.0).rgb);
+    float lumaFour = Luma(four);
+    return (lumaFour < lumaMin || lumaFour > lumaMax) ? two : four;
+}
 
 void main()
 {
@@ -45,6 +88,11 @@ void main()
     //    h
     highp vec2 pixel = push.place.zw;
     highp vec2 at = (gl_FragCoord.xy - push.place.xy) * pixel;
+    if (push.params.y > 0.5)
+    {
+        colour = vec4(Smoothed(at), 1.0);
+        return;
+    }
     vec3 b = textureLod(frame, at + vec2(0.0, -pixel.y), 0.0).rgb;
     vec3 d = textureLod(frame, at + vec2(-pixel.x, 0.0), 0.0).rgb;
     vec3 e = textureLod(frame, at, 0.0).rgb;

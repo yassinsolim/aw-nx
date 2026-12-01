@@ -2,6 +2,13 @@
 
 # aw-nx: Call of Duty: Advanced Warfare on the Nintendo Switch
 
+> **Nintendo Switch 2 (this fork, aw-nx2):** native Switch 2 programs
+> (libounce, the Switch 2 Horizon Mesa's NVK) that play under kaiHEN: a fixed
+> 720p (or 1080p) with no dynamic resolution, built under Windows with no
+> WSL by `switch/windows/build.ps1`, in `sdmc:/aw-nx2` and
+> `sdmc:/switch/aw-nx2/aw-nx2.nro`. How it was built, the Mesa files it needs
+> and what changed: [README-switch2.md](README-switch2.md).
+
 *Call of Duty: Advanced Warfare* (Xbox 360, 2014) running natively on a modded
 Nintendo Switch, recompiled from **your own discs**: the campaign, multiplayer
 (the disc's and title update 17's, with the map packs) and Exo Zombies, all from
@@ -340,6 +347,25 @@ After the first build, `ninja -C out/switch-aw` rebuilds the runtime alone.
 | `sdmc:/aw-nx/dlc/` | the Install Disc's `content/` folder, the title update and the packs |
 | `sdmc:/aw-nx/.env` | written by the launcher; more `MW2_...=value` lines can be added |
 | `sdmc:/aw-nx/cache/` | shaders and pipelines, made by the game |
+
+### Building for the Nintendo Switch 2
+
+This fork (aw-nx2) also builds native Nintendo Switch 2 programs, played
+under kaiHEN, with libounce (the ounce-devkit) and the Switch 2 Horizon Mesa
+26.2.7 SDK's NVK, on Windows with no WSL:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File switch\windows\build.ps1 `
+    -GameDisc "<the Game Disc's files>" -Dlc "<Content\0000000000000000\41560914>" `
+    -MesaSdk "<mesa-26.2.7-switch2-horizon-sdk>\opt\devkitpro\portlibs\switch2" `
+    -Llvm "<LLVM>\bin" -CopyGame
+```
+
+It writes the SD card's files to `out\sd2`: `sdmc:/switch/aw-nx2/aw-nx2.nro`
+and `sdmc:/aw-nx2/` (`bin`, `game`, `dlc`). What it needs, which Mesa files it
+uses, the launcher's Switch 2 settings and what changed from the Switch build
+are in **[README-switch2.md](README-switch2.md)**; the details are in
+[docs/switch2.md](docs/switch2.md).
 
 The online builder's workflow is kept in `switch/builder/` and published as
 [aw-nx-builder](https://github.com/yassinsolim/aw-nx-builder). A tag

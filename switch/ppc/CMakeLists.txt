@@ -35,9 +35,14 @@ endif()
 if(NOT EXISTS "${PPC_DIR}/ppc_stores_marked.cpp")
     message(FATAL_ERROR "${PPC_DIR}'s stores are not marked -- run switch/mark_stores.sh ${PPC_DIR}")
 endif()
+# And their addresses fold the second window of the bank on the Switch 2.
+if(NOT EXISTS "${PPC_DIR}/ppc_guest_folded.cpp")
+    message(FATAL_ERROR "${PPC_DIR}'s addresses are not marked -- run switch/mark_stores.sh ${PPC_DIR}")
+endif()
 list(APPEND PPC_SOURCES
     "${PPC_DIR}/ppc_func_mapping.cpp"
     "${PPC_DIR}/ppc_stores_marked.cpp"
+    "${PPC_DIR}/ppc_guest_folded.cpp"
     "${AW_ROOT}/runtime/recomp/ppc_extra_instructions.cpp")
 
 set(SIMDE "${AW_ROOT}/XenonRecomp/thirdparty/simde")

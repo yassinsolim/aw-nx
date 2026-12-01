@@ -150,15 +150,15 @@ namespace
                           (info.bitsPerBlock / 8);
             if (std::FILE* f = std::fopen(path, "wb"))
             {
-                std::fwrite(guest::Base() + va, 1, bytes, f);
+                std::fwrite(guest::Base() + guest::Fold(va), 1, bytes, f);
                 std::fclose(f);
                 LOGI("texture: wrote %s (%zu bytes, tiled as the guest holds them)", path, bytes);
             }
         }
         const gpu::TextureExtents extents = gpu::ExtentsOf(fetch);
         const uint32_t mipVa = extents.mipAddress ? kernel::FromPhysical(extents.mipAddress) : 0;
-        const gpu::TextureData data = gpu::ReadTexture(fetch, guest::Base() + va,
-                                                       mipVa ? guest::Base() + mipVa : nullptr);
+        const gpu::TextureData data = gpu::ReadTexture(fetch, guest::Base() + guest::Fold(va),
+                                                       mipVa ? guest::Base() + guest::Fold(mipVa) : nullptr);
         if (!data.ok)
         {
             LOGW("texture: %s %ux%u not read: %s", name, fetch.Width(), fetch.Height(), data.error);

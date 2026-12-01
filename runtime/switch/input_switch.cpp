@@ -30,6 +30,9 @@ namespace
     void Start()
     {
         const char* layout = std::getenv("MW2_BUTTONS");
+        // The Switch 2's Switch layout (its default) is not made here: the
+        // menus keep the letters, and the title's gameplay bindings are
+        // swapped instead (console.cpp's ButtonLayout).
         g_byPosition = layout && std::strcmp(layout, "positions") == 0;
         padConfigureInput(4, HidNpadStyleSet_NpadStandard);
         padInitialize(&g_pads[0], HidNpadIdType_No1, HidNpadIdType_Handheld);

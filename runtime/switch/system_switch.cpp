@@ -1,6 +1,7 @@
 // The rest of what the runtime needs from Horizon: the start, the end, the
 // applet's messages, the window and the network.
 #include "horizon.h"
+#include "home.h"
 #include "../log.h"
 #include "../run.h"
 #include "../online/service.h"
@@ -27,9 +28,9 @@ namespace
     bool g_nifm = false;
 
     // Where the game's files, its switches and its logs are kept.
-    constexpr const char* kHome = "sdmc:/aw-nx";
+    const char* Home() { return home::At(""); }
     // The title the launcher is to start next (horizon::HandOver).
-    constexpr const char* kNextTitleFile = "sdmc:/aw-nx/next.txt";
+    const char* NextTitleFile() { return home::At("next.txt"); }
 
     // mw2::Run runs the title's main thread on the thread that calls it, and
     // the recompiled code keeps its frames on the host stack: a Linux main
@@ -208,7 +209,7 @@ namespace
 
 void horizon::ApplyDefaults()
 {
-    mkdir("sdmc:/aw-nx/cache", 0777);
+    mkdir(home::At("cache"), 0777);
     // Overwrite 0: a line in .env (settings::Load) is already set and wins.
     // The vertex shaders differ with the vertices' byte order and with where
     // they load their float constants from (below), and so do the driver's
@@ -225,15 +226,15 @@ void horizon::ApplyDefaults()
     const bool arenaConstants = said("MW2_VERTEX_UNIFORMS", "0");
     if (!std::getenv("MW2_PIPELINE_CACHE") && !guestOrder && !arenaConstants)
     {
-        for (const char* old : { "sdmc:/aw-nx/cache/pipeline.vkcache", "sdmc:/aw-nx/cache/pipeline.vkcache.index",
-                                 "sdmc:/aw-nx/cache/pipeline-host.vkcache",
-                                 "sdmc:/aw-nx/cache/pipeline-host.vkcache.index" })
+        for (const char* old : { home::At("cache/pipeline.vkcache"), home::At("cache/pipeline.vkcache.index"),
+                                 home::At("cache/pipeline-host.vkcache"),
+                                 home::At("cache/pipeline-host.vkcache.index") })
             std::remove(old);
     }
-    setenv("MW2_PIPELINE_CACHE", guestOrder ? "sdmc:/aw-nx/cache/pipeline.vkcache"
-                                 : arenaConstants ? "sdmc:/aw-nx/cache/pipeline-host.vkcache"
-                                                  : "sdmc:/aw-nx/cache/pipeline-uniform.vkcache", 0);
-    setenv("MW2_SHADER_CACHE", "sdmc:/aw-nx/cache/shaders.bin", 0);
+    setenv("MW2_PIPELINE_CACHE", guestOrder ? home::At("cache/pipeline.vkcache")
+                                 : arenaConstants ? home::At("cache/pipeline-host.vkcache")
+                                                  : home::At("cache/pipeline-uniform.vkcache"), 0);
+    setenv("MW2_SHADER_CACHE", home::At("cache/shaders.bin"), 0);
     // NVK compiles a pipeline in tens to hundreds of milliseconds on these
     // cores; at its first draw, a level's first frames stop for minutes.
     setenv("MW2_ASYNC_PIPELINES", "1", 0);
@@ -267,6 +268,40 @@ void horizon::ApplyDefaults()
     // from 44.7 to 49.5 fps on the same views, the graphics chip 2.5 ms and
     // the renderer's thread 3.7 ms lighter (fewer indices to convert); a
     // multiplayer match kept its rate and drew the scene larger. 2 gave 1.6 fps.
+#ifdef MW2_SWITCH2
+    // The Nintendo Switch 2: a fixed resolution, docked as well as in the
+    // hand, with no dynamic resolution. Advanced Warfare's frame is the
+    // console's 1280x720 (render_size.cpp: the title takes no other frame)
+    // and the renderer draws it a whole number of times larger. By default
+    // once: 720p in a 1280x720 window, which the system scales to the screen.
+    // MW2_SCALE=2 (the launcher's Resolution) draws it twice as wide and tall
+    // -- 2560x1440, the title's every pass -- and the presenter takes that down
+    // to a 1920x1080 window (ScreenSize). The adaptive governor and the
+    // dynamic scene are off whatever .env or the launcher says, and the scene
+    // is the console's own share of the frame.
+    setenv("MW2_ADAPTIVE", "0", 1);
+    setenv("MW2_SCENE_DYNAMIC", "0", 1);
+    unsetenv("MW2_SCENE");
+    unsetenv("MW2_SCENE_SHARE");
+    unsetenv("MW2_RENDER");
+    setenv("MW2_SCALE", "1", 0);
+    // The title draws its frame with no multisampling; MW2_FXAA=1 (the
+    // launcher's Anti-aliasing) smooths its edges on the way to the window
+    // (gpu/vulkan/sharpen.cpp). Off by default.
+    // The Switch 1's clock tables and Horizon-OC are not this console's.
+    setenv("MW2_CLOCKS", "0", 1);
+    // Mesa's own disk cache of shaders (sdmc:/config/mesa/shader-cache) is
+    // read whole as the device is made: 466 MB after a few sessions, which
+    // with the pipeline cache's 300 MB was most of the black screen before
+    // the first frame. The pipeline cache (MW2_PIPELINE_CACHE) holds the same
+    // compiled shaders and NVK takes them from it, so Mesa's is not kept.
+    setenv("MESA_SHADER_CACHE_DISABLE", "true", 0);
+    {
+        uint32_t width = 0, height = 0;
+        horizon::ScreenSize(width, height);
+        nwindowSetModeDimensions(nwindowGetDefault(), width, height, width, height);
+    }
+#endif
     if (std::strcmp(std::getenv("MW2_ADAPTIVE"), "0") != 0)
         setenv("MW2_LOD_BIAS", "4", 0);
 #if !defined(AW_TITLE_MP)
@@ -444,12 +479,21 @@ bool horizon::InFocus() { return g_focus.load(std::memory_order_relaxed); }
 
 void* horizon::Window() { return nwindowGetDefault(); }
 
-// 720p docked as well as in the hand: the dock scales it to the television,
-// and the GPU has nothing to spare for 1080p.
+// The Switch: 720p docked as well as in the hand: the dock scales it to the
+// television, and the GPU has nothing to spare for 1080p. The Switch 2:
+// 1080p in both (ApplyDefaults sets the window's size for each mode).
 void horizon::ScreenSize(uint32_t& width, uint32_t& height)
 {
+#ifdef MW2_SWITCH2
+    // 720p by default, 1080p for the frame drawn at 2x (ApplyDefaults).
+    const char* scale = std::getenv("MW2_SCALE");
+    const bool large = scale && std::atoi(scale) >= 2;
+    width = large ? 1920 : 1280;
+    height = large ? 1080 : 720;
+#else
     width = 1280;
     height = 720;
+#endif
 }
 
 bool horizon::Docked() { return appletGetOperationMode() == AppletOperationMode_Console; }
@@ -484,12 +528,12 @@ void horizon::RestartProgram()
 
 void horizon::HandOver(const char* xex)
 {
-    if (FILE* file = std::fopen(kNextTitleFile, "w"))
+    if (FILE* file = std::fopen(NextTitleFile(), "w"))
     {
         std::fprintf(file, "%s\n", xex);
         std::fclose(file);
     }
-    else LOGW("next title: cannot write %s", kNextTitleFile);
+    else LOGW("next title: cannot write %s", NextTitleFile());
     std::fflush(nullptr);
 
 #if defined(AW_TITLE_MP)
@@ -520,12 +564,40 @@ bool online::EnterSteamNamespace(int&) { return true; }
 // still running the game; the whole process ends instead.
 extern "C" void aw_nx_report_exit(const char* how, int code);
 
+namespace
+{
+    [[noreturn]] void EndProcess()
+    {
+#if defined(__SWITCH2__)
+        // Under kaiHEN the process is a game's, taken over: ended without
+        // asking the system to close the application, it was a crash at the
+        // HOME menu (bo2-switch-port met the same). ISelfController's Exit
+        // asks, and the system ends the process meanwhile.
+        appletUnlockExit();
+        if (R_SUCCEEDED(serviceDispatch(appletGetServiceSession_SelfController(), 0)))
+            svcSleepThread(20'000'000'000ll);
+#endif
+        svcExitProcess();
+        __builtin_unreachable();
+    }
+}
+
 extern "C" [[noreturn]] void __libnx_exit(int code)
 {
     aw_nx_report_exit("exit", code);
     std::fflush(nullptr);
-    svcExitProcess();
-    __builtin_unreachable();
+    EndProcess();
+}
+
+void horizon::CloseNow(const char* why)
+{
+    static std::atomic<bool> once{ false };
+    if (once.exchange(true))
+        for (;;) svcSleepThread(1'000'000'000ll);   // the first caller is ending it
+    LOGI("--------------------------------------------------");
+    LOGI("exiting: %s; closing at once (the caches are saved as the game goes)", why);
+    std::fflush(nullptr);
+    EndProcess();
 }
 
 // abort() and an exception nobody caught: newlib's abort raises a signal no
@@ -567,7 +639,7 @@ int main(int argc, char** argv)
 {
     std::set_terminate(&Terminate);
     horizon::Initialise(argc, argv);
-    chdir(kHome);
+    chdir(Home());
 
     // As a development run is started on a desktop: the image and the game's
     // folder. Arguments from the loader replace them, for a test of another layout.
@@ -579,14 +651,14 @@ int main(int argc, char** argv)
     static char name[] = "aw";
 #endif
 #if defined(AW_TITLE_MP)
-    static char image[] = "sdmc:/aw-nx/game/default_mp.xex";
+    static std::string image = std::string(home::At("game")) + "/default_mp.xex";
 #else
-    static char image[] = "sdmc:/aw-nx/game/default.xex";
+    static std::string image = std::string(home::At("game")) + "/default.xex";
 #endif
-    static char game[] = "sdmc:/aw-nx/game";
+    static std::string game = home::At("game");
     std::vector<char*> args;
     if (argc > 1) args.assign(argv, argv + argc);
-    else args = { name, image, game };
+    else args = { name, image.data(), game.data() };
     args.push_back(nullptr);
     RunArguments run{ int(args.size() - 1), args.data(), 1 };
 

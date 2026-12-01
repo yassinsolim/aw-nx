@@ -27,13 +27,13 @@ using be64 = be<uint64_t>;
 
 template<class T> inline T* GuestPtr(uint32_t addr)
 {
-    return addr ? reinterpret_cast<T*>(guest::Base() + addr) : nullptr;
+    return addr ? reinterpret_cast<T*>(guest::Base() + guest::Fold(addr)) : nullptr;
 }
 
 inline std::string GuestAnsi(uint32_t addr)
 {
     if (!addr) return {};
-    const char* p = reinterpret_cast<const char*>(guest::Base() + addr);
+    const char* p = reinterpret_cast<const char*>(guest::Base() + guest::Fold(addr));
     return std::string(p);
 }
 

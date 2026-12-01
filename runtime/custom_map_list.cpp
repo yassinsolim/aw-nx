@@ -86,14 +86,14 @@ namespace
     uint32_t Alloc(uint32_t size)
     {
         const uint32_t at = kernel::AllocateGuest(size, 16);
-        if (at) std::memset(guest::Base() + at, 0, size);
+        if (at) std::memset(guest::Base() + guest::Fold(at), 0, size);
         return at;
     }
 
     uint32_t GuestString(const std::string& text)
     {
         const uint32_t at = Alloc(uint32_t(text.size()) + 1);
-        if (at) std::memcpy(guest::Base() + at, text.c_str(), text.size() + 1);
+        if (at) std::memcpy(guest::Base() + guest::Fold(at), text.c_str(), text.size() + 1);
         return at;
     }
 

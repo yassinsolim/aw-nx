@@ -1798,7 +1798,14 @@ namespace
             g.shown = true;
             // The applet's messages. The HOME menu's close is an exit request,
             // the exit being held for it (horizon::Initialise).
-            if (!horizon::Pump()) crash::RequestExit("the system asked the game to close");
+            if (!horizon::Pump())
+            {
+#if defined(MW2_SWITCH2)
+                horizon::CloseNow("the system asked the game to close");
+#else
+                crash::RequestExit("the system asked the game to close");
+#endif
+            }
             // In the HOME menu's background a present waits for a screen the
             // game does not have: the frames are let go, as on a phone whose
             // activity is paused.

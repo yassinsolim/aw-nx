@@ -9,6 +9,7 @@
 #include "content.h"
 #include "disc.h"
 #include "report.h"
+#include "../../runtime/switch/home.h"
 #include "third_party/qrcodegen/qrcodegen.h"
 
 #include <dirent.h>
@@ -30,16 +31,16 @@
 
 namespace
 {
-    constexpr const char* kEnvFile = "sdmc:/aw-nx/.env";
-    constexpr const char* kNextFile = "sdmc:/aw-nx/next.txt";
-    constexpr const char* kLaunchDataFile = "sdmc:/aw-nx/launchdata.bin";
-    constexpr const char* kGameFolder = "sdmc:/aw-nx/game";
-    constexpr const char* kDlcFolder = "sdmc:/aw-nx/dlc";
+    const char* EnvFile() { return home::At(".env"); }
+    const char* NextFile() { return home::At("next.txt"); }
+    const char* LaunchDataFile() { return home::At("launchdata.bin"); }
+    const char* GameFolder() { return home::At("game"); }
+    const char* DlcFolder() { return home::At("dlc"); }
     constexpr const char* kDefaultRelay = "mw3.yassin.app:3074";
-    constexpr const char* kFolder = "sdmc:/aw-nx";
-    constexpr const char* kLogFile = "sdmc:/aw-nx/aw.log";
-    constexpr const char* kPreviousLogFile = "sdmc:/aw-nx/aw-previous.log";
-    constexpr const char* kUploadFolder = "sdmc:/aw-nx/upload";
+    const char* Folder() { return home::At(""); }
+    const char* LogFile() { return home::At("aw.log"); }
+    const char* PreviousLogFile() { return home::At("aw-previous.log"); }
+    const char* UploadFolder() { return home::At("upload"); }
     constexpr const char* kIssuesUrl = "https://github.com/yassinsolim/aw-nx/issues";
     constexpr const char* kDiscordUrl = "https://yassin.app/discord";
     // The launcher's own lines in .env; the runtime reads only MW2_ ones, and
@@ -55,15 +56,18 @@ namespace
 
     enum class Program { Campaign, Multiplayer, Updated };
 
+    // In the folder's bin; failing that, in the other folder's (the game's
+    // files at the root and its programs beside the launcher, or the reverse).
     const char* PathOf(Program program)
     {
-        switch (program)
-        {
-        case Program::Campaign: return "sdmc:/aw-nx/bin/aw.nro";
-        case Program::Multiplayer: return "sdmc:/aw-nx/bin/awmp.nro";
-        case Program::Updated: return "sdmc:/aw-nx/bin/awmp17.nro";
-        }
-        return "";
+        const char* name = program == Program::Campaign ? "aw.nro"
+                         : program == Program::Multiplayer ? "awmp.nro" : "awmp17.nro";
+        const std::string relative = std::string("bin/") + name;
+        const char* path = home::At(relative.c_str());
+        if (home::Exists(path)) return path;
+        const char* otherFolder = home::Folder() == home::kRoot ? home::kInSwitch : home::kRoot;
+        const std::string elsewhere = std::string(otherFolder) + "/" + relative;
+        return home::Exists(elsewhere) ? home::Kept(elsewhere) : path;
     }
 
     bool IsFile(const char* path)
@@ -96,13 +100,13 @@ namespace
     std::vector<std::string> DiscImages()
     {
         std::vector<std::string> images;
-        if (DIR* dir = opendir(kFolder))
+        if (DIR* dir = opendir(Folder()))
         {
             while (dirent* entry = readdir(dir))
             {
                 const size_t length = std::strlen(entry->d_name);
                 if (length > 4 && strcasecmp(entry->d_name + length - 4, ".iso") == 0)
-                    images.push_back(std::string(kFolder) + "/" + entry->d_name);
+                    images.push_back(std::string(Folder()) + "/" + entry->d_name);
             }
             closedir(dir);
         }
@@ -131,7 +135,7 @@ namespace
         void Load()
         {
             lines.clear();
-            FILE* file = std::fopen(kEnvFile, "r");
+            FILE* file = std::fopen(EnvFile(), "r");
             if (!file) return;
             char buffer[1024];
             while (std::fgets(buffer, sizeof buffer, file))
@@ -175,8 +179,8 @@ namespace
 
         bool Save() const
         {
-            mkdir("sdmc:/aw-nx", 0777);
-            FILE* file = std::fopen(kEnvFile, "w");
+            mkdir(Folder(), 0777);
+            FILE* file = std::fopen(EnvFile(), "w");
             if (!file) return false;
             for (const std::string& line : lines) std::fprintf(file, "%s\n", line.c_str());
             return std::fclose(file) == 0;
@@ -271,8 +275,10 @@ namespace
     }
 
     // `text` wrapped at `width` from `column`; the rows it took.
-    int Wrapped(int row, int column, int width, const char* style, const std::string& text)
+    int Wrapped(int row, int column, int width, const char* style, const std::string& written)
     {
+        // The texts name sdmc:/aw-nx; the folder in use is put in its place.
+        const std::string text = home::Text(written);
         int used = 0;
         size_t at = 0;
         while (at < text.size())
@@ -298,11 +304,11 @@ namespace
         void Load()
         {
             env.Load();
-            found = content::Scan(kGameFolder, kDlcFolder);
+            found = content::Scan(GameFolder(), DlcFolder());
             console = report::Read();
             nickname = Nickname();
             MakeSettings();
-            FILE* file = std::fopen(kNextFile, "r");
+            FILE* file = std::fopen(NextFile(), "r");
             if (file)
             {
                 char line[64] = {};
@@ -315,7 +321,7 @@ namespace
                 }
                 std::fclose(file);
                 if (continuing) deadline = armGetSystemTick() + armNsToTicks(kContinueSeconds * 1000000000ull);
-                else std::remove(kNextFile);
+                else std::remove(NextFile());
             }
             dirty = true;
         }
@@ -420,10 +426,20 @@ namespace
                   { { "", "65 (the console's)" }, { "75", "75" }, { "80", "80" }, { "90", "90" }, { "100", "100" },
                     { "110", "110" }, { "120", "120" } },
                   "" },
+#if defined(__SWITCH2__)
+                // The game's Switch layout (runtime/console.cpp's ButtonLayout):
+                // its bindings with A and B, and X and Y, swapped; not the menus.
+                { "MW2_BUTTONS", "Button layout",
+                  "Switch: in play, the layout chosen in the game's options with A and B, and X and Y, swapped: "
+                  "B jumps where the Xbox's A is. The menus keep A to confirm and B to go back. Default: the "
+                  "game's layout as it is.",
+                  { { "", "Switch" }, { "letters", "Default" } }, "" },
+#else
                 { "MW2_BUTTONS", "Buttons",
                   "Switch letters: the button a prompt names is the one with that letter, A to confirm and B to go "
                   "back. Xbox positions: the button where the Xbox's is, B to confirm.",
                   { { "", "Switch letters" }, { "positions", "Xbox positions" } }, "" },
+#endif
                 { "MW2_FPS_LIMIT", "Frame rate limit",
                   "30 is steadier where a level is too much for the console at 60.",
                   { { "60", "60 frames a second" }, { "30", "30 frames a second" } }, "60" },
@@ -431,6 +447,10 @@ namespace
                   "The frames shown in the last second, the longest of them and a graph of the last hundred, at "
                   "the top left of the screen: what a performance report needs.",
                   { { "", "Off" }, { "1", "On" } }, "" },
+#if !defined(__SWITCH2__)
+                // The Switch 2 has a fixed resolution, no dynamic one, and keeps
+                // the system's clocks (runtime/switch/system_switch.cpp): neither
+                // setting is its.
                 { "MW2_ADAPTIVE", "Graphics",
                   "Adaptive draws the scene a little smaller and leaves shadows out while the console is behind, "
                   "and distant models simpler, nearer 60 frames a second. Full quality keeps every pixel, shadow "
@@ -441,6 +461,18 @@ namespace
                   "tenth more frames; keep its RAM overclock off, which crashed the game. Stock stays at 1785 and "
                   "921 MHz and lasts longer on battery.",
                   { { "", "Overclocked where installed" }, { "stock", "Stock" } }, "" },
+#else
+                // The Switch 2's fixed resolution and its edge smoothing
+                // (runtime/switch/system_switch.cpp, gpu/vulkan/sharpen.cpp).
+                { "MW2_SCALE", "Resolution",
+                  "720p draws the game at the console's own size. 1080p draws it at 2560x1440 and shows it at "
+                  "1920x1080: sharper, and the graphics chip has more to do.",
+                  { { "", "720p" }, { "2", "1080p" } }, "" },
+                { "MW2_FXAA", "Anti-aliasing",
+                  "FXAA smooths the jagged edges the game draws, for a fraction of a millisecond a frame, and "
+                  "softens the picture a little.",
+                  { { "", "Off" }, { "1", "FXAA" } }, "" },
+#endif
                 { kLogKey, "Log",
                   "What the game does, in sdmc:/aw-nx/aw.log, with the run before kept as aw-previous.log: what a "
                   "bug report needs (Help and tools, Report a problem).",
@@ -518,8 +550,8 @@ namespace
             const bool campaign = program == Program::Campaign;
             if (campaign ? !found.campaign : !found.multiplayer)
             {
-                Say(kBad, std::string(kGameFolder) + (campaign ? "/default.xex" : "/default_mp.xex") +
-                              " is missing: copy the disc's files to " + kGameFolder + ".");
+                Say(kBad, std::string(GameFolder()) + (campaign ? "/default.xex" : "/default_mp.xex") +
+                              " is missing: copy the disc's files to " + GameFolder() + ".");
                 return false;
             }
             if (!IsFile(path))
@@ -548,10 +580,10 @@ namespace
                 // A title the other started carries on in its log.
                 if (!continuing)
                 {
-                    std::remove(kPreviousLogFile);
-                    std::rename(kLogFile, kPreviousLogFile);
+                    std::remove(PreviousLogFile());
+                    std::rename(LogFile(), PreviousLogFile());
                 }
-                env.Set("MW2_LOG_FILE", kLogFile);
+                env.Set("MW2_LOG_FILE", LogFile());
                 env.Set("MW2_LOG_APPEND", continuing ? "1" : "");
                 env.Set("MW2_REPORT", "1");
             }
@@ -564,14 +596,14 @@ namespace
             env.Save();
             if (launchData)
             {
-                if (FILE* file = std::fopen(kLaunchDataFile, "wb"))
+                if (FILE* file = std::fopen(LaunchDataFile(), "wb"))
                 {
                     std::fwrite(launchData->data(), 1, launchData->size(), file);
                     std::fclose(file);
                 }
             }
-            else if (!continuing) std::remove(kLaunchDataFile);
-            std::remove(kNextFile);
+            else if (!continuing) std::remove(LaunchDataFile());
+            std::remove(NextFile());
             char argv[300];
             std::snprintf(argv, sizeof argv, "\"%s\"", path);
             if (R_FAILED(envSetNextLoad(path, argv)))
@@ -724,7 +756,7 @@ namespace
             std::string done;
             for (const std::string& path : images)
             {
-                const std::string name = path.substr(std::strlen(kFolder) + 1);
+                const std::string name = path.substr(std::strlen(Folder()) + 1);
                 ShowProgress("Reading " + name, 0, 0, "");
                 const disc::Image image = disc::Read(path);
                 if (!image.error.empty())
@@ -743,7 +775,7 @@ namespace
                 u64 drawn = 0;
                 bool stop = false;
                 const std::string error = disc::Extract(
-                    path, image, game ? kGameFolder : kDlcFolder, game ? "" : "content/",
+                    path, image, game ? GameFolder() : DlcFolder(), game ? "" : "content/",
                     [&](uint64_t at, uint64_t total, const std::string& file) {
                         const u64 now = armGetSystemTick();
                         if (now - drawn < armNsToTicks(250000000ull) && at < total) return true;
@@ -755,14 +787,14 @@ namespace
                     });
                 if (!error.empty())
                 {
-                    found = content::Scan(kGameFolder, kDlcFolder);
+                    found = content::Scan(GameFolder(), DlcFolder());
                     Say(error == "stopped" ? kWarn : kBad,
                         error == "stopped" ? "Stopped. Install again to carry on where it stopped." : error);
                     return;
                 }
                 done += (done.empty() ? "" : " ") + name + (game ? ": the game's files are in." : ": its content is in.");
             }
-            found = content::Scan(kGameFolder, kDlcFolder);
+            found = content::Scan(GameFolder(), DlcFolder());
             Say(kGood, done + " The .iso files can be deleted now.");
         }
 
@@ -794,10 +826,10 @@ namespace
                 Say(kBad, "The game's files are not in sdmc:/aw-nx/game yet (Install from disc images).");
                 return;
             }
-            mkdir(kUploadFolder, 0777);
-            const std::string upload = kUploadFolder;
-            if (!CopyFile(std::string(kGameFolder) + "/default.xex", upload + "/aw-default.xex") ||
-                !CopyFile(std::string(kGameFolder) + "/default_mp.xex", upload + "/aw-default_mp.xex"))
+            mkdir(UploadFolder(), 0777);
+            const std::string upload = UploadFolder();
+            if (!CopyFile(std::string(GameFolder()) + "/default.xex", upload + "/aw-default.xex") ||
+                !CopyFile(std::string(GameFolder()) + "/default_mp.xex", upload + "/aw-default_mp.xex"))
             {
                 Say(kBad, "The executables could not be copied to sdmc:/aw-nx/upload.");
                 return;
@@ -839,8 +871,8 @@ namespace
             if (down & HidNpadButton_B)
             {
                 continuing = false;
-                std::remove(kNextFile);
-                std::remove(kLaunchDataFile);
+                std::remove(NextFile());
+                std::remove(LaunchDataFile());
                 Say(kNormal, "Stayed in the launcher.");
                 return;
             }
@@ -960,8 +992,11 @@ namespace
             };
             item("Console", kNormal, (console.model.empty() ? std::string("?") : console.model) + ", firmware " +
                                          (console.firmware.empty() ? std::string("?") : console.firmware));
+#if !defined(__SWITCH2__)
+            // A Switch 2 runs homebrew under kaiHEN, with no Atmosphère.
             item("Atmosphere", console.atmosphere.empty() ? kWarn : kNormal,
                  console.atmosphere.empty() ? "not found" : console.atmosphere);
+#endif
             char memory[96];
             std::snprintf(memory, sizeof memory, "%.1f GB, %s", double(console.memory) / (1024.0 * 1024.0 * 1024.0),
                           console.application && console.memory >= kLeastMemory

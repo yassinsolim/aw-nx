@@ -23,8 +23,12 @@ CLANG=${CLANG:-clang++-18}
 XENON=$REPO/XenonRecomp
 XENON_COMMIT=$(sed -n 's/^XENON_COMMIT=//p' build.sh)
 PATCH=$REPO/patches/xenonrecomp-mw2.patch
-XENON_EXE=$XENON/build/XenonRecomp/XenonRecomp
-ANALYSE_EXE=$XENON/build/XenonAnalyse/XenonAnalyse
+# Under Windows (devkitPro's MSYS2, switch/windows/build.ps1) the recompiler is
+# built with clang-cl and Microsoft's libraries beforehand, and is a .exe.
+EXE=""
+case "$(uname -s)" in MSYS*|MINGW*) EXE=.exe ;; esac
+XENON_EXE=$XENON/build/XenonRecomp/XenonRecomp$EXE
+ANALYSE_EXE=$XENON/build/XenonAnalyse/XenonAnalyse$EXE
 LOGS=$REPO/out/logs
 mkdir -p "$LOGS" aw/tu0
 step() { printf '\n==> %s\n' "$*"; }
@@ -66,7 +70,7 @@ fi
 if [[ " $TITLES " == *" awmp17 "* ]] && [ ! -f aw/tu17/default_mp.xex ]; then
     step "apply the title update's patch to default_mp.xex"
     mkdir -p aw/tu17
-    patcher=$XENON/build/xexpatch
+    patcher=$XENON/build/xexpatch$EXE
     if [ ! -x "$patcher" ]; then
         "$CLANG" -std=c++20 -O1 -w -DMW2_HAVE_XEX_PATCHER \
             "-I$XENON/XenonUtils" "-I$XENON/thirdparty/simde" "-I$XENON/thirdparty/libmspack/libmspack/mspack" \

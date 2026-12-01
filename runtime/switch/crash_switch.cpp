@@ -2,6 +2,12 @@
 // thread registry the report reads, and the watchdog.
 #include "../crash.h"
 #include "horizon.h"
+#include "home.h"
+#if defined(__SWITCH2__)
+extern "C" {
+#include <switch2/memory/heap.h>
+}
+#endif
 #include "../diagnostics.h"
 #include "../gpu/gpu.h"
 #include "../gpu/internal.h"
@@ -46,6 +52,12 @@ namespace vk { uint64_t PresentedFrames(); }
 
 namespace
 {
+    // In the game's folder (home.h), worked out by crash::Install: a fault
+    // handler only reads them.
+    const char* CrashFile() { static const char* const path = home::At("crash.txt"); return path; }
+    const char* ExitFile() { static const char* const path = home::At("exit.txt"); return path; }
+    const char* ProfileFile() { static const char* const path = home::At("profile.txt"); return path; }
+
     // Set once the game is shutting down: its frames stop on purpose then, and
     // the heartbeat's stall report would only hold up the shutdown's writes.
     std::atomic<bool> g_ending{ false };
@@ -54,6 +66,11 @@ namespace
     // taken from sbrk yet.
     size_t HeapFree()
     {
+#if defined(__SWITCH2__)
+        // libounce's malloc is mimalloc (switch2/memory/heap.h): mallinfo
+        // and newlib's heap variables do not describe it.
+        return size_t(heapGetFreeSize());
+#endif
         const struct mallinfo heap = mallinfo();
         const size_t total = size_t(fake_heap_end - fake_heap_start);
         return size_t(heap.fordblks) + (total > size_t(heap.arena) ? total - size_t(heap.arena) : 0);
@@ -324,7 +341,7 @@ namespace
             profile.swap(g_profile);
         }
         if (profile.empty()) return;
-        FILE* out = std::fopen("sdmc:/aw-nx/profile.txt", "a");
+        FILE* out = std::fopen(ProfileFile(), "a");
         if (!out) return;
         std::fprintf(out, "== %s\n", mw2log::Stamp());
         for (const auto& [handle, p] : profile)
@@ -344,7 +361,7 @@ namespace
 
     void Report(uint32_t type, const ThreadExceptionFrameA64& frame, const uint64_t* saved)
     {
-        g_report = std::fopen("sdmc:/aw-nx/crash.txt", "w");
+        g_report = std::fopen(CrashFile(), "w");
         const uint8_t* base = guest::Base();
         const auto far = static_cast<uintptr_t>(frame.far);
         Line("\n[E] ---- guest fault: %s (type %x, esr %08x) on thread \"%s\" ----\n", Kind(type, frame.esr),
@@ -411,6 +428,9 @@ extern "C" bool aw_nx_exception(uint32_t type, ThreadExceptionFrameA64* frame, c
 
 void crash::Install()
 {
+    CrashFile();
+    ExitFile();
+    ProfileFile();
     if (const unsigned seconds = unsigned(diag::Number("MW2_WATCHDOG")))
     {
         LOGI("watchdog armed for %u seconds", seconds);
@@ -418,7 +438,7 @@ void crash::Install()
     }
     if (const unsigned ms = unsigned(diag::Number("MW2_PROFILE")))
     {
-        LOGI("profiling every registered thread every %u ms into sdmc:/aw-nx/profile.txt", ms);
+        LOGI("profiling every registered thread every %u ms into %s", ms, ProfileFile());
         std::thread(Profile, ms).detach();
     }
     // MW2_HEARTBEAT=<ms>: a line that often, so a process that vanishes
@@ -545,7 +565,7 @@ extern "C" void aw_nx_report_exit(const char* how, int code)
     static std::atomic<bool> once{ false };
     if (once.exchange(true)) return;
     std::fflush(stderr);
-    g_report = std::fopen("sdmc:/aw-nx/exit.txt", "w");
+    g_report = std::fopen(ExitFile(), "w");
     Line("\n[E] ---- %s (%d) on thread \"%s\" ----\n", how, code, t_name ? t_name : "?");
     Line("[E] last step: %s\n", crash::LastStep());
     u64 total = 0, used = 0;
@@ -557,7 +577,10 @@ extern "C" void aw_nx_report_exit(const char* how, int code)
          size_t(heap.fordblks) >> 20, HeapFree() >> 20);
     Handle limits = INVALID_HANDLE;
     s64 threads = -1, threadLimit = -1;
-    if (R_SUCCEEDED(svcGetInfo(reinterpret_cast<u64*>(&limits), InfoType_ResourceLimit, INVALID_HANDLE, 0)) &&
+    // Only where the loader allows the calls: kaiHEN (the Switch 2) ends the
+    // process at one it does not, and the report would end here.
+    if (envIsSyscallHinted(0x30) && envIsSyscallHinted(0x31) &&
+        R_SUCCEEDED(svcGetInfo(reinterpret_cast<u64*>(&limits), InfoType_ResourceLimit, INVALID_HANDLE, 0)) &&
         limits != INVALID_HANDLE)
     {
         svcGetResourceLimitCurrentValue(&threads, limits, LimitableResource_Threads);

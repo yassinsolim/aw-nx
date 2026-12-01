@@ -133,7 +133,7 @@ namespace
             uint16_t blockAlign, bits; char data[4]; uint32_t dataSize;
         };
         // Six planes of 256 big-endian floats to interleaved host floats.
-        const uint32_t* in = reinterpret_cast<const uint32_t*>(guest::Base() + samplesGuestAddress);
+        const uint32_t* in = reinterpret_cast<const uint32_t*>(guest::Base() + guest::Fold(samplesGuestAddress));
         float frame[kFrameFloats];
         for (uint32_t s = 0; s < kSamplesPerChannel; s++)
             for (uint32_t c = 0; c < kChannels; c++)
@@ -483,7 +483,7 @@ void apu::audio::SubmitFrame(uint32_t handle, uint32_t samplesGuestAddress)
     {
         // Six planes of 256 big-endian floats to interleaved host floats,
         // the same conversion the SDL path makes; the sink folds them down.
-        const uint32_t* in = reinterpret_cast<const uint32_t*>(guest::Base() + samplesGuestAddress);
+        const uint32_t* in = reinterpret_cast<const uint32_t*>(guest::Base() + guest::Fold(samplesGuestAddress));
         alignas(16) float out[kFrameFloats];
         for (uint32_t s = 0; s < kSamplesPerChannel; s++)
             for (uint32_t c = 0; c < kChannels; c++)
@@ -507,7 +507,7 @@ void apu::audio::SubmitFrame(uint32_t handle, uint32_t samplesGuestAddress)
     if (queued > int(kHighWaterFrames * kFrameBytes)) { g_dropped++; return; }
 
     // Six planes of 256 big-endian floats to interleaved host floats.
-    const uint32_t* in = reinterpret_cast<const uint32_t*>(guest::Base() + samplesGuestAddress);
+    const uint32_t* in = reinterpret_cast<const uint32_t*>(guest::Base() + guest::Fold(samplesGuestAddress));
     alignas(16) float out[kFrameFloats];
     for (uint32_t s = 0; s < kSamplesPerChannel; s++)
         for (uint32_t c = 0; c < kChannels; c++)

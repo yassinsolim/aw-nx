@@ -42,7 +42,7 @@ namespace
     std::string Format(const PPCContext& ctx, uint32_t formatAddress, int firstArgument = 5)
     {
         if (!formatAddress) return "(null format)";
-        const char* f = reinterpret_cast<const char*>(guest::Base() + formatAddress);
+        const char* f = reinterpret_cast<const char*>(guest::Base() + guest::Fold(formatAddress));
         Args args{ ctx, firstArgument };
         std::string out;
         char scratch[64];

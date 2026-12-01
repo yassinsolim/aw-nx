@@ -49,6 +49,13 @@ namespace horizon
     // installed as a title of its own; otherwise it returns.
     void RestartProgram();
 
+    // The HOME menu's Close Software on the Switch 2: the process ends at
+    // once, asking the system to close the application, with none of the
+    // run's end (the caches are saved every ten seconds as the game goes).
+    // The system ends a process that takes longer, and under kaiHEN that is
+    // an error at the HOME menu.
+    [[noreturn]] void CloseNow(const char* why);
+
     // The title asked for another start -- of `xex`, default.xex or
     // default_mp.xex -- which a homebrew program cannot make itself: hbloader
     // takes another program only from a process with no other threads, and a

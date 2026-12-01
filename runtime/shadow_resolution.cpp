@@ -28,7 +28,7 @@ namespace
 
     uint32_t Load(uint32_t address)
     {
-        const uint8_t* p = guest::Base() + address;
+        const uint8_t* p = guest::Base() + guest::Fold(address);
         return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
     }
 

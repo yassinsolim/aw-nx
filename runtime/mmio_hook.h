@@ -14,6 +14,46 @@
 
 extern "C" void mw2_xma_register_store(uint32_t address, uint32_t value);
 
+// The Switch 2's one view of the physical bank (guest_memory.h): every guest
+// address in the 0xC0000000 window is folded onto the same offset in the
+// 0xA0000000 one. The loads and stores below do it with PPC_EA, and the
+// addresses XenonRecomp writes as plain expressions -- vector loads and
+// stores, lwarx/stwcx., dcbz, setjmp/longjmp -- are made to start from
+// PPC_GB by switch/mark_stores.sh, whose operator+ folds the offset added to
+// it. Four instructions an access. A stack access (an offset from r1) is left
+// alone, as PPC_SP_LOAD_* and PPC_SP_STORE_*: the guest's stacks come from
+// its heap, below the bank, and a quarter of all accesses are to them.
+// Elsewhere all three are the plain base, and the code is what it was.
+#if defined(__SWITCH2__)
+#define MW2_APERTURE_FOLD 1
+static inline __attribute__((always_inline)) uint32_t mw2_fold(uint32_t ea)
+{
+    return ea - (uint32_t((ea >> 29) == 6u) << 29);
+}
+struct mw2_guest_base
+{
+    uint8_t* at;
+    template<class T> uint8_t* operator+(T offset) const { return at + mw2_fold(uint32_t(offset)); }
+};
+#define PPC_EA(x) mw2_fold(uint32_t(x))
+#define PPC_GB (mw2_guest_base{ base })
+#define PPC_LOAD_U8(x) *(volatile uint8_t*)(base + PPC_EA(x))
+#define PPC_LOAD_U16(x) __builtin_bswap16(*(volatile uint16_t*)(base + PPC_EA(x)))
+#define PPC_LOAD_U32(x) __builtin_bswap32(*(volatile uint32_t*)(base + PPC_EA(x)))
+#define PPC_LOAD_U64(x) __builtin_bswap64(*(volatile uint64_t*)(base + PPC_EA(x)))
+#define PPC_SP_LOAD_U8(x) *(volatile uint8_t*)(base + uint32_t(x))
+#define PPC_SP_LOAD_U16(x) __builtin_bswap16(*(volatile uint16_t*)(base + uint32_t(x)))
+#define PPC_SP_LOAD_U32(x) __builtin_bswap32(*(volatile uint32_t*)(base + uint32_t(x)))
+#define PPC_SP_LOAD_U64(x) __builtin_bswap64(*(volatile uint64_t*)(base + uint32_t(x)))
+#else
+#define PPC_EA(x) (x)
+#define PPC_GB base
+#define PPC_SP_LOAD_U8(x) PPC_LOAD_U8(x)
+#define PPC_SP_LOAD_U16(x) PPC_LOAD_U16(x)
+#define PPC_SP_LOAD_U32(x) PPC_LOAD_U32(x)
+#define PPC_SP_LOAD_U64(x) PPC_LOAD_U64(x)
+#endif
+
 #define PPC_MM_STORE_U32(x, y)                                              \
     do {                                                                    \
         const uint32_t mw2_ea = (x);                                        \
@@ -32,26 +72,28 @@ extern "C" void mw2_xma_register_store(uint32_t address, uint32_t value);
 // page by setting that byte. Two instructions a store. A store that spans
 // two pages marks the first: the title's own are aligned, and none of the
 // pages a reader watches is written by an unaligned store across its end.
+// On the Switch 2 the page marked is the folded one, which the watch reads
+// as the bank's either way.
 #if defined(__SWITCH__)
 extern "C" __attribute__((visibility("hidden"))) uint8_t mw2_dirty[];
 #define MW2_MARK_EA(ea) (((volatile uint8_t*)mw2_dirty)[uint32_t(ea) >> 12] = 0)
 #define MW2_MARK_AT(p) MW2_MARK_EA((const uint8_t*)(p) - base)
-#define PPC_STORE_U8(x, y)                                                  \
-    do { const uint32_t mw2_sea = (x);                                      \
-         *(volatile uint8_t*)(base + mw2_sea) = (y);                        \
+#define MW2_SAME(v) (v)
+#define MW2_STACK_EA(x) uint32_t(x)
+#define MW2_STORE(type, swap, ea, x, y)                                     \
+    do { const uint32_t mw2_sea = ea(x);                                    \
+         *(volatile type*)(base + mw2_sea) = swap(y);                       \
          MW2_MARK_EA(mw2_sea); } while (0)
-#define PPC_STORE_U16(x, y)                                                 \
-    do { const uint32_t mw2_sea = (x);                                      \
-         *(volatile uint16_t*)(base + mw2_sea) = __builtin_bswap16(y);      \
-         MW2_MARK_EA(mw2_sea); } while (0)
-#define PPC_STORE_U32(x, y)                                                 \
-    do { const uint32_t mw2_sea = (x);                                      \
-         *(volatile uint32_t*)(base + mw2_sea) = __builtin_bswap32(y);      \
-         MW2_MARK_EA(mw2_sea); } while (0)
-#define PPC_STORE_U64(x, y)                                                 \
-    do { const uint32_t mw2_sea = (x);                                      \
-         *(volatile uint64_t*)(base + mw2_sea) = __builtin_bswap64(y);      \
-         MW2_MARK_EA(mw2_sea); } while (0)
+#define PPC_STORE_U8(x, y)  MW2_STORE(uint8_t, MW2_SAME, PPC_EA, x, y)
+#define PPC_STORE_U16(x, y) MW2_STORE(uint16_t, __builtin_bswap16, PPC_EA, x, y)
+#define PPC_STORE_U32(x, y) MW2_STORE(uint32_t, __builtin_bswap32, PPC_EA, x, y)
+#define PPC_STORE_U64(x, y) MW2_STORE(uint64_t, __builtin_bswap64, PPC_EA, x, y)
+#if defined(MW2_APERTURE_FOLD)
+#define PPC_SP_STORE_U8(x, y)  MW2_STORE(uint8_t, MW2_SAME, MW2_STACK_EA, x, y)
+#define PPC_SP_STORE_U16(x, y) MW2_STORE(uint16_t, __builtin_bswap16, MW2_STACK_EA, x, y)
+#define PPC_SP_STORE_U32(x, y) MW2_STORE(uint32_t, __builtin_bswap32, MW2_STACK_EA, x, y)
+#define PPC_SP_STORE_U64(x, y) MW2_STORE(uint64_t, __builtin_bswap64, MW2_STACK_EA, x, y)
+#endif
 #define PPC_STORE_V128(p, v)                                                \
     do { simde__m128i* mw2_sp = (p);                                        \
          simde_mm_store_si128(mw2_sp, v);                                   \
@@ -73,4 +115,11 @@ extern "C" __attribute__((visibility("hidden"))) uint8_t mw2_dirty[];
 #define PPC_CAS_U32(p, expected, wanted) __sync_bool_compare_and_swap(p, expected, wanted)
 #define PPC_CAS_U64(p, expected, wanted) __sync_bool_compare_and_swap(p, expected, wanted)
 #define PPC_ZERO(p, value, bytes) memset(p, value, bytes)
+#endif
+
+#if !defined(MW2_APERTURE_FOLD)
+#define PPC_SP_STORE_U8(x, y)  PPC_STORE_U8(x, y)
+#define PPC_SP_STORE_U16(x, y) PPC_STORE_U16(x, y)
+#define PPC_SP_STORE_U32(x, y) PPC_STORE_U32(x, y)
+#define PPC_SP_STORE_U64(x, y) PPC_STORE_U64(x, y)
 #endif

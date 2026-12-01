@@ -132,8 +132,8 @@ namespace
             return;
         }
 
-        std::memcpy(guest::Base() + headerAddress, xexHeader.data(), xexHeader.size());
-        std::memset(guest::Base() + ldrAddress, 0, kLdrEntrySize);
+        std::memcpy(guest::Base() + guest::Fold(headerAddress), xexHeader.data(), xexHeader.size());
+        std::memset(guest::Base() + guest::Fold(ldrAddress), 0, kLdrEntrySize);
         *GuestPtr<be32>(ldrAddress + kXexHeaderBaseOffset) = headerAddress;
         *GuestPtr<be32>(handleSlot) = ldrAddress;
         *GuestPtr<be32>(importRecord) = handleSlot;
@@ -235,7 +235,7 @@ namespace
             const uint32_t record = found->second;
             const uint32_t address = kernel::AllocateGuest(variable.size, 16);
             if (!address) { LOGE("%s: no guest memory for the kernel's variable", variable.name); continue; }
-            std::memset(guest::Base() + address, 0, variable.size);
+            std::memset(guest::Base() + guest::Fold(address), 0, variable.size);
             if (variable.fill) variable.fill(address);
             *GuestPtr<be32>(record) = address;
             LOGI("%s: import %08X -> %08X", variable.name, record, address);
@@ -359,7 +359,7 @@ void kernel::InstallTimeStampBundle()
 
     g_timeStampBundle = AllocateGuest(sizeof(TimeStampBundle), 16);
     if (!g_timeStampBundle) { LOGE("could not allocate the time stamp bundle"); return; }
-    std::memset(guest::Base() + g_timeStampBundle, 0, sizeof(TimeStampBundle));
+    std::memset(guest::Base() + guest::Fold(g_timeStampBundle), 0, sizeof(TimeStampBundle));
     *GuestPtr<be32>(kTimeStampBundlePointer) = g_timeStampBundle;
     g_bootTime = std::chrono::steady_clock::now();
     UpdateTimeStampBundle();
@@ -487,7 +487,7 @@ uint32_t kernel::CreateThreadBlock(uint32_t threadId)
     const uint32_t total = kPcrSize + kThreadSize + tlsSize;
     uint32_t block = AllocateGuest(total, 0x1000);
     if (!block) return 0;
-    std::memset(guest::Base() + block, 0, total);
+    std::memset(guest::Base() + guest::Fold(block), 0, total);
 
     uint32_t pcr     = block + kPcrBias;
     uint32_t kthread = block + kPcrSize;
@@ -497,7 +497,7 @@ uint32_t kernel::CreateThreadBlock(uint32_t threadId)
     // template, reached as [[r13] + slot], so a null TlsData sends every thread to
     // the same imaginary pool at guest address 0 -- where they corrupt each other.
     if (tlsTemplate.address && tlsTemplate.size)
-        std::memcpy(guest::Base() + tls, guest::Base() + tlsTemplate.address, tlsTemplate.size);
+        std::memcpy(guest::Base() + guest::Fold(tls), guest::Base() + guest::Fold(tlsTemplate.address), tlsTemplate.size);
 
     *GuestPtr<be32>(pcr + kTlsPointerOffset)    = tls;
     *GuestPtr<be32>(pcr + kCurrentThreadOffset) = kthread;

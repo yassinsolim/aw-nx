@@ -94,3 +94,73 @@ GUEST_HOOK(T_Cbuf_AddText)
     GUEST_ORIG(T_Cbuf_AddText)(ctx, base);
 }
 #endif
+
+// The Switch 2's Switch button layout (the launcher's Button layout, its
+// default): the gamepad layout the player picked in the title's options, with
+// A and B, and X and Y, swapped -- in play only. The menus answer the buttons
+// by their letters whatever the bindings are, so the swap is of the bindings:
+// each time the title puts a layout into effect (title.h's
+// T_Gamepad_ApplyConfig, at the profile's load and at each change), its own
+// bind_swap exchanges the two buttons' bindings, run as the layout itself was.
+// MW2_BUTTONS=letters (the launcher's Default) leaves the layout as it is.
+#if defined(MW2_SWITCH2) && defined(T_Gamepad_ApplyConfig) && defined(T_Cmd_ExecuteSingleCommand)
+#include <algorithm>
+#include <cstdlib>
+#include <ppc_config.h>
+namespace
+{
+    bool SwitchLayout()
+    {
+        static const bool on = [] {
+            const char* layout = std::getenv("MW2_BUTTONS");
+            return !layout || std::strcmp(layout, "letters") != 0;
+        }();
+        return on;
+    }
+}
+
+GUEST_HOOK(T_Gamepad_ApplyConfig)
+{
+    const uint32_t controller = ctx.r3.u32, sp = ctx.r1.u32;
+    GUEST_ORIG(T_Gamepad_ApplyConfig)(ctx, base);
+    if (!SwitchLayout() || sp < 0x1000) return;
+    const PPCContext saved = ctx;
+    for (const char* line : { "bind_swap BUTTON_A BUTTON_B", "bind_swap BUTTON_X BUTTON_Y" })
+    {
+        const uint32_t scratch = (sp - 0x100) & ~0xFu;
+        std::memcpy(base + scratch, line, std::strlen(line) + 1);
+        ctx = saved;
+        ctx.r1.u64 = (sp - 0x200) & ~0xFull;
+        ctx.r3.u64 = 0;              // localClientNum
+        ctx.r4.u64 = controller;
+        ctx.r5.u64 = scratch;
+        GUEST_FUNC(T_Cmd_ExecuteSingleCommand)(ctx, base);
+    }
+    ctx = saved;
+    LOGI("buttons: the Switch layout: A and B, X and Y swapped in play (controller %u)", controller);
+}
+
+// And the prompts. A button is named by the title's Key_KeynumToString (key,
+// translate): its shown name (translate: KEY_BUTTON_A, drawn as its glyph) or
+// its name (0: BUTTON_A). The prompts drawn from the shown name -- picking up a
+// weapon, vaulting -- name the key the command is bound to, so with the
+// bindings swapped they already name the Switch button pressed. The ones drawn
+// from the name -- the reload on the weapon, the exo suit's descent in the
+// campaign's first mission -- name the key of the game's layout, so they ask
+// here for the other button of each pair (keys 1 to 4 are BUTTON_A, _B, _X and
+// _Y) and name the Switch button pressed too. Bindings and configurations are
+// read through Key_StringToKeynum, which is not touched. Only the campaign's
+// is hooked: the multiplayer's (title update 17's sub_825B4338, the disc's
+// sub_82604370) gives shown names alone.
+#if defined(T_Key_KeynumToString)
+GUEST_HOOK(T_Key_KeynumToString)
+{
+    if (SwitchLayout())
+    {
+        static constexpr uint32_t kOther[5] = { 0, 2, 1, 4, 3 };
+        if (ctx.r4.u32 == 0 && ctx.r3.u32 >= 1 && ctx.r3.u32 <= 4) ctx.r3.u64 = kOther[ctx.r3.u32];
+    }
+    GUEST_ORIG(T_Key_KeynumToString)(ctx, base);
+}
+#endif
+#endif

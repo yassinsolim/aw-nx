@@ -775,12 +775,12 @@ namespace vk::renderer::detail
                 corners.assign(size_t(total) * stride, 0);
                 uint32_t* vertices = corners.data();
                 const uint32_t have = std::min(given * stride, declared);
-                std::memcpy(vertices, guest::Base() + va, have * 4);
+                std::memcpy(vertices, guest::Base() + guest::Fold(va), have * 4);
                 for (uint32_t rect = 0; rect < rectangles; rect++)
                     BuildFourthCorner(vertices, stride, rect, given + rect);
                 CopyVertices(ArenaAt(at), reinterpret_cast<const uint8_t*>(vertices),
                              uint32_t(corners.size() * 4), endian);
-                if (g.drawRecord) NoteVertexWindow(guest::Base() + va, have * 4);
+                if (g.drawRecord) NoteVertexWindow(guest::Base() + guest::Fold(va), have * 4);
                 entry[0] = at | type;
                 return true;
             }
@@ -795,7 +795,7 @@ namespace vk::renderer::detail
             const uint32_t last = uint32_t(std::min<uint64_t>(to, declared));
             if (last <= first) { entry[0] = 0; return true; }
             const uint32_t words = last - first;
-            if (g.drawRecord) NoteVertexWindow(guest::Base() + va + first * 4, words * 4);
+            if (g.drawRecord) NoteVertexWindow(guest::Base() + guest::Fold(va) + first * 4, words * 4);
 
             // Pages the title has not written since the shadow copied them
             // are read there, at the guest's own address, and not copied.
@@ -878,7 +878,7 @@ namespace vk::renderer::detail
                 const uint64_t stamp = holding ? gpu::watch::Track(physical + first * 4, words * 4,
                                                                    CompletedSerial, g.frames)
                                                : 0;
-                CopyVertices(ArenaAt(at), guest::Base() + va + first * 4, words * 4, endian);
+                CopyVertices(ArenaAt(at), guest::Base() + guest::Fold(va) + first * 4, words * 4, endian);
                 if (!found) found = &made[madeCount++];
                 *found = { physical, at - first * 4, first, words, endian };
                 if (stamp) g.frameCopies[key] = { at - first * 4, first, words, stamp };
@@ -1136,7 +1136,7 @@ namespace vk::renderer::detail
         // could only ever serve a later draw from an earlier draw's bytes, and
         // an index buffer the title rewrites within the frame -- its dynamic
         // geometry does -- would then be drawn twice from the first version.
-        const uint8_t* source = guest::Base() + address;
+        const uint8_t* source = guest::Base() + guest::Fold(address);
         if (g.drawRecord) NoteIndices(source, count * (wide ? 4 : 2));
         if (wide)
         {

@@ -38,7 +38,7 @@ namespace
 
     uint32_t Load(uint32_t address)
     {
-        const uint8_t* p = guest::Base() + address;
+        const uint8_t* p = guest::Base() + guest::Fold(address);
         return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
     }
 
@@ -48,7 +48,7 @@ namespace
         if (flags & kFromHandle) std::snprintf(name, sizeof name, "handle %08X", source);
         else if (!(flags & kFromMemory) && source)
         {
-            const char* text = reinterpret_cast<const char*>(guest::Base() + source);
+            const char* text = reinterpret_cast<const char*>(guest::Base() + guest::Fold(source));
             size_t i = 0;
             for (; i + 1 < sizeof name && text[i] >= 0x20 && text[i] < 0x7F; i++) name[i] = text[i];
             name[i] = 0;

@@ -32,6 +32,94 @@
 #include <cstring>
 #include <initializer_list>
 
+#if defined(__SWITCH2__)
+// The Switch 2. Homebrew there runs under kaiHEN, in a game's process, and
+// may call only the SVCs the loader hints: 0x01-0x29, 0x2C-0x2D, 0x32-0x36
+// and 0x80 on the kaiHEN of November 2026. The ones above are not among
+// them, and the process is ended at the first call, with no exception to
+// catch and no crash.txt (OpenBLOPS-NX's and bo2-switch-port's Switch 2
+// builds met the same). Nothing it does allow maps one memory at two
+// addresses either.
+//
+// What it has is memory: the heap is most of the console's 9 GB. So the
+// whole 4 GB space is one block of it, zeroed, and nothing is committed later
+// or on touch. The second window of the bank is not a view: the recompiled
+// code and the runtime fold 0xC0000000 onto 0xA0000000 at every access
+// (guest_memory.h, mmio_hook.h), and the block's 512 MB there go unused.
+extern "C" const int mw2_ppc_aperture_folded;   // ppc_guest_folded.cpp, built for the Switch 2
+extern "C" {
+#include <switch2/memory/heap.h>
+}
+#include <cstdlib>
+
+namespace
+{
+    constexpr uint64_t kSpace = 0x100000000ull;
+    constexpr uint32_t kBlockAlign = 0x200000;
+    uint8_t* g_base = nullptr;
+
+    // libounce's malloc is mimalloc over the heap (switch2/memory/heap.h);
+    // newlib's mallinfo says nothing of it.
+    size_t HeapFree() { return size_t(heapGetFreeSize()); }
+    size_t HeapTotal() { return size_t(heapGetTotalSize()); }
+}
+
+uint8_t* guest::Base() { return g_base; }
+
+extern "C" uint8_t* mw2_guest_base() { return g_base; }
+
+bool guest::Commit(uint32_t address, uint32_t size)
+{
+    return g_base && size && uint64_t(address) + size <= kSpace;
+}
+
+bool guest::CommitOnTouch(const void*) { return false; }
+
+uint8_t* guest::Initialise()
+{
+    if (g_base) return g_base;
+
+    // What this loader lets the process call, for the next port to read.
+    u64 hinted[3] = {};
+    for (unsigned svc = 0; svc < 0xC0; svc++)
+        if (envIsSyscallHinted(svc)) hinted[svc / 64] |= 1ull << (svc % 64);
+    LOGI("guest memory: SVCs hinted 00-3f %016llx 40-7f %016llx 80-bf %016llx; heap %zu MB, %zu MB free",
+         (unsigned long long)hinted[0], (unsigned long long)hinted[1], (unsigned long long)hinted[2],
+         HeapTotal() >> 20, HeapFree() >> 20);
+
+    // malloc, and the 2 MB alignment by hand: libounce serves a block aligned
+    // beyond 64 KB (memalign) from its small pool of at most 128 MB, not
+    // from the arena that holds the rest of the heap, and the first run's
+    // memalign of the space failed so. Never freed.
+    void* block = std::malloc(size_t(kSpace) + kBlockAlign);
+    if (!block)
+    {
+        LOGE("guest memory: no 4 GB block in the heap (heap %zu MB, %zu MB free)", HeapTotal() >> 20,
+             HeapFree() >> 20);
+        return nullptr;
+    }
+    g_base = reinterpret_cast<uint8_t*>((uintptr_t(block) + kBlockAlign - 1) & ~uintptr_t(kBlockAlign - 1));
+    // The heap was the launcher's before it was ours: the guest expects fresh
+    // memory everywhere. The folded window is never reached.
+    const uint64_t apertureEnd = uint64_t(kApertureBase) + (kPhysicalEnd - kPhysicalBase);
+    std::memset(g_base, 0, kApertureBase);
+    std::memset(g_base + apertureEnd, 0, size_t(kSpace - apertureEnd));
+
+    const uint32_t image = uint32_t(PPC_IMAGE_BASE);
+    const uint32_t tableBase = uint32_t(PPC_IMAGE_BASE + PPC_IMAGE_SIZE);
+    const uint32_t tableEnd = uint32_t(tableBase + uint64_t(PPC_CODE_SIZE) * 2);
+    LOGI("guest base %p: one 4 GB block of the heap, %zu MB free after it; the bank's second window is folded (%d)",
+         g_base, HeapFree() >> 20, mw2_ppc_aperture_folded);
+    LOGI("  image      %08X..%08X  (%.1f MB)", image, tableBase, PPC_IMAGE_SIZE / 1048576.0);
+    LOGI("  func table %08X..%08X  (%.1f MB)", tableBase, tableEnd, (tableEnd - tableBase) / 1048576.0);
+    LOGI("  heap       %08X..%08X  (%u MB)", kHeapBase, kHeapEnd, (kHeapEnd - kHeapBase) >> 20);
+    LOGI("  physical   %08X..%08X  (%u MB, folded from %08X)", kPhysicalBase, kPhysicalEnd,
+         (kPhysicalEnd - kPhysicalBase) >> 20, kApertureBase);
+    return g_base;
+}
+
+#else
+
 namespace
 {
     constexpr uint64_t kSpace = 0x100000000ull;
@@ -284,3 +372,5 @@ uint8_t* guest::Initialise()
     LOGI("  process memory %llu of %llu MB in use", (unsigned long long)(used >> 20), (unsigned long long)(total >> 20));
     return g_base;
 }
+
+#endif  // __SWITCH2__

@@ -83,8 +83,8 @@ namespace
         if (inStream) vk::renderer::BeforeStreamWrite(kernel::ToPhysical(copy.destination), copy.size);
         watchpoint::Suspend();
         gpu::watch::WillWrite(copy.destination, copy.size);
-        uint8_t* to = guest::Base() + copy.destination;
-        const uint8_t* from = guest::Base() + copy.source;
+        uint8_t* to = guest::Base() + guest::Fold(copy.destination);
+        const uint8_t* from = guest::Base() + guest::Fold(copy.source);
         // The pool never asks for a move that overlaps; memmove says so for free.
         if (!copy.striped) std::memmove(to, from, copy.size);
         else

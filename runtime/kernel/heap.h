@@ -44,7 +44,7 @@ namespace kernel
                 free.erase(it);
                 if (at > start) free[start] = at - start;
                 if (at + size < start + length) free[at + size] = start + length - (at + size);
-                std::memset(guest::Base() + at, 0, size);
+                std::memset(guest::Base() + guest::Fold(at), 0, size);
                 reused++;
                 return Took(at, size);
             }

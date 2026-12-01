@@ -601,7 +601,7 @@ uint32_t kernel::HeaderOf(const std::shared_ptr<Object>& object)
     constexpr uint32_t kHeaderBytes = 32;
     const uint32_t address = AllocateGuest(kHeaderBytes);
     if (!address) return 0;
-    std::memset(guest::Base() + address, 0, kHeaderBytes);
+    std::memset(guest::Base() + guest::Fold(address), 0, kHeaderBytes);
     AttachHeader(object, address, TypeOf(*object));
     return address;
 }
