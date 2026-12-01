@@ -1328,3 +1328,138 @@ enough, and it is not started.
 
 On the console: `sdmc:/switch/aw-rebase/aw-rebase.nro` is still `22d88190` (not touched). The test folder's NRO
 (`aw-rebase-ab/`) is a broken upload (the push of `9586b0e3` was stopped part-way): the next run must push again.
+
+## Where the four cores go inside a frame: a core trace, the references' thread techniques, packed normals (1 December 2026, SwitchCores)
+
+Console in the hand at **stock clocks** in every run (CPU 1020.0, GPU 460.8 MHz read back): the battery was at 23 to 28 %
+on a low-power charger all night, so Performance mode was refused and none of this section is measured in it. The loop's
+Seoul scenario, runs `c-trace`, `c-trace2`, `c-pk-*` under `C:\Users\solim\SwitchLoop-work\runs\hw\campaign`;
+`hw/tools/run16.py` (the loop's runner, also fetching the trace files), `hw/tools/coretrace16.py`, `hw/r16/`.
+
+**`switch_core_trace`** (new, off; `sdk/src/ui/switch_perf.cpp`, `CoreTrace`): at the seconds it lists, a burst of
+`switch_core_trace_ms` (2,500) is written to `logs/rex/rex_coretrace_<n>.txt`. A sampler pinned to each core at 0x29
+wakes every `switch_core_trace_us` (1,000): its wake-up switches out whoever ran there, and `svcGetLastThreadInfo`
+names that thread by its thread-local region (a thread of another process and the idle thread are refused with their
+own result codes), with the core's idle time from the kernel. The waits' wraps (`switch_wait_stats`, turned on by the
+key) note every blocking kernel call of every thread with its address, and every signal of an address with its
+thread, so a wait is matched to who ended it. Frame marks: the render thread's present and the game's Swap.
+`InfoType_ThreadTickCount` with a core number reads 0 for every thread on this firmware, so "who ran on a core" is
+1,000 point samples a second a core, not times. Ten bursts a run: 3 in the pod, 3 in the fall, 4 after it.
+
+**What the trace shows** (`c-trace2`, `hw/r16/trace2_all.txt`; bursts 1 to 9, 23 to 31 ms frames):
+
+| Core | Idle | Who ran there (share of the samples) |
+|---|---|---|
+| 0 | 0.2 to 0.7 % | the game's threads 100 %: Main 16 to 23, Server 18 to 23, Worker0/1 9 to 16 each, Backend 5 to 9, Worker2 4 to 8, Database, Bink |
+| 1 | 0.2 to 0.4 % | Renut's render thread 59 to 72 %; the game's threads the rest (Main 6 to 9, Server 3 to 9) |
+| 2 | 0.1 to 0.7 % | the game's threads 96 %; Renut's 0x2D thread 4 % |
+| 3 | 0.7 to 1.0 % | **other processes 49 to 53 %**; the command stage 5 to 8 %, the warm helper 3 %; the game's threads about 35 % |
+
+(Burst 3 has 2.2 to 3.0 % idle on every core; burst 4 is a 560 ms load frame and burst 10 the end of the scenario.)
+
+1. **There is no idle core and no idle gap: 0.3 to 0.7 ms of a frame's 100 to 125 core-milliseconds.** Each game thread
+   spends 31 to 46 % of its samples on core 0, 10 to 19 % on core 1, 27 to 49 % on core 2 and 4 to 12 % on core 3: the
+   kernel spreads them as evenly as the two cores they do not own allow. Nothing is pinned to a core beside another
+   thread that needs it.
+2. **The game's threads have about 2.65 cores** (cores 0 and 2, a third of core 1 and of core 3) **and ask for about
+   five.** A frame, in ms (running / blocked / ready with no core): Main 12.3 to 15.8 / 0.7 to 1.4 / 9.7 to 14.9,
+   Server 12.6 to 14.8 / 2.5 to 4.0 / 8.7 to 10.7, Backend 5.4 to 6.8 / 4.5 to 5.2 / 14.1 to 20.1, Worker2 2.9 to 4.7
+   / 9.7 to 11.3 / 10.9 to 13.7, Workers 0 and 1 6.3 to 9.7 / 9 to 13 / 5.3 to 8.8. The main thread is never blocked
+   and runs half the time; in the last 4 ms before a Swap the game's thread is running 46 to 57 % and waiting for a
+   core 37 to 50 %. So the critical path is every game thread at once: frame time = their work / 2.65.
+3. **Who waits for whom.** Server, the Workers and Backend block on events the main thread sets (1.4 to 6.0 ms a frame
+   each) and are 2.4 to 11.7 ms a frame late after the wake (they queue behind a thread of their own priority; the
+   Workers' 1 ms timed sleeps are 0.7 to 3.5 ms late). The render thread never waits for a core (0.1 ms); it runs
+   13.7 to 22.3 ms a frame and blocks 2.2 to 3.7 ms on the command stage (4.5 to 7.5 drains), 2.3 to 3.4 ms with no
+   work, 0.1 to 1.5 ms on the GPU. At stock it is busy or blocked on its own stage for nearly the whole frame in the
+   fall and after it; in the pod at stock the GPU (22.3 ms of a 24 ms frame) is as tight.
+4. **Polling.** All yields are `svcSleepThread(-1)` (libnx's `sched_yield`: with core migration), so a yield already
+   takes a waiting thread from another core. With the cores full a yield gives the core away for 0.2 to 1.4 ms
+   (median): nothing spins. Only where the GPU sets the frame (the pod at stock, `c-trace` burst 2) do yields return
+   at once: Worker2 4.4, Main 2.7, Backend 2.4 ms a frame in such runs, on cores nobody else wanted. The command stage
+   and the warm helper sleep 59 to 86 and 100 to 149 times a frame on core 3 (the 200 us poll): 8 to 11 % of that core.
+5. **Other processes take half of core 3 while the game runs** (14 % at rest, SwitchRebase11's probe): 12 to 14
+   core-ms a frame, as much as the main thread. Which process was not found (the GPU driver's submits, 6 kicks a
+   frame, the display and audio are the candidates). It is the largest block nobody has looked into.
+
+**So no placement or priority change follows from the measurement,** and none was made: the earlier ones
+(`switch_thread_priorities = "Main=0x3A"`, `switch_wake_boost`, single threads on core 3, SwitchRebase10) lost
+2 fps each for the reason in 2. `banjo_deko3d_command_stage_float` (the stage on cores 1 to 3, for 3's drains) was
+queued for an A B A B and not run: the console went to another agent at 04:02 with 23 % of battery.
+
+**`aw_renut_packed_normals`** (new, off; `render/vertex_format.cpp`, plume `R10G10B10A2_SNORM`): a normalized
+2:10:10:10 vertex element stays a packed word the GPU decodes (deko3d `10_10_10_2` Snorm / Unorm) instead of four
+floats from tables; a w the declaration fixes at 1 is written into the word's top bits. The skinned 24-byte vertex
+of the lit passes becomes 24 host bytes in one masked byte-swap pass instead of 48. qemu-aarch64,
+`tools/test_vertex_convert.cpp`: 31,360 packed streams, 10,387,904 packed elements decoded by the normalized rule
+(v / 511 not under -1, v / 1023) against the floats of the key-off conversion, 0 different; whether the Tegra's
+decode is that rule to the last bit was not checked on the console (the base trusts it for the 16-bit formats).
+One NRO (`76c7436a`), the key on and off, one run each, with the two trace runs beside them (fps pod / fall / after;
+render thread ms):
+
+| Run | fps | render ms | upload ring per 10 s (pod) |
+|---|---|---|---|
+| `c-trace` (`20584167`, trace on) | 41.3 / 34.7 / 40.7 | 15.1 / 19.7 / 15.5 | |
+| `c-trace2` (`ac5a9a9c`, trace on) | 40.6 / 34.5 / 38.0 | 15.7 / 20.1 / 16.6 | 2.4 to 2.9 GB |
+| `c-pk-2`, key off | 41.5 / 35.2 / 41.9 | 15.2 / 20.5 / 15.3 | |
+| `c-pk-1`, key on | 41.9 / 34.4 / 39.2 | 14.9 / 20.1 / 16.1 | 1.65 to 2.0 GB |
+
+A third less vertex data uploaded and no frame gained at stock (the "after" segment is free play: 38.0 to 41.9 between
+equal runs). The stills of the two runs show nothing wrong (characters go dark in both by the moment); no frame was
+compared. **Not kept: off.** It has to be measured again in Performance mode, where the pod is not the GPU's.
+
+**Skinning on the GPU, scoped from the Performance-mode stack profile** (`b-prof`, `22d88190`; `hw/r16/skin.sh`): the
+skinning kernels are 21 / 18 / 31 / 32 / 83 / 11 % of Main / Server / Worker0 / Worker1 / Worker2 / Backend in the pod
+(16 / 12 / 20 / 18 / 82 / 8 % in the fall) and the conversion of their output 28 % (23 %) of the render thread. With
+each thread's ms a frame that is **9.3 + 3.5 = 12.8 ms of the pod's 56 ms of CPU work a frame (23 %) and 8.6 + 3.6 =
+12.2 of the fall's 70 (17 %)** [INFERENCE: sample shares times CPU time]. The pod needs 10 % less and the fall 25 %, so
+it would lock the pod and bring the fall to about 57 to 59 fps, less whatever the bone matrices' upload and the
+dispatch cost. No prototype was built: the stock-clock console cannot show a CPU gain in the pod (3 above), and the
+work is bo2's (the skinning jobs as compute dispatches, the draws' streams bound to the GPU buffer, every reader of
+the skinned vertices found first).
+
+### The references' CPU, thread and scheduling techniques against aw-nx (`D:\recomp\SwitchPlan\refs`)
+
+**in**: already in aw-nx (where); **measured**: tried on the console, with the result; **n/a**: why.
+`renut-base.git` and `renut-files.txt` are the base's own tree and file list: its rows are `docs-only`'s.
+
+| Reference | Technique | Status |
+|---|---|---|
+| bo2-technical.md | The fourth core from a four-core forwarder, threads placed by rule (+11.9 to +16 %) | in: `banjo_system_core = 2` (`app/katamari_switch_defaults.toml:217`, `sdk/src/core/threading_switch.cpp:54`; +7 %, SwitchRebase8) |
+| | Mixer and XMA decoder alone on core 3 | in part: the Audio Worker on core 3 at 0x2B (`sdk/src/system/xthread.cpp:543`); the XMA Decoder floats (`banjo_system_core_xma = false`: core 3 is half the system's) |
+| | Core-3 failsafe | n/a: the game's threads float over all four cores, nothing of the frame is pinned behind the system |
+| | Job-system polls sleep or yield instead of spinning; blocked jobs sleep (+1.2 %) | in: `aw_worker_spin_yield`, `aw_assist_spin_yield` (`app/src/cpu/banjo_enhancements.cpp:316`), `switch_yield_backoff` (`sdk/src/core/threading_posix.cpp:170`); measured here (4 above) |
+| | Kernel objects on the address arbiter | in: `thread_event_address_wait` (`threading_posix.cpp:101`) |
+| | The log on its own thread (+1.0 %) | in: `log_file_writer` (`sdk/src/core/logging.cpp:162`); the player's default is `log_level = "off"` |
+| | Thread priorities: -2 to -5.4 % | measured, the same (SwitchRebase10: 32.4 and 32.2 against 34.7) |
+| | Skinning on the GPU, its job store sharded | not in: scoped above |
+| | XMA frame cache (+3.8 %); LTO and PGO | measured, no gain (SwitchLocked60b); in |
+| HowToDeko3d.md, deko3d-devlog.md | The compile worker: one thread at 0x3B that sleeps on a condition variable | in: the compile threads on core 2 (`sasrt_compile_threads_core`, `banjo_renut_tuning.cpp:93`) |
+| | No busy helper threads (a spinning copy helper starved the sound) | in, with the 200 us polls of 4 above |
+| | "Know which limit you are working on" | measured: 2 and 3 above |
+| SwitchWakerHD (cpu-threading-plan.md, switch-port.md, performance.md) | A core layout: the main thread alone on a core, the render thread on another | measured: the pinned layouts lost or were overtaken by mode 2 (SwitchRebase8/10); six threads share the jobs here |
+| | Host service threads at 0x2C, audio above the render thread | in: render 0x2C on core 1, stage 0x2E, helper 0x2F, audio 0x2A / 0x2B |
+| | The render thread pinned to one core (+0.4 to +0.5 fps there) | in |
+| | Queue locks spin 256 yields before they sleep | n/a: the SDK's waits are on the arbiter; `thread_event_spin` is the base's key (blur-nx: noise) |
+| | A copy thread on core 3 that spins 300 us before it sleeps | in as the base's command stage and its poll |
+| | A console sampler; A B B A routes; a core-3 probe | in (`switch_profile_stacks`, the loop, `hw/r11/sysload`) |
+| | Game loops forked over free cores (stopped at the proof) | n/a: the engine has its job system and no core is free |
+| nfsmw-nx (platform-notes.md, measuring.md, audio-and-video.md) | Only 0x3B is time-sliced; lower the hog, never raise the starved | in as the layout; measured (`switch_wake_boost`: worse) |
+| | A preferred core does not pin; an exclusive mask does, and made the worst frames worse | measured: the table above |
+| | The Direct3D layer's busy waits as real waits | in: Renut's hooks (`BlockOnFence_hook`, the Swap's frames-ahead wait) |
+| | The audio server raised; thread names matched by prefix | in (`RexSwitchApplyNamedPriority`) |
+| torchlight-nx (CLAUDE.md, RENDU_NATIF.md, DECOUVERTES) | 2 MB blocks for the guest window and the NRO (15 to 17 %) | in: `banjo_code_blocks`, `ssasr_code_blocks_data` (`sdk/src/core/memory_switch.cpp:341`); the TLB test shows no cost left (SwitchRebase11) |
+| | A core reserved for the main thread (2 to 3 % there, longer worst frames) | n/a: as the pinned layouts |
+| | The fence wait as a sleep; `appletSetCpuBoostMode` only in loads | in; n/a in play (it drops the GPU to 76.8 MHz) |
+| | The compile thread at 0x3C | n/a: refused for an application here (HowToDeko3d) |
+| mkdd-nx | Audio above the renderer; helpers sleep on a condition variable | in |
+| docs-only (the base, sa2-nx, katamari-nx) | `banjo_renut_core_layout` | measured as the pinned layouts; off |
+| | The command stage on the system core; `_float`; `_poll_us` | in; `_float` queued, not run; `_poll_us = 0` measured (SwitchRebase11: nothing) |
+| | `switch_thread_priorities` / `_cores`, asura-nx's layout keys | in as keys; measured worse |
+| | `thread_event_spin`, `switch_yield_spin`, `banjo_renut_ring_spin_us` | off: a spin takes a core another thread waits for (2 above) |
+| | Handle lookups off the global lock; the XMA kick without its lock | in (`sdk/src/system/util/object_table.cpp:30`); the kick's key is off, not measured |
+| | Untile helpers on cores 0 and 2 | in (`render/textures.cpp:157`) |
+| | Movie decode raised to 0x2C | n/a: Bink is the game's own code |
+
+On the console: `sdmc:/switch/aw-rebase/aw-rebase.nro` is still `22d88190` (not touched); the test folder
+(`aw-rebase-ab/`) holds `76c7436a`.
