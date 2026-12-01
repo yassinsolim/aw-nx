@@ -58,6 +58,7 @@ uint32_t vk::pipeline::GraphicsFamily(void*) { return UINT32_MAX; }
 void vk::pipeline::SetCachePath(const char*) {}
 bool vk::pipeline::CacheLoaded() { return false; }
 bool vk::pipeline::CacheKept() { return false; }
+void vk::pipeline::PipelinesMade(uint64_t& found, uint64_t& compiled) { found = compiled = 0; }
 void vk::pipeline::SetDevice(const std::string&) {}
 std::string vk::pipeline::DeviceId(void*) { return {}; }
 void* vk::pipeline::ChooseDevice(void*, const std::string&, uint32_t*) { return nullptr; }
@@ -1201,12 +1202,13 @@ namespace
 
     std::string ClosedPath(const char* path, uint32_t number) { return std::string(path) + "." + std::to_string(number); }
 
-    // A cache file's payload, if it was written by this driver for this device.
-    std::vector<uint8_t> ReadCacheFile(const std::string& path)
+    // A cache file, past the runtime's header, if it was written by this
+    // driver for this device; `payload` is what follows the header.
+    std::FILE* OpenCacheFile(const std::string& path, uint64_t& payload)
     {
-        std::vector<uint8_t> data;
+        payload = 0;
         std::FILE* f = std::fopen(path.c_str(), "rb");
-        if (!f) return data;
+        if (!f) return nullptr;
         std::error_code ec;
         const uint64_t fileSize = std::filesystem::file_size(path, ec);
         PipelineCacheHeader header{};
@@ -1226,21 +1228,38 @@ namespace
         }
         else
         {
-            data.resize(header.dataSize);
-            if (std::fread(data.data(), 1, data.size(), f) != data.size())
-            {
-                data.clear();
-                LOGW("pipeline: truncated cache payload in %s, starting empty", path.c_str());
-            }
-            // The driver's own header has to name this device too: a driver
-            // need not survive a blob it did not write.
-            else if (const char* problem = cache_rules::DriverHeaderProblem(
-                         data.data(), data.size(), g.deviceProperties.vendorID, g.deviceProperties.deviceID,
-                         g.deviceProperties.pipelineCacheUUID))
-            {
-                data.clear();
-                LOGW("pipeline: cache in %s set aside, %s; starting empty", path.c_str(), problem);
-            }
+            payload = header.dataSize;
+            return f;
+        }
+        std::fclose(f);
+        return nullptr;
+    }
+
+    // The driver's own header has to name this device too: a driver need not
+    // survive a blob it did not write. Null where it does.
+    const char* HeaderProblem(const uint8_t* data, size_t size)
+    {
+        return cache_rules::DriverHeaderProblem(data, size, g.deviceProperties.vendorID, g.deviceProperties.deviceID,
+                                                g.deviceProperties.pipelineCacheUUID);
+    }
+
+    // A cache file's payload, read whole.
+    std::vector<uint8_t> ReadCacheFile(const std::string& path)
+    {
+        std::vector<uint8_t> data;
+        uint64_t payload = 0;
+        std::FILE* f = OpenCacheFile(path, payload);
+        if (!f) return data;
+        data.resize(payload);
+        if (std::fread(data.data(), 1, data.size(), f) != data.size())
+        {
+            data.clear();
+            LOGW("pipeline: truncated cache payload in %s, starting empty", path.c_str());
+        }
+        else if (const char* problem = HeaderProblem(data.data(), data.size()))
+        {
+            data.clear();
+            LOGW("pipeline: cache in %s set aside, %s; starting empty", path.c_str(), problem);
         }
         std::fclose(f);
         return data;
@@ -1265,6 +1284,86 @@ namespace
         info.initialDataSize = 0;
         info.pInitialData = nullptr;
         return vkCreatePipelineCache(g.device, &info, nullptr, &cache) == VK_SUCCESS ? cache : VK_NULL_HANDLE;
+    }
+
+    // The blob is Mesa's on the Switch (NVK), read a piece at a time
+    // (cache_rules::StreamMesaBlob): each piece is a cache of its own, merged
+    // into the one kept and let go, which keeps the objects. Read whole, the
+    // file was in the heap beside the driver's copy of it until the driver had
+    // it all: 197 MB twice, a multiplayer cache on 2026-12-01. Elsewhere the
+    // driver's blob is its own business and is handed over whole.
+#ifdef MW2_SWITCH
+    constexpr bool kStreamCache = true;
+#else
+    constexpr bool kStreamCache = false;
+#endif
+    constexpr size_t kStreamPieceBytes = 4u << 20;
+    constexpr size_t kStreamReadBytes = 1u << 20;
+
+    // The file handed to the driver whole; `bytes`, its payload, is 0 where
+    // nothing of it was taken.
+    VkPipelineCache LoadWhole(const std::string& path, uint64_t& bytes)
+    {
+        bool taken = false;
+        const std::vector<uint8_t> data = ReadCacheFile(path);
+        const VkPipelineCache cache = MakeCache(data, taken);
+        bytes = taken ? data.size() : 0;
+        return cache;
+    }
+
+    // A cache made from the file at `path`, as LoadWhole.
+    VkPipelineCache LoadCache(const std::string& path, uint64_t& bytes)
+    {
+        bytes = 0;
+        if constexpr (!kStreamCache) return LoadWhole(path, bytes);
+
+        uint64_t payload = 0;
+        std::FILE* f = OpenCacheFile(path, payload);
+        bool taken = false;
+        const VkPipelineCache cache = MakeCache({}, taken);
+        if (!f) return cache;
+        uint8_t head[cache_rules::kDriverHeaderBytes];
+        const bool read = std::fread(head, 1, sizeof head, f) == sizeof head;
+        const char* problem = read ? HeaderProblem(head, size_t(payload)) : "shorter than the driver's header";
+        if (problem || !cache || std::fseek(f, -long(sizeof head), SEEK_CUR) != 0)
+        {
+            if (problem) LOGW("pipeline: cache in %s set aside, %s; starting empty", path.c_str(), problem);
+            std::fclose(f);
+            return cache;
+        }
+        uint64_t refused = 0;
+        cache_rules::BufferedReader reader([f](void* to, size_t n) { return std::fread(to, 1, n, f); },
+                                           kStreamReadBytes);
+        const cache_rules::Streamed streamed = cache_rules::StreamMesaBlob(
+            size_t(payload), kStreamPieceBytes, reader,
+            [cache, &refused](const uint8_t* piece, size_t size) {
+                VkPipelineCacheCreateInfo info{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
+                info.initialDataSize = size;
+                info.pInitialData = piece;
+                VkPipelineCache part = VK_NULL_HANDLE;
+                if (vkCreatePipelineCache(g.device, &info, nullptr, &part) != VK_SUCCESS)
+                {
+                    refused++;
+                    return;
+                }
+                vkMergePipelineCaches(g.device, cache, 1, &part);
+                vkDestroyPipelineCache(g.device, part, nullptr);
+            });
+        std::fclose(f);
+        if (streamed.whole && !refused)
+        {
+            if (streamed.objects) bytes = payload;
+            return cache;
+        }
+        // Not laid out as Mesa's blob is known to be (a driver update), or a
+        // piece refused: the driver has it whole, as elsewhere, rather than a
+        // cache missing part of the file that would then be written over it.
+        LOGW("pipeline: %s could not be read a piece at a time (%llu objects in %llu pieces, %llu refused%s); it is"
+             " read whole",
+             path.c_str(), (unsigned long long)streamed.objects, (unsigned long long)streamed.chunks,
+             (unsigned long long)refused, streamed.whole ? "" : ", stopped inside an object");
+        vkDestroyPipelineCache(g.device, cache, nullptr);
+        return LoadWhole(path, bytes);
     }
 
     size_t CacheBytes(VkPipelineCache cache)
@@ -1393,10 +1492,9 @@ namespace
         {
             const File& file = files[i];
             const std::string name = ClosedPath(path, file.number);
-            const std::vector<uint8_t> data = ReadCacheFile(name);
-            bool taken = false;
-            const VkPipelineCache cache = data.empty() ? VK_NULL_HANDLE : MakeCache(data, taken);
-            if (!taken)
+            uint64_t bytes = 0;
+            const VkPipelineCache cache = LoadCache(name, bytes);
+            if (!bytes)
             {
                 // Another driver's, or another device's: nothing will be
                 // found in it again.
@@ -1429,7 +1527,6 @@ namespace
         // A Mali under a driver older than r38 uses the cache within the run
         // only (pipeline_cache_rules.h); MW2_PERSIST_PIPELINE_CACHE says
         // otherwise either way.
-        std::vector<uint8_t> initial;
         const bool mali = IsMali();
         const cache_rules::Keep keep = cache_rules::KeepAcrossRuns(mali, g.deviceProperties.driverVersion,
                                                                    env::Text("MW2_PERSIST_PIPELINE_CACHE"));
@@ -1438,21 +1535,26 @@ namespace
                  keep.keep ? "kept" : "not kept", cache_rules::MaliRelease(g.deviceProperties.driverVersion), keep.why);
         const char* path = keep.keep ? CachePath() : nullptr;
         g.cacheKept = path != nullptr;
+        bool taken = false;
+        uint64_t loaded = 0;
+        const auto began = std::chrono::steady_clock::now();
         if (path)
         {
             LOGI("pipeline: checking persistent pipeline cache at: %s", path);
-            initial = ReadCacheFile(path);
-            if (g.cacheControl) OpenClosedCaches(path, initial.size());
+            g.cache = LoadCache(path, loaded);
+            taken = loaded != 0;
+            if (g.cacheControl) OpenClosedCaches(path, loaded);
         }
-        else if (!keep.keep)
+        else
         {
-            LOGI("pipeline: using the pipeline cache within this run only; set MW2_PERSIST_PIPELINE_CACHE=1 to keep"
-                 " it across runs");
-            vk::pipeline::NoteFallback("the pipeline cache is not kept between runs (Mali driver older than r38)");
+            if (!keep.keep)
+            {
+                LOGI("pipeline: using the pipeline cache within this run only; set MW2_PERSIST_PIPELINE_CACHE=1 to"
+                     " keep it across runs");
+                vk::pipeline::NoteFallback("the pipeline cache is not kept between runs (Mali driver older than r38)");
+            }
+            g.cache = MakeCache({}, taken);
         }
-
-        bool taken = false;
-        g.cache = MakeCache(initial, taken);
         // What it holds is what its file holds: nothing to write until it grows.
         if (taken) g.cacheSavedBytes = CacheBytes(g.cache);
         g.cacheLoaded = taken || !c.closed.empty();
@@ -1460,11 +1562,14 @@ namespace
         {
             uint64_t closedBytes = 0;
             for (const ClosedCache& closed : c.closed) closedBytes += closed.bytes;
-            LOGI("pipeline: loaded %zu KB of pipeline cache for GPU %04X:%04X driver %08X, and %zu closed files of"
-                 " %llu KB (session %u, budget %llu MB)",
-                 taken ? initial.size() / 1024 : size_t(0), g.deviceProperties.vendorID, g.deviceProperties.deviceID,
+            LOGI("pipeline: loaded %llu KB of pipeline cache for GPU %04X:%04X driver %08X, and %zu closed files of"
+                 " %llu KB (session %u, budget %llu MB), in %lld ms%s",
+                 (unsigned long long)(loaded / 1024), g.deviceProperties.vendorID, g.deviceProperties.deviceID,
                  g.deviceProperties.driverVersion, c.closed.size(), (unsigned long long)(closedBytes / 1024),
-                 c.session, (unsigned long long)(CacheBudget() >> 20));
+                 c.session, (unsigned long long)(CacheBudget() >> 20),
+                 (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                                                  began).count(),
+                 kStreamCache ? " a piece at a time" : "");
         }
     }
 
@@ -1639,6 +1744,11 @@ namespace
 
 void vk::pipeline::SetCachePath(const char* path) { g_cachePath = path ? path : ""; }
 bool vk::pipeline::CacheLoaded() { return g.cacheLoaded; }
+void vk::pipeline::PipelinesMade(uint64_t& found, uint64_t& compiled)
+{
+    found = c.found.load(std::memory_order_relaxed);
+    compiled = c.compiled.load(std::memory_order_relaxed);
+}
 bool vk::pipeline::CacheKept() { return g.cacheKept; }
 void vk::pipeline::SetDevice(const std::string& id) { g_wantedDevice = id; }
 bool vk::pipeline::CreationFeedback() { return g.creationFeedback; }

@@ -58,6 +58,7 @@ uint64_t vk::textures::FrameNumber() { return 0; }
 uint64_t vk::textures::LiveBytes() { return 0; }
 uint64_t vk::textures::Budget() { return 0; }
 void vk::textures::SetBudget(uint64_t) {}
+vk::textures::Memory vk::textures::MemoryHeld() { return {}; }
 void vk::textures::MemoryWritten(uint32_t, uint32_t) {}
 uint64_t vk::textures::Epoch() { return 0; }
 void vk::textures::BeginUploads(uint32_t) {}
@@ -289,8 +290,25 @@ namespace
         StagingBuffer staging;
         VkDeviceSize used = 0, wanted = 0;
         std::vector<StagingBuffer> overflow;
+        // Uses in a row that wanted under a quarter of `staging` (BeginUploads).
+        uint32_t quiet = 0;
     };
-    constexpr VkDeviceSize kStagingLeast = 8ull << 20, kStagingMost = 256ull << 20;
+    // A slot's staging buffer doubles when a segment overflows it, up to the
+    // cap; past it a segment's excess has buffers of its own, freed at the
+    // slot's next use. On the Switch the heap is the driver's and the guest's
+    // too, and a buffer that only grew held it: a slot's buffer halves again
+    // after kStagingQuietUses uses in a row that wanted under a quarter of it.
+    constexpr VkDeviceSize kStagingLeast = 8ull << 20;
+#if defined(MW2_SWITCH)
+    constexpr VkDeviceSize kStagingCap = 32ull << 20;
+    constexpr bool kStagingShrinks = true;
+#else
+    constexpr VkDeviceSize kStagingCap = 256ull << 20;
+    constexpr bool kStagingShrinks = false;
+#endif
+    constexpr uint32_t kStagingQuietUses = 60;
+    // What the staging buffers hold now, for the heartbeat (vk::textures::Memory).
+    std::atomic<uint64_t> g_stagingBytes{ 0 };
 
     struct State
     {
@@ -644,6 +662,7 @@ namespace
         }
         out.mapped = static_cast<uint8_t*>(mapped);
         out.size = size;
+        g_stagingBytes.fetch_add(size, std::memory_order_relaxed);
         return true;
     }
 
@@ -651,6 +670,7 @@ namespace
     {
         if (staging.buffer) vkDestroyBuffer(g.device, staging.buffer, nullptr);
         if (staging.memory) vkFreeMemory(g.device, staging.memory, nullptr);
+        g_stagingBytes.fetch_sub(staging.size, std::memory_order_relaxed);
         staging = StagingBuffer{};
     }
 
@@ -1321,7 +1341,12 @@ bool vk::textures::Initialise()
         // The console's 4 GB are one pool: the guest's gigabyte and the frame
         // arena's come out of it first. Counted in the images' memory
         // (Charged), which a level fills about twice as fast as their bytes.
-        g.budget = 384ull << 20;
+        // The 16 MB blocks it is carved from (image_memory.h) go back only
+        // once empty, so the heap pays more than this counts: at 384 MB a
+        // ten-minute match on Retreat held 320 MB of blocks for 140 MB of
+        // images, and the heap was down to 106 MB at the After Action
+        // Report. A level's working set is 90 to 180 MB.
+        g.budget = 256ull << 20;
 #else
         g.budget = std::clamp<uint64_t>(deviceLocal / 2, 256ull << 20, 2048ull << 20);
 #endif
@@ -1794,7 +1819,7 @@ namespace
             if (job.signature == job.held) return;
         }
         if (!job.boxes.empty()) { ReadBoxes(job); return; }
-        job.data = gpu::ReadTexture(job.fetch, job.base, job.mips);
+        gpu::ReadTextureInto(job.data, job.fetch, job.base, job.mips);
         if (!job.data.ok) return;
         if (job.measure || job.refill)
             job.empty = EmptyPercent(job.data.bytes.data(), job.data.bytes.size());
@@ -1814,6 +1839,31 @@ namespace
         if (!job.skin) job.payload = PayloadOf(job);
         if (job.refill && (job.payload || job.skin))
             job.signature = SignRanges(job.base, job.baseBytes, job.mips, job.mipBytes);
+    }
+
+    // Prepare, where the heap may be too short for what is read: the job then
+    // stages nothing, the image keeps what it shows and its signature, and the
+    // next segment that finds it rewritten asks again. The console's heap is
+    // one pool with the guest's and the driver's (2026-12-01: a match on the
+    // Switch stopped on std::bad_alloc here, 72 s in, with 96 MB of it free).
+    std::atomic<uint64_t> g_readsRefused{ 0 };
+    void PrepareSafely(Reread& job)
+    {
+        try
+        {
+            Prepare(job);
+        }
+        catch (const std::bad_alloc&)
+        {
+            job.data.ok = false;
+            job.data.error = "no memory for the read";
+            job.payload = nullptr;
+            job.wanted = job.skin;
+            std::vector<uint8_t>().swap(job.boxBytes);
+            if (g_readsRefused.fetch_add(1, std::memory_order_relaxed) == 0)
+                LOGW("textures: a re-read found no memory for its bytes; the image keeps what it shows until the next"
+                     " one (counted on the heartbeat)");
+        }
     }
 
     // Staged over the old contents, if the read came out in their shape.
@@ -1896,8 +1946,21 @@ namespace
         // has asked for them back since.
         std::vector<gpu::TextureData> scratch;
         std::atomic<bool> trim{ false };
+        // What each job of a batch reads into (ReadTextureInto), the same
+        // buffers batch after batch rather than a new one a read.
+        std::vector<gpu::TextureData> reads;
     };
     Readers readers;
+
+    // A read buffer kept for the next batch's job `i`, unless a large texture
+    // grew it: the heap is not held at a read's peak.
+    constexpr size_t kKeptReadBytes = 4u << 20;
+    void KeepRead(size_t i, gpu::TextureData& data)
+    {
+        gpu::TextureData& kept = readers.reads[i];
+        kept = std::move(data);
+        if (kept.bytes.capacity() > kKeptReadBytes) ReleaseScratch(kept);
+    }
 
     // The batch's jobs nobody has taken yet, one at a time. Called and left
     // with the lock held.
@@ -1914,7 +1977,7 @@ namespace
             pool.taken[slot].fetch_add(1, std::memory_order_relaxed);
             pool.at[slot].store("preparing", std::memory_order_relaxed);
             lock.unlock();
-            Prepare(job);
+            PrepareSafely(job);
             pool.at[slot].store("relocking", std::memory_order_relaxed);
             lock.lock();
             readers.finished++;
@@ -1952,6 +2015,7 @@ namespace
         for (std::thread& thread : readers.threads) thread.join();
         readers.threads.clear();
         readers.scratch.clear();
+        readers.reads.clear();
         readers.stopping = false;
     }
 
@@ -1959,8 +2023,17 @@ namespace
     // when all are. One job is the consumer's own, with nothing handed over.
     void PrepareAll(Reread* jobs, size_t count)
     {
+        // No reader is at work between batches, so the buffers are free to go.
+        if (readers.trim.exchange(false))
+        {
+            for (gpu::TextureData& scratch : readers.scratch) ReleaseScratch(scratch);
+            for (gpu::TextureData& read : readers.reads) ReleaseScratch(read);
+        }
+        // What each job reads into: the buffers the batch before used.
+        if (readers.reads.size() < count) readers.reads.resize(count);
+        for (size_t i = 0; i < count; i++) jobs[i].data = std::move(readers.reads[i]);
         jobs[0].scratch = &DecodeScratch();
-        if (count == 1) { Prepare(jobs[0]); return; }
+        if (count == 1) { PrepareSafely(jobs[0]); return; }
 
         // Started by the first batch, so a run that never has one has no
         // threads either.
@@ -1969,9 +2042,6 @@ namespace
             readers.scratch.resize(ReaderThreads());
             for (size_t i = 0; i < ReaderThreads(); i++) readers.threads.emplace_back(RunReader);
         }
-        // No reader is at work between batches, so the buffers are free to go.
-        if (readers.trim.exchange(false))
-            for (gpu::TextureData& scratch : readers.scratch) ReleaseScratch(scratch);
         for (size_t i = 1; i < count; i++) jobs[i].scratch = &readers.scratch[i - 1];
 
         std::unique_lock lock(readers.lock);
@@ -2015,6 +2085,9 @@ namespace
             if (batch.empty()) return;
             PrepareAll(batch.data(), batch.size());
             for (Reread& job : batch) finish(job);
+            // The read buffers go back for the next batch, but not a large
+            // texture's: the heap is not kept at its peak for one read.
+            for (size_t i = 0; i < batch.size(); i++) KeepRead(i, batch[i].data);
             batch.clear();
         };
         for (const uint64_t id : ids)
@@ -2132,10 +2205,13 @@ namespace
         Reread job(id, *image);
         job.measure = true;
         PrepareAll(&job, 1);
-        if (!Restage(job)) return;
-        image->signature = now;
-        g.refreshed++;
-        NoteEmptiness(*image, job.data, job.empty);
+        if (Restage(job))
+        {
+            image->signature = now;
+            g.refreshed++;
+            NoteEmptiness(*image, job.data, job.empty);
+        }
+        KeepRead(0, job.data);
     }
 }
 
@@ -2159,6 +2235,20 @@ void vk::textures::SetBudget(uint64_t bytes)
         readers.trim.store(true);
     }
     g.budget = std::max(bytes, floor);
+}
+
+// From the heartbeat's thread: each figure is one word the consumer writes, so
+// a figure may be a frame old, never torn.
+vk::textures::Memory vk::textures::MemoryHeld()
+{
+    const vk::imagememory::Totals held = vk::imagememory::Held();
+    Memory memory;
+    memory.blockBytes = held.blockBytes;
+    memory.blockUsed = held.usedBytes;
+    memory.aloneBytes = held.aloneBytes;
+    memory.stagingBytes = g_stagingBytes.load(std::memory_order_relaxed);
+    memory.readsRefused = g_readsRefused.load(std::memory_order_relaxed);
+    return memory;
 }
 
 void vk::textures::MemoryWritten(uint32_t physicalAddress, uint32_t size)
@@ -2392,16 +2482,26 @@ void vk::textures::BeginUploads(uint32_t index)
     for (StagingBuffer& extra : slot.overflow) FreeStaging(extra);
     const bool overflowed = !slot.overflow.empty();
     slot.overflow.clear();
+    VkDeviceSize size = slot.staging.size;
     if (overflowed || !slot.staging.buffer)
     {
-        const VkDeviceSize size =
-            std::clamp<VkDeviceSize>(std::max(slot.wanted, slot.staging.size * 2),
-                                     kStagingLeast, kStagingMost);
-        if (size != slot.staging.size)
+        size = std::clamp<VkDeviceSize>(std::max(slot.wanted, slot.staging.size * 2), kStagingLeast,
+                                        kStagingCap);
+        slot.quiet = 0;
+    }
+    else if (kStagingShrinks && slot.staging.size > kStagingLeast && slot.wanted * 4 < slot.staging.size)
+    {
+        if (++slot.quiet >= kStagingQuietUses)
         {
-            FreeStaging(slot.staging);
-            if (!MakeStaging(slot.staging, size)) slot.staging = StagingBuffer{};
+            size = std::max(kStagingLeast, slot.staging.size / 2);
+            slot.quiet = 0;
         }
+    }
+    else slot.quiet = 0;
+    if (size != slot.staging.size)
+    {
+        FreeStaging(slot.staging);
+        if (!MakeStaging(slot.staging, size)) slot.staging = StagingBuffer{};
     }
     vkResetCommandPool(g.device, slot.pool, 0);
     slot.recording = false;

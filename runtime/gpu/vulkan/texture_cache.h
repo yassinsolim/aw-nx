@@ -146,5 +146,14 @@ namespace vk::textures
     uint64_t Budget();
     void SetBudget(uint64_t bytes);
 
+    // What the cache's memory is, for the heartbeat: its images' blocks
+    // (and how much of them images use), images with memory of their own,
+    // the upload slots' staging, and the re-reads refused for want of memory.
+    struct Memory
+    {
+        uint64_t blockBytes = 0, blockUsed = 0, aloneBytes = 0, stagingBytes = 0, readsRefused = 0;
+    };
+    Memory MemoryHeld();
+
     void Report();
 }
