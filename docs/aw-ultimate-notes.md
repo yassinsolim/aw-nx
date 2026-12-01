@@ -1463,3 +1463,74 @@ the skinned vertices found first).
 
 On the console: `sdmc:/switch/aw-rebase/aw-rebase.nro` is still `22d88190` (not touched); the test folder
 (`aw-rebase-ab/`) holds `76c7436a`.
+
+## Skinning on the GPU: a compute pass, checked on the PC; not yet run on the console (1 December 2026, SwitchSkinning)
+
+**State.** `aw_gpu_skin` (new, **off**) is built for the PC and the Switch (`3a4de741`) and checked on the PC. The
+console was not used: its battery was at 6 % by then. So there is no console frame rate, no CPU ms saved and no
+console picture yet, and the key stays off until there is.
+
+**What it does.** The game skins every model surface on its job threads: `sub_825BB460` calls up to four kernels (one
+to four bones a vertex), each writing 24-byte vertices into one of two vertex buffers filled in turn, which the
+render thread then converts to host floats. With the key:
+
+- **A kernel call is kept, not run** (`app/src/cpu/aw_gpu_skin.cpp`, `Take`, called from the natives' wrapper that
+  `tools/aw_skin_soa.py` writes): the bones are copied (they are on the caller's stack; a copy equal to the thread's
+  last one is shared), the model's vertex and blend addresses and the scale are noted, and the call is found again by
+  the physical address its vertices would have had. A call the natives would decline (output off a 16-byte line,
+  other table bytes) stays the CPU's.
+- **One compute pass a vertex layout a frame** (`render/draw.cpp`, `awskin::MakeBatch`; `shaders/host/aw_skin_cs.hlsl`):
+  the first draw that binds such vertices in a layout (the depth and shadow passes' position alone, the lit passes'
+  position and two normals) has every fresh call of that buffer written straight into host vertices, a thread a
+  vertex. The host vertices mirror the guest buffer, so a draw's stream is found from its address alone.
+- **The kernels in the shader are the game's own statements** (`aw_skin_kernels.hlsli`, written by
+  `tools/aw_skin_soa.py` from the same graph as the natives; `--check` covers it): each value is kept as its 32 bits,
+  and the packed normals are decoded from the CPU conversion's own tables.
+- **Whose calls a draw's are**: a call carries the count of game frames swapped; a draw takes calls of its own count
+  or one less (the scene two frames before wrote the same buffer), and of its own buffer (the fetch constant's end
+  names it).
+
+**Two things found in the game's kernels** (the test's first runs):
+
+1. A kernel whose output is 8 bytes off a 16-byte line (an odd number of vertices before it) stores every pair from
+   the line's start: 8 bytes early, over the two packed words of the vertex before.
+2. The two-bone kernel leaves the last vertex of a count of 4n + 3 unwritten.
+
+Such calls are left to the CPU or their count cut the same way; neither came up in Seoul (0 calls left to the CPU).
+
+**Checks.**
+
+| Check | Result |
+|---|---|
+| `tools/test_aw_skin.sh 3000` (the shader's kernels as C++ against the natives; qemu-aarch64 with the Switch build's definitions, and x86-64) | 732,145 vertices, 0 calls different on both; the natives against the copies as before (0 different on aarch64) |
+| PC, D3D12, Seoul to the hotel floor, `aw_gpu_skin_verify` (the CPU skins too; the GPU's vertices read back), `out/pc_runs/skin2` | 4.23 billion vertex comparisons: **0 positions and 0 packed components over the tolerance** (1e-4 of the value; one step of 10 bits), 76,852 vertices (0.002 %) with a packed component one step off, 211,580 with a NaN position not compared; 0 draws dropped, 0 calls left to the CPU |
+| PC, the key alone (`skin_ab_true`, 380 s) | no draw dropped, no error; stills `captura_015` to `017` |
+
+The first verify run had 37 % of the vertices one step off: the PC's CPU kernels round a multiply-add's product first,
+and the unpacking of a normal (3.0 + field / 2^22, times 8200, minus 24624) keeps its digits only when fused. The
+shader now rounds as the build's CPU does (fused on the Switch, where the CPU's is `vfmaq`; split on the PC). On the
+console the GPU's own multiply-add and reciprocal square root remain: **not measured there**.
+
+**Not done, and what is not known.**
+
+- No console run: no frame rate, no CPU ms, no picture, no gate result. The PC's two runs (key off and on) reach
+  different moments at the same second and say nothing about the cost.
+- Every skinned draw leaves the fast draw path for the full one (172 a frame in the pod on the PC); what that costs
+  the render thread on the console is not measured.
+- A draw whose stream has another form than those two is dropped, and a stream that starts inside a call's vertices
+  reads what the CPU did not write; both are counted in the 10 s line and were 0 in Seoul.
+- Whether the game's CPU reads its skinned vertices anywhere was not searched; nothing in Seoul's opening showed it.
+
+**`switch_core3_probe`** (new, off; `sdk/src/ui/switch_perf.cpp`): the kernel names no other process's thread
+(`svcGetLastThreadInfo` answers "unknown thread") and gives no other process's CPU time, so the half of core 3 the
+core trace found cannot be read by process from inside the game. The probe measures it by priority instead: a thread
+pinned to core 3 spins 120 ms at each priority from 0x3B to 0x1C, and what it did not get went to threads above that
+priority; it also lists the running program ids. **Not run yet.** With no game running (`hw/r11/sysload/idle1.txt`,
+30 November) core 3 was 14 % busy and these programs beside the system's own were running: SaltyNX
+(`0000000000534C56`), sys-clk or Horizon OC's clock module (`00FF0000636C6BFF`), MissionControl
+(`010000000000BD00`), nx-ovlloader (`420000000007E51A`), sys-ftpd-light (`420000000000000E`), SysDVR
+(`00FF0000A53BB665`), sys-botbase (`430000000000000B`) and `0100000000000421`, not identified [the names from the
+ids as commonly published, not read from the console].
+
+On the console: nothing changed (`aw-rebase.nro` is `22d88190`; `aw-rebase-ab/` holds `76c7436a`). The NRO of
+`3a4de741` is in `hw/builds/3a4de741`.
