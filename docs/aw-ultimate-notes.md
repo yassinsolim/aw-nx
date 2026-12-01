@@ -1151,3 +1151,111 @@ charger.
 
 On the console: `sdmc:/switch/aw-rebase/aw-rebase.nro` is `AW Rebase (test) switch build 53345033 2026-11-30`,
 SHA-256 `d04dc2fa77da00e8…0a22857f`, read back from the card (the same as `hw/builds/53345033`).
+
+## Towards a locked 60 in Performance mode: where frames miss, three changes, the plan's levers (1 December 2026, SwitchLocked60)
+
+Console in the hand, Performance mode on in every run (CPU 1785.0, GPU 921.6 MHz read back in every report, MSAA
+off), the loop's Seoul scenario (540 s), runs `l60-*` under `C:\Users\solim\SwitchLoop-work\runs\hw\campaign`;
+`hw/tools/route14.py` (segments, the frame-time bins, per-thread ms), `cache14.py` (the stream cache by 10 s line),
+`rtprof14.sh` (one thread's samples by function). Segments: **pod** (13 to 103 s after the pod starts), **fall** (50 s
+from the hatch), **after** (from there to the run's end: the player stands on the hotel floor while the level goes
+on). **The first street fight was not reached**: the scenario's pad script does not walk, and the route was not
+driven (`hw/tools/drive14.py` is written for it and was not run).
+
+**How "under 16.7 ms" reads here.** The renderer's bins are the times between the game's Swaps. Uncapped, a run that
+shows a new image at 59 of 60 refreshes still has only about half of those times at or under 16.75 ms (they scatter
+around one refresh), so that share says little near 60. The table gives it as asked, and beside it the frames a second
+of 60 (a new image at that share of the refreshes).
+
+**Where frames miss** (`53345033`, the build that was on the console; `r13-abba-2/3`, `l60-census`, `l60-ab1-1/4`):
+
+| Segment | fps (slowest 10 s) | Swaps <= 16.75 / 20 / 25 / 33.5 ms | main / Server / Workers / render ms a frame | "GPU" ms | CPU of 400 % |
+|---|---|---|---|---|---|
+| pod | 56.0 to 58.0 (55 to 57) | 45 to 49 / 63 to 68 / 82 to 87 / 99 % | 10.5 / 9.3 / 12.6 / 11.8 | 14.0 to 14.6 | 328 to 332 |
+| fall | 44.1 to 46.0 (40 to 43) | 28 to 32 / 43 to 46 / 61 to 67 / 89 % | 12.0 / 11.3 / 16.7 / 17.1 to 18.6 | 14.4 to 15.0 | 333 to 342 |
+| after | 51.8 to 55.1 (32 to 41) | 42 to 46 / 58 to 64 / 77 to 83 / 95 % | 11.2 / 9.6 / 13.6 / 12.8 to 13.8 | 10.0 to 10.5 | 333 to 339 |
+
+1. **In this mode the frame is the render thread's.** The "GPU ms a frame" of the 10 s line follows the render
+   thread's busy time (pod 12.8 and 14.8, fall 15.4 and 15.0, after 10.7 and 10.1) and did not follow the GPU clock in
+   SwitchRebase12's runs (768 / 921.6 / 1075.2 MHz: 14.8 / 13.7 / 13.6): the GPU waits for commands. In a pod window
+   at 58.7 fps the render thread's busy time is 12.8 ms on average and 20.6 ms at the 99th percentile.
+2. **The fall's render thread was 17 to 21 ms a frame because of whole-buffer copies of the skinned vertices**
+   (`aw_renut_diag_convert_census`, `l60-census`): the game writes its two skinned-vertex buffers in turn, a frame
+   each, and every skinned model binds one from its own offset to the buffer's end. A split frame passes the
+   "unwritten for three kicks" test inside one frame, so each such binding got a whole copy of up to 1.8 MB, which the
+   next frame's skinning made stale: per 10 s 1,857 copies of 2.9 GB made, 2.2 GB hashed, 798 dropped for a write,
+   the cache driven to its 384 MB limit and emptied by the pressure pass again and again.
+3. **The stack profile of this mode was not obtained**: the run with `switch_profile_stacks` and `switch_wait_stats`
+   ended a minute in with a memory access fault inside a copy of report text (`l60-prof`, `rex_crash.log`). Not
+   looked into, not repeated with the stacks alone. The last render-thread profile is `r11-prof`'s (stock, before the
+   fused conversion): vertex conversion 21 %, `FastDrawLocked` 15 %, `memcpy` 9 %, `PagesClean` 7 %.
+
+**Change 1, kept: a vertex stream's whole-buffer copy waits for three unwritten frames**
+(`aw_renut_whole_stable_frames = 3`, `13cc96f7`; `render/draw.cpp` `WholeRangeHeld`). The same picture: such a draw
+converts its own range, as it does in the pod. A B B A, `l60-ab1`:
+
+| Build | pod fps (slowest) | fall fps (slowest) | after fps (slowest) | render ms: pod / fall / after |
+|---|---|---|---|---|
+| `53345033` | 58.0 (57), 56.1 (55) | 44.1 (40), 44.3 (41) | 55.1 (41), 51.8 (32) | 11.7, 12.0 / 18.6, 17.7 / 12.8, 13.8 |
+| `13cc96f7` | 56.0 (55), 57.5 (57) | **47.8 (46), 49.5 (47)** | 56.6 (48), 56.2 (49) | 12.1, 11.9 / 15.4, 15.2 / 10.7, 11.5 |
+
+The fall's hashing went from 0.3 to 2.2 GB per 10 s to under 3 MB. The cache still reaches its limit there (static
+buffers' whole copies, 100 to 560 MB made per 10 s): not looked into further.
+
+**Change 2, kept: the skinning kernels as hand natives over four vertices a register** (`aw_skin_native`, `22d88190`;
+`tools/aw_skin_soa.py` writes `app/src/cpu/hot/aw_skin_natives.h`). The four kernels inside `sub_825BB460`'s copy
+(one to four bones a vertex) are compiled VMX: a vertex a register, a third of the instructions shuffles. The tool
+follows the first vertex of each kernel's copy lane by lane and writes every lane operation once, each operand
+holding that lane of four vertices: the same multiplies, fused multiply-adds, adds, estimates and bit operations with
+the same operands in the same order, the shuffles gone: 62, 203, 232 and 261 lane operations for four vertices
+(the two-bone loop: about 650 host instructions for four vertices against 1,105). A native declines a call (the copy
+runs) unless the output is 16-byte aligned, the blend data even, nothing read overlaps what is written and the four
+run-time permute tables hold what the tool assumed; `post_codegen.py` stops if the header is not what the copies'
+statements give.
+
+- **qemu-aarch64** (`tools/test_aw_skin.sh`, the Switch build's definitions; natives against the copies through
+  `sub_825BB460`'s copy; vertices, stack frame and store cards compared): 9,750 calls, 1.19 M vertices, **0 calls
+  different**: plain inputs byte for byte (362,238 vertices); with hostile floats 14,276 vertices differ in a NaN's
+  sign and nothing else (two NaNs meeting in an add or a multiply give one of the two by operand order, which the
+  compiler may swap: the rule the console guard has had since 30 November); with NaN payloads the same and the
+  payload. x86-64: plain inputs 0 different; 5 of 6,000 hostile calls differ in a NaN beyond that rule, not looked
+  into.
+- **On the console** the natives took every call: 61,000 to 78,000 kernel calls and 25 to 50 M vertices per 10 s,
+  **0 declined**.
+
+Same NRO, the key off and on, A B B A (`l60-ab2`):
+
+| `aw_skin_native` | pod fps (slowest) | fall fps (slowest) | after fps | main / Server / Workers ms a frame (pod) | CPU of 400 % (pod) |
+|---|---|---|---|---|---|
+| false | 56.3 (55), 54.4 (53) | 48.2 (47), 46.8 (44) | 53.4, 54.1 | 10.8 / 9.7 / 13.6 and 11.0 / 9.8 / 13.4 | 337, 333 |
+| true | **57.1 (55), 58.4 (57)** | 48.0 (46), 49.3 (48) | 52.8, 55.9 | 10.4 / 9.3 / **11.3** and 10.2 / 9.0 / **11.1** | 324, 326 |
+
+The game threads do 3.2 ms less a frame (the workers 2.3) for +2.4 fps in the pod and +1.2 in the fall: the cores are no longer what limits the
+pod (1 above). With the key off this build's workers are 1 ms slower than `13cc96f7`'s (12.6): the declined path's
+copies are out of line and have no profile.
+
+**Change 3, not measured: `frame_cap = Auto`** (`9a8d9d1b`; `app/src/katamari_keys.cpp`, the game menu's Framerate
+cap row): the highest of 60, 40 and 30 the frames' own work fits (down a step when over a tenth of the last 60 frames
+were late, up after 180 frames that would fit the faster step); 30 shows every image for two refreshes, 40 for two and
+one in turn. **`aw_lod_bias`** (`0b5463d2`, off: 1) multiplies XModelGetLodForDist's first distance (aw-nx's
+`MW2_LOD_BIAS`; its Switch build set 4 and measured 44.7 to 49.5 fps in the campaign's opening): changes the picture,
+not measured here.
+
+**The plan's levers** (`D:\recomp\SwitchPlan\plan.md` 5a):
+
+| Lever | State on `rebase` |
+|---|---|
+| C1 fewer draws by the game's own detail settings | The console build has no working detail dvars (aw-nx's `model_detail.cpp`); the one lever is the LOD distance: `aw_lod_bias`, in, off, not measured here |
+| C2 the render thread's cost a draw | The base's set is on (the 10 s lines); 11 to 12 ms a frame at about 1,050 draws in this mode: the limit now. Change 1 above. No profile of this mode |
+| C3 LTO and PGO from the console | In (`r12-train`, SwitchRebase12: +2.2 fps at stock). The functions changed since keep no profile; not trained again |
+| C4 the generator's forms | In (the base's defaults; SwitchMain's three forms) |
+| C5 native hot functions | 1,245 guard-verified machine copies (SwitchRebase9); the skinning natives above |
+| C6 stereo mix, XMA frame cache | `audio_stereo_direct` on; **`banjo_xma_frame_cache = false`** in `app/katamari_switch_defaults.toml` (Katamari's line): not tried for this game. The loop's runs are muted |
+| C7 the fourth core | In: `banjo_system_core = 2` (+7 %, SwitchRebase8/9) |
+| C8 2 MB blocks | Guest memory: in, a miss costs nothing (`r11-a-6`). The NRO's own text and data showed +4.5 to +6.3 ns: not looked into |
+| C9 the log | `log_level = "off"` in the player's defaults; the loop's runs log at info (their 10 s report on the game thread). `log_async` not tried. `docs/render-thread-turn-offs.md`'s three keys qualify by its rule (0 inert draws skipped, no stream made cacheable again, in five runs): not set, not measured |
+| G1 clocks | Stock is 460.8 in the hand; this mode 921.6 |
+| G2 resolution | The game draws its 3D at 1024x600 itself; the keys do nothing; the whole-frame scale lost 3 fps (SwitchRebase12) |
+| G3 shadows, G4 post | 1.35 ms of 22 at stock; no key makes the maps smaller. Post: the game's own composite, 4 ms at stock |
+| G6 per-draw GPU profile | Done at stock (SwitchRebase9); not in this mode |
+| G7 ZCULL, early depth, compression | On (`banjo_deko3d_zcull`, `_early_z`, `_depth_compression`) |
