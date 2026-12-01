@@ -229,6 +229,8 @@ set(RENUT_SOURCES
     src/renut_engine/dlc_install.cpp
     # aw-nx (2026-11-29): Com_Error's and the Lua library's messages in the log (the campaign's addresses).
     src/aw/engine_log.cpp
+    # aw-nx (2026-12-01): aw_lod_bias (XModelGetLodForDist's first distance; off by default).
+    src/aw/lod_bias.cpp
 	src/renut_engine/FPS.cpp
     # CPU/GPU profiler ported from UnleashedRecomp-NX (see src/profiler/profiler.h).
     src/profiler/profiler.cpp
