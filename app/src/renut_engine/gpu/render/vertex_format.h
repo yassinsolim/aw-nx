@@ -69,6 +69,9 @@ enum class ElementConversion : u8 {
   Copy32,       // each word endian-swapped and stored little-endian
   Copy32Finite, // vivapinata-nx: a single 32-bit float, as Copy32 with infinities and NaNs made the largest finite value
   ExpandFloat,  // decoded (and swizzled) to four 32-bit floats on the CPU
+  // aw-nx (2026-12-01, aw_renut_packed_normals): a 2:10:10:10 word as Copy32, its two top bits then made the packed
+  // format's 1 (the declaration's swizzle fixes w at 1): 01 signed, 11 unsigned.
+  Copy32PackedOne,
 };
 
 struct HostVertexElement {

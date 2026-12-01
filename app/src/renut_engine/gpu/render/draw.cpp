@@ -9577,6 +9577,8 @@ bool FindExportedStream(const GuestDevice &device, const DrawCall &call, const S
     const HostVertexElement &e = hs.elements[i];
     if (e.guest_offset % 4 || e.guest_offset + 4 > src.stride)
       return false;
+    if (e.conversion == ElementConversion::Copy32PackedOne)  // aw-nx (2026-12-01): no such form here
+      return false;
     const bool expand = e.conversion == ElementConversion::ExpandFloat;
     // As ConvertVertices: swapping the halves too is the endian mode ^ 3.
     const u32 endian = !expand && e.swap_halves ? src.endian ^ 3 : src.endian;

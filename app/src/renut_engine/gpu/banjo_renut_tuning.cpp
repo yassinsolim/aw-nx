@@ -887,6 +887,13 @@ REXCVAR_DEFINE_BOOL(aw_renut_fused_convert, true, "Banjo/Enhancements",
                     "(the game's skinned vertices, converted every frame) is converted a vertex at a time, straight into "
                     "the destination, instead of an element at a time through a block. Same bytes "
                     "(tools/test_vertex_convert.cpp)");
+REXCVAR_DEFINE_BOOL(aw_renut_packed_normals, false, "Banjo/Enhancements",
+                    "Renut's renderer on deko3d (aw-nx, 2026-12-01): a normalized 2:10:10:10 vertex element (the skinned "
+                    "vertices' normal and tangent) stays a packed word the GPU decodes (10_10_10_2 Snorm / Unorm, the "
+                    "decode the tables hold: v / 511 not under -1, v / 1023) instead of four floats made on the CPU: "
+                    "a 24-byte skinned vertex is 24 host bytes and one byte-swap pass instead of 48 bytes through "
+                    "two table lookups a component. A w the declaration fixes at 1 is written into the word's top "
+                    "bits. false: expanded to floats, as before");
 REXCVAR_DEFINE_BOOL(banjo_renut_shared_dedupe, true, "Banjo/Enhancements",
                     "Renut's renderer: a draw whose SharedConstants (texture and sampler slots, booleans, render "
                     "state; 1,344 bytes) equal the previous draw's on the same command list reuses that upload: no "
@@ -3030,6 +3037,9 @@ void LatchTuning() {
   g_latched.queue_notify_idle = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(banjo_renut_queue_notify_idle));
   g_latched.neon_swap = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(banjo_renut_neon_swap));
   g_latched.aw_fused_convert = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(aw_renut_fused_convert));
+#if REX_PLATFORM_SWITCH
+  g_latched.aw_packed_normals = REXCVAR_GET(aw_renut_packed_normals);
+#endif
   g_latched.capture_pool = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(banjo_renut_capture_pool));
   g_latched.push_point_only = EnhancementActive(EnhancementGroup::kCpu, REXCVAR_GET(banjo_renut_push_point_only));
   g_latched.pipeline_memo = REXCVAR_GET(banjo_renut_pipeline_memo);

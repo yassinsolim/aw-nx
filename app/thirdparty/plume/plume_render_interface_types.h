@@ -187,6 +187,9 @@ namespace plume {
         // other back ends never get them); after the others, so no earlier value moves.
         R8G8B8A8_UNORM_SRGB,
         B8G8R8A8_UNORM_SRGB,
+        // aw-nx (2026-12-01, aw_renut_packed_normals): 10:10:10:2 signed normalized, as R10G10B10A2_UNORM's layout, for
+        // vertex inputs (deko3d 10_10_10_2 Snorm, Vulkan A2B10G10R10_SNORM_PACK32). After the others.
+        R10G10B10A2_SNORM,
         MAX
     };
 
@@ -595,6 +598,7 @@ namespace plume {
         case RenderFormat::D24_UNORM_S8_UINT:
         // sasrt-nx (2026-11-11, port 75; its formats batch, rows 6, 8, 10, 74, 93 and 7, 66, 73, 95, 96)
         case RenderFormat::R10G10B10A2_UNORM:
+        case RenderFormat::R10G10B10A2_SNORM:  // aw-nx (2026-12-01)
         case RenderFormat::R11G11B10_FLOAT:
             return 4;
         case RenderFormat::R5G6B5_UNORM:  // port 145 (tw2de_nx's)
@@ -687,6 +691,7 @@ namespace plume {
         case RenderFormat::D24_UNORM_S8_UINT:
         // sasrt-nx (2026-11-11, port 75; its formats batch, rows 6, 8, 10, 74, 93 and 7, 66, 73, 95, 96)
         case RenderFormat::R10G10B10A2_UNORM:
+        case RenderFormat::R10G10B10A2_SNORM:  // aw-nx (2026-12-01)
         case RenderFormat::R11G11B10_FLOAT:
         case RenderFormat::R5G6B5_UNORM:  // port 145 (tw2de_nx's)
         case RenderFormat::R5G5B5A1_UNORM:

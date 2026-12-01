@@ -632,6 +632,16 @@ HostVertexLayout BuildHostVertexLayout(const GuestVertexElement *elements, u32 c
                                                                                           : ElementConversion::Copy32;
       host.host_size = info.dwords * 4;
       host.components = info.components;
+    } else if (banjo::renut_gpu::AwPackedNormalsOn() && host.type.format == k2_10_10_10 && !host.type.is_integer &&
+               host.type.swizzle[0] == 0 && host.type.swizzle[1] == 1 && host.type.swizzle[2] == 2 &&
+               (host.type.swizzle[3] == 3 || host.type.swizzle[3] == 5)) {
+      // aw-nx (2026-12-01, aw_renut_packed_normals): the word as it is; the GPU's normalized 10_10_10_2 decode is the
+      // tables' (DecodeComponent: v / 511 not under -1, or v / 1023; the 2-bit w likewise).
+      host.conversion = host.type.swizzle[3] == 3 ? ElementConversion::Copy32 : ElementConversion::Copy32PackedOne;
+      host.host_format = host.type.is_signed ? plume::RenderFormat::R10G10B10A2_SNORM
+                                             : plume::RenderFormat::R10G10B10A2_UNORM;
+      host.host_size = 4;
+      host.components = 4;
     } else {
       host.conversion = ElementConversion::ExpandFloat;
       host.host_format = plume::RenderFormat::R32G32B32A32_FLOAT;
@@ -737,6 +747,39 @@ size_t SwapWordsNeon(const u8 *src, u8 *dst, size_t words) {
   return i;
 }
 #endif
+
+// aw-nx (2026-12-01, aw_renut_packed_normals): SwapWords with every word then masked, (word & and) | or, the masks
+// taken in turn over 'period' words (a multiple of four: one vertex's words repeated until they fill whole vectors).
+template <u32 kEndian>
+void SwapWordsMaskedAs(const u8 *src, u8 *dst, size_t words, const u32 *and_mask, const u32 *or_mask, u32 period) {
+  size_t i = 0;
+  u32 at = 0;
+#if defined(__aarch64__)
+  if constexpr (kEndian != 0) {
+    if (banjo::renut_gpu::NeonSwapOn()) {
+      for (; i + 4 <= words; i += 4) {
+        const uint32x4_t v = vreinterpretq_u32_u8(SwapVector<kEndian>(vld1q_u8(src + i * 4)));
+        vst1q_u8(dst + i * 4,
+                 vreinterpretq_u8_u32(vorrq_u32(vandq_u32(v, vld1q_u32(and_mask + at)), vld1q_u32(or_mask + at))));
+        at += 4;
+        if (at == period)
+          at = 0;
+      }
+    }
+  }
+#endif
+  for (; i < words; ++i) {
+    u32 value;
+    std::memcpy(&value, src + i * 4, 4);
+    value = (SwapDword(value, kEndian) & and_mask[at]) | or_mask[at];
+    std::memcpy(dst + i * 4, &value, 4);
+    if (++at == period)
+      at = 0;
+  }
+}
+
+constexpr u32 kPackedOneAnd = 0x3FFFFFFFu;
+inline u32 PackedOneOr(const DeclType &type) { return type.is_signed ? 0x40000000u : 0xC0000000u; }
 
 // LoadGuestWord over 'words' consecutive words, with the endian mode hoisted
 // out of the loop.
@@ -1025,7 +1068,8 @@ void ConvertVertices(const HostVertexElement *elements, u32 element_count, u32 h
   for (u32 i = 0; i < element_count; ++i) {
     const HostVertexElement &e = elements[i];
     const char kind = e.conversion == ElementConversion::Copy32 ? 'c'
-                      : e.conversion == ElementConversion::Copy32Finite ? 'f' : 'x';
+                      : e.conversion == ElementConversion::Copy32Finite ? 'f'
+                      : e.conversion == ElementConversion::Copy32PackedOne ? 'p' : 'x';
     name += fmt::format(" {}@{}{}{}", e.type.format, e.guest_offset, kind, e.swap_halves ? "h" : "");
     if (e.conversion == ElementConversion::ExpandFloat)
       name += fmt::format("{}{}s{}{}{}{}", e.type.is_signed ? "S" : "U", e.type.is_integer ? "I" : "N",
@@ -1065,10 +1109,13 @@ static void ConvertVerticesBody(const HostVertexElement *elements, u32 element_c
   const std::span<const HostVertexElement> stream_elements(elements, element_count);
   bool copy_only = true, same_layout = host_stride_in == guest_stride && guest_stride % 4 == 0;
   bool finite_elements = false;  // renut-ultimate (audit, 2026-11-07)
+  bool packed_one = false;       // aw-nx (2026-12-01, aw_renut_packed_normals)
   for (const HostVertexElement &element : stream_elements) {
     const bool finite = element.conversion == ElementConversion::Copy32Finite;
+    const bool one = element.conversion == ElementConversion::Copy32PackedOne;
     finite_elements |= finite;
-    copy_only &= (element.conversion == ElementConversion::Copy32 || finite) && !element.swap_halves;
+    packed_one |= one;
+    copy_only &= (element.conversion == ElementConversion::Copy32 || finite || one) && !element.swap_halves;
     same_layout &= element.host_offset == element.guest_offset;
   }
   // renut-ultimate (audit, 2026-11-07): port 15's finite single floats leave the stream the one-pass swap below when none of
@@ -1087,6 +1134,35 @@ static void ConvertVerticesBody(const HostVertexElement *elements, u32 element_c
   // Swapping the halves after any endian swap is the endian mode ^ 3
   // (8in32 <-> 8in16, none <-> 16in32).
   constexpr u32 kSwapHalves = 3;
+  // aw-nx (2026-12-01, aw_renut_packed_normals): the same one pass with the fixed w written into its words.
+  constexpr u32 kMaskVertexWords = 16;
+  if (copy_only && same_layout && packed_one && guest_stride / 4 <= kMaskVertexWords) {
+    const u32 vertex_words = guest_stride / 4;
+    const u32 period = vertex_words % 4 == 0 ? vertex_words : vertex_words % 2 == 0 ? vertex_words * 2 : vertex_words * 4;
+    u32 and_mask[kMaskVertexWords * 4], or_mask[kMaskVertexWords * 4];
+    for (u32 i = 0; i < period; ++i) {
+      and_mask[i] = ~0u;
+      or_mask[i] = 0;
+    }
+    for (const HostVertexElement &element : stream_elements) {
+      if (element.conversion != ElementConversion::Copy32PackedOne)
+        continue;
+      for (u32 i = element.guest_offset / 4; i < period; i += vertex_words) {
+        and_mask[i] = kPackedOneAnd;
+        or_mask[i] = PackedOneOr(element.type);
+      }
+    }
+    const size_t words = size_t(vertex_count) * vertex_words;
+    switch (endian & 3) {
+    case 1: SwapWordsMaskedAs<1>(guest, host, words, and_mask, or_mask, period); break;
+    case 2: SwapWordsMaskedAs<2>(guest, host, words, and_mask, or_mask, period); break;
+    case 3: SwapWordsMaskedAs<3>(guest, host, words, and_mask, or_mask, period); break;
+    default: SwapWordsMaskedAs<0>(guest, host, words, and_mask, or_mask, period); break;
+    }
+    return;
+  }
+  if (packed_one)
+    copy_only = false;
   if (copy_only && same_layout) {
     // The host vertices are the guest vertices with their words swapped.
     // (Elements whose halves swap too take the chunked path below: a second
@@ -1151,6 +1227,16 @@ static void ConvertVerticesBody(const HostVertexElement *elements, u32 element_c
                          element.swap_halves ? endian ^ kSwapHalves : endian);
         if (element.conversion == ElementConversion::Copy32Finite)  // vivapinata-nx (2026-11-03)
           FiniteWords(dst, host_stride, count);
+        if (element.conversion == ElementConversion::Copy32PackedOne) {  // aw-nx (2026-12-01)
+          const u32 one = PackedOneOr(element.type);
+          u8 *word = dst;
+          for (u32 v = 0; v < count; ++v, word += host_stride) {
+            u32 value;
+            std::memcpy(&value, word, 4);
+            value = (value & kPackedOneAnd) | one;
+            std::memcpy(word, &value, 4);
+          }
+        }
       }
     }
     std::memcpy(host + size_t(first) * host_stride, chunk, size_t(count) * host_stride);

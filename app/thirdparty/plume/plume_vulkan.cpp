@@ -446,6 +446,8 @@ namespace plume {
         // sasrt-nx (2026-11-11, port 75; its formats batch, rows 6, 8, 10, 74, 93 and 7, 66, 73, 95, 96)
         case RenderFormat::R10G10B10A2_UNORM:
             return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+        case RenderFormat::R10G10B10A2_SNORM:  // aw-nx (2026-12-01, aw_renut_packed_normals: a vertex input)
+            return VK_FORMAT_A2B10G10R10_SNORM_PACK32;
         case RenderFormat::R11G11B10_FLOAT:
             return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
         case RenderFormat::S8_UINT:

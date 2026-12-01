@@ -163,6 +163,86 @@ void Run(const std::vector<Element> &elements, u32 guest_stride, const char *nam
   }
 }
 
+// aw-nx (2026-12-01, aw_renut_packed_normals): the same declaration with the key on. Every other element's bytes are
+// the same; a packed element's host word, decoded as the GPU decodes a normalized 10_10_10_2 attribute (signed:
+// v / 511 not under -1; unsigned: v / 1023; the 2-bit w likewise), is the four floats the key-off conversion wrote.
+uint64_t g_packed_cases = 0, g_packed_elements = 0;
+void RunPacked(const std::vector<Element> &elements, u32 guest_stride, const char *name) {
+  std::vector<GuestVertexElement> decl;
+  for (const Element &e : elements) {
+    GuestVertexElement g{};
+    g.Stream = 0;
+    g.Offset = uint16_t(e.offset);
+    g.Type = e.type;
+    g.Usage = 5;
+    g.UsageIndex = u8(decl.size());
+    decl.push_back(g);
+  }
+  banjo::renut_gpu::g_test_packed = false;
+  const HostVertexLayout off = BuildHostVertexLayout(decl.data(), u32(decl.size()));
+  banjo::renut_gpu::g_test_packed = true;
+  const HostVertexLayout on = BuildHostVertexLayout(decl.data(), u32(decl.size()));
+  banjo::renut_gpu::g_test_packed = false;
+  const HostVertexStream &a = off.streams[0], &b = on.streams[0];
+  if (!a.used || !a.host_stride || a.elements.size() != b.elements.size())
+    return;
+  bool any = false;
+  for (const HostVertexElement &e : b.elements)
+    any |= e.host_format == plume::RenderFormat::R10G10B10A2_SNORM || e.host_format == plume::RenderFormat::R10G10B10A2_UNORM;
+  if (!any)
+    return;
+  static const u32 kCounts[] = {0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 33, 100, 205, 1023, 4099};
+  constexpr size_t kGuard = 64;
+  for (u32 endian = 0; endian < 4; ++endian) {
+    for (u32 count : kCounts) {
+      for (u32 pass = 0; pass < 4; ++pass) {
+        if (count > 1023 && pass > 1)
+          continue;
+        std::vector<u8> guest(size_t(count) * guest_stride + 16);
+        FillGuest(guest, pass);
+        std::vector<u8> x(size_t(count) * a.host_stride + kGuard, 0xA5), y(size_t(count) * b.host_stride + kGuard, 0xA5);
+        banjo::renut_gpu::g_test_fused = true;
+        ConvertVertices(a, guest.data(), guest_stride, count, endian, x.data());
+        ConvertVertices(b, guest.data(), guest_stride, count, endian, y.data());
+        ++g_packed_cases;
+        bool same = true;
+        for (size_t i = 0; i < kGuard; ++i)
+          same &= y[size_t(count) * b.host_stride + i] == 0xA5;
+        for (u32 v = 0; v < count && same; ++v) {
+          for (size_t i = 0; i < a.elements.size() && same; ++i) {
+            const HostVertexElement &ea = a.elements[i], &eb = b.elements[i];
+            const u8 *pa = x.data() + size_t(v) * a.host_stride + ea.host_offset;
+            const u8 *pb = y.data() + size_t(v) * b.host_stride + eb.host_offset;
+            const bool is_signed = eb.host_format == plume::RenderFormat::R10G10B10A2_SNORM;
+            if (!is_signed && eb.host_format != plume::RenderFormat::R10G10B10A2_UNORM) {
+              same = ea.host_size == eb.host_size && std::memcmp(pa, pb, ea.host_size) == 0;
+              continue;
+            }
+            u32 w;
+            std::memcpy(&w, pb, 4);
+            float f[4];
+            for (u32 c = 0; c < 4; ++c) {
+              const u32 bits = c < 3 ? 10 : 2, raw = (w >> (10 * c)) & ((1u << bits) - 1u);
+              if (is_signed) {
+                const int32_t value = int32_t(raw << (32 - bits)) >> (32 - bits);
+                const float q = float(value) / float((1u << (bits - 1)) - 1u);
+                f[c] = q < -1.0f ? -1.0f : q;
+              } else {
+                f[c] = float(raw) / float((1u << bits) - 1u);
+              }
+            }
+            ++g_packed_elements;
+            same = ea.host_size == 16 && eb.host_size == 4 && std::memcmp(pa, f, 16) == 0;
+          }
+        }
+        if (!same && g_failures++ < 20)
+          std::printf("DIFFERENT packed against floats: %s, guest stride %u, endian %u, %u vertices, pass %u\n", name,
+                      guest_stride, endian, count, pass);
+      }
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -194,6 +274,8 @@ int main() {
             std::snprintf(name, sizeof(name), "float4 + %u packed (type %08X, shape %u)", packed_count, packed, shape);
             Run(elements, stride, name);
             Run(elements, stride + 8, name);
+            RunPacked(elements, stride, name);
+            RunPacked(elements, stride + 8, name);
             // The second packed element of another mode than the first.
             if (packed_count == 2) {
               elements[2].type = Type(7, 2, (mode & 1) == 0, (mode & 2) != 0, 0, 1, 2, w == 5 ? 3 : 5);
@@ -262,10 +344,13 @@ int main() {
     char name[32];
     std::snprintf(name, sizeof(name), "mixed stream %u", n);
     Run(elements, offset, name);
+    RunPacked(elements, offset, name);
     Run(elements, offset + 4 * (1 + g_rng() % 3), name);
   }
-  std::printf("%llu conversions of %llu vertices compared, %llu in pieces, %llu narrow against wide, %llu different\n",
+  std::printf("%llu conversions of %llu vertices compared, %llu in pieces, %llu narrow against wide, %llu packed streams "
+              "(%llu packed elements decoded against their floats), %llu different\n",
               (unsigned long long)g_cases, (unsigned long long)g_vertices, (unsigned long long)g_piece_cases,
-              (unsigned long long)g_narrow_cases, (unsigned long long)g_failures);
+              (unsigned long long)g_narrow_cases, (unsigned long long)g_packed_cases,
+              (unsigned long long)g_packed_elements, (unsigned long long)g_failures);
   return g_failures ? 1 : 0;
 }

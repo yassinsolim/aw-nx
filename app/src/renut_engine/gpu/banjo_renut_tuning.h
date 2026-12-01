@@ -78,6 +78,7 @@ struct Latched {
   bool queue_notify_idle = false;
   bool neon_swap = false;
   bool aw_fused_convert = false;
+  bool aw_packed_normals = false;
   bool capture_pool = false;
   bool push_point_only = false;
   bool pipeline_memo = false;
@@ -172,6 +173,8 @@ void CountTextureCards(uint64_t bytes, int what);
 [[gnu::always_inline]] inline bool NeonSwapOn() { return Latch().neon_swap; }
 // aw_renut_fused_convert (aw-nx): the skinned vertices' streams converted a vertex at a time (render/vertex_format.cpp).
 [[gnu::always_inline]] inline bool AwFusedConvertOn() { return Latch().aw_fused_convert; }
+// aw_renut_packed_normals (aw-nx): normalized 2:10:10:10 elements as the GPU's packed attribute (render/vertex_format.cpp).
+[[gnu::always_inline]] inline bool AwPackedNormalsOn() { return Latch().aw_packed_normals; }
 // banjo_renut_queue_notify_idle: a queued item wakes the render thread only while it waits (backend/render_thread.cpp).
 [[gnu::always_inline]] inline bool QueueNotifyIdleOn() { return Latch().queue_notify_idle; }
 // banjo_renut_shared_dedupe: a draw whose SharedConstants equal the last upload's reuses it (render/draw.cpp), counted
