@@ -22,6 +22,9 @@
 #include <sys/resource.h>
 #include "../../android/android.h"
 #endif
+#ifdef MW2_SWITCH
+#include "../../switch/horizon.h"
+#endif
 
 #ifdef MW2_HAVE_VULKAN
 
@@ -576,6 +579,27 @@ namespace vk::renderer::detail
         uint32_t g_run = 0, g_runCompiled = 0, g_runBuilding = 0;
         std::chrono::steady_clock::time_point g_runStart{};
 
+        // Whether the warm-up may build another of a previous run's pipelines.
+        // On the Switch the guest's memory, the driver's and the runtime's all
+        // come out of one heap the process takes at the start, and every
+        // pipeline built stays in it. The recorded list is every map's ever
+        // played -- thirty thousand on a console a few weeks in -- and
+        // building it in the background took the heap from 800 MB free to
+        // 90 in two minutes of a match: an allocation then failed in the
+        // middle of the next draw or texture (std::bad_alloc at the After
+        // Action Report, the device lost in play). Below the floor,
+        // MW2_WARMUP_FLOOR_MB, what is left of the list is dropped; the
+        // pipelines draws ask for are built as before.
+        bool RoomToWarm()
+        {
+#ifdef MW2_SWITCH
+            static const uint64_t floor = env::Number("MW2_WARMUP_FLOOR_MB", 1024) << 20;
+            return horizon::HeapFree() >= floor;
+#else
+            return true;
+#endif
+        }
+
         void Worker(bool demanded)
         {
             t_warmupThread = true;
@@ -650,6 +674,14 @@ namespace vk::renderer::detail
 
                     // A draw's pipeline before any nothing is waiting for.
                     warming = !demanded || g_demandQueue.empty();
+                    if (warming && !RoomToWarm())
+                    {
+                        LOGI("warmup: %zu recorded pipelines left unbuilt, the memory is kept for the game's"
+                             " (MW2_WARMUP_FLOOR_MB)", g_warmupQueue.size());
+                        g_warmupQueue.clear();
+                        warming = false;
+                        continue;
+                    }
                     std::deque<QueueItem>& queue = warming ? g_warmupQueue : g_demandQueue;
                     item = queue.front();
                     queue.pop_front();

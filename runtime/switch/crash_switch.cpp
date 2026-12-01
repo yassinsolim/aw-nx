@@ -50,6 +50,19 @@ extern "C" char* fake_heap_end;
 // gpu/vulkan/presenter.h, without the Vulkan headers beside <switch.h>.
 namespace vk { uint64_t PresentedFrames(); }
 
+uint64_t horizon::HeapFree()
+{
+#if defined(__SWITCH2__)
+    // libounce's malloc is mimalloc (switch2/memory/heap.h): mallinfo and
+    // newlib's heap variables do not describe it.
+    return heapGetFreeSize();
+#else
+    const struct mallinfo heap = mallinfo();
+    const size_t total = size_t(fake_heap_end - fake_heap_start);
+    return size_t(heap.fordblks) + (total > size_t(heap.arena) ? total - size_t(heap.arena) : 0);
+#endif
+}
+
 namespace
 {
     // In the game's folder (home.h), worked out by crash::Install: a fault
@@ -62,19 +75,6 @@ namespace
     // the heartbeat's stall report would only hold up the shutdown's writes.
     std::atomic<bool> g_ending{ false };
 
-    // What malloc can still give: its free chunks, and the heap it has not
-    // taken from sbrk yet.
-    size_t HeapFree()
-    {
-#if defined(__SWITCH2__)
-        // libounce's malloc is mimalloc (switch2/memory/heap.h): mallinfo
-        // and newlib's heap variables do not describe it.
-        return size_t(heapGetFreeSize());
-#endif
-        const struct mallinfo heap = mallinfo();
-        const size_t total = size_t(fake_heap_end - fake_heap_start);
-        return size_t(heap.fordblks) + (total > size_t(heap.arena) ? total - size_t(heap.arena) : 0);
-    }
     std::mutex g_threadsLock;
     std::deque<std::string> g_names;
     thread_local const char* t_name = nullptr;
@@ -467,7 +467,7 @@ void crash::Install()
                 svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
                 // The process takes all of its memory at the start, so what
                 // is left is the heap's.
-                const size_t heapFree = HeapFree();
+                const size_t heapFree = size_t(horizon::HeapFree());
                 const uint64_t presented = vk::PresentedFrames();
                 const uint64_t swapped = gpu::FrameCount();
                 // Past the log's repeat counting: every beat is wanted, as a
@@ -574,7 +574,7 @@ extern "C" void aw_nx_report_exit(const char* how, int code)
     struct mallinfo heap = mallinfo();
     Line("[E] process memory %llu of %llu MB; heap arena %zu MB, %zu MB of it free; %zu MB of the heap free\n",
          (unsigned long long)(used >> 20), (unsigned long long)(total >> 20), size_t(heap.arena) >> 20,
-         size_t(heap.fordblks) >> 20, HeapFree() >> 20);
+         size_t(heap.fordblks) >> 20, size_t(horizon::HeapFree()) >> 20);
     Handle limits = INVALID_HANDLE;
     s64 threads = -1, threadLimit = -1;
     // Only where the loader allows the calls: kaiHEN (the Switch 2) ends the

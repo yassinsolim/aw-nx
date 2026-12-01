@@ -45,6 +45,11 @@ namespace horizon
     // elsewhere read CLOCK_THREAD_CPUTIME_ID (newlib has no such clock).
     uint64_t ThreadCpuNanoseconds();
 
+    // What malloc can still give, in bytes. The process takes all of its
+    // memory at the start, so this, not the system's figure, is what is left:
+    // the guest's memory, the driver's and the runtime's all come out of it.
+    uint64_t HeapFree();
+
     // Has the system end this application and start it again, when it is
     // installed as a title of its own; otherwise it returns.
     void RestartProgram();

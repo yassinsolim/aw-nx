@@ -1321,7 +1321,12 @@ bool vk::textures::Initialise()
         // The console's 4 GB are one pool: the guest's gigabyte and the frame
         // arena's come out of it first. Counted in the images' memory
         // (Charged), which a level fills about twice as fast as their bytes.
-        g.budget = 384ull << 20;
+        // The 16 MB blocks it is carved from (image_memory.h) go back only
+        // once empty, so the heap pays more than this counts: at 384 MB a
+        // ten-minute match on Retreat held 320 MB of blocks for 140 MB of
+        // images, and the heap was down to 106 MB at the After Action
+        // Report. A level's working set is 90 to 180 MB.
+        g.budget = 256ull << 20;
 #else
         g.budget = std::clamp<uint64_t>(deviceLocal / 2, 256ull << 20, 2048ull << 20);
 #endif
