@@ -1,35 +1,32 @@
-// The DemonWare lobby stand-in (demonware.h): the wire protocol of the title's
-// bdLobbyService, read in the disc's default_mp.xex (the addresses below are
-// its), and what each task of the menu is answered with.
+// The lobby stand-in (demonware.h): the stream protocol the title's lobby
+// client speaks, as the multiplayer on the player's disc sends and reads it,
+// and what each task of the menu is answered with.
 //
-// Advanced Warfare's multiplayer has a later build of the same library and
-// speaks the same protocol, unencrypted too, to port 1027: what differs is
-// under AW_TITLE_MP, with that executable's addresses (a logon over HTTPS
-// first, the player's files under other task numbers, and matchmaking).
+// Advanced Warfare's multiplayer has a later build of the same client and
+// speaks the same protocol, unencrypted too, to another port: what differs is
+// under AW_TITLE_MP (a logon over HTTPS first, the player's files under other
+// task numbers, and matchmaking).
 //
 // The stream. The title opens with eight bytes, the little-endian words 200
 // and the largest message it takes, and from then on both sides send
 // messages: a little-endian length, a byte that says whether the rest is
-// encrypted (never, here: bdLobbyService::connect clears the flag at
-// 8252B3D4) and the payload. A length of zero is a keep-alive: the title
-// sends one after 40 s without sending and hangs up after 120 s without
-// receiving (bdLobbyConnection::pump, 8253DD78), so each is answered in kind.
+// encrypted (never, here: the title leaves the flag clear when it connects)
+// and the payload. A length of zero is a keep-alive: the title sends one
+// after 40 s without sending and hangs up after 120 s without receiving, so
+// each is answered in kind.
 //
 // What the title sends. A payload starts with a service number. 7 is the
-// logon, a bit buffer with the DemonWare title id and the ticket (the player's
-// XUID and gamertag; nothing here needs them), answered with the connection
-// id. Any other is a task of that service: the task number and its
-// parameters as a bdByteBuffer, in which every value follows a byte naming
-// its type (bdRemoteTaskManager::initTaskBuffer, 8252E218).
+// logon, a bit buffer with the publisher's title id and the ticket (the
+// player's XUID and gamertag; nothing here needs them), answered with the
+// connection id. Any other is a task of that service: the task number and
+// its parameters, in which every value follows a byte naming its type.
 //
-// What it receives. A payload starts with the message type
-// (bdLobbyService::pump, 8252B530): 1 is the reply to the oldest task still
-// waiting, 4 the connection id. A task reply is the transaction id, the error
-// code and, when that is zero, the task number, the number of results, the
-// number there are in all when any follow, and the results
-// (bdRemoteTask::handleTaskReply, 825285C8, and deserializeTaskReply,
-// 82528928). The title takes replies in the order it sent the tasks, so every
-// task is answered, at once, in order.
+// What it receives. A payload starts with the message type: 1 is the reply
+// to the oldest task still waiting, 4 the connection id. A task reply is the
+// transaction id, the error code and, when that is zero, the task number,
+// the number of results, the number there are in all when any follow, and
+// the results. The title takes replies in the order it sent the tasks, so
+// every task is answered, at once, in order.
 //
 // The bytes come from the title in this process, not from a stranger, but
 // they are parsed as if they did: every length is checked against what is
@@ -61,11 +58,11 @@ namespace
 {
     using Bytes = std::vector<uint8_t>;
 
-    // bdByteBuffer's type bytes.
+    // The type bytes of a task's values.
     constexpr uint8_t kBool = 1, kUByte8 = 3, kUInt16 = 6, kInt32 = 7, kUInt32 = 8, kUInt64 = 10, kFloat32 = 13,
                       kString = 16, kBlob = 19;
 
-    // bdLobbyErrorCode.
+    // The lobby's error codes.
     constexpr uint32_t kNoError = 0, kResultExceedsBuffer = 100, kParamParseError = 106, kNoFile = 1000,
                        kPermissionDenied = 1001;
 
@@ -73,9 +70,9 @@ namespace
     constexpr uint8_t kLogon = 7;
     constexpr uint8_t kTaskReply = 1, kConnectionId = 4;
 
-    // The largest message either side sends: bdLobbyService::connect asks for
-    // buffers of 0xFFFF bytes (8252BA60), and the title hangs up on a longer
-    // one. A file that cannot fit in a reply is refused instead.
+    // The largest message either side sends: the title asks for buffers of
+    // 0xFFFF bytes when it connects, and hangs up on a longer message. A file
+    // that cannot fit in a reply is refused instead.
     constexpr size_t kLargestMessage = 0xFFFF;
     constexpr size_t kLargestFile = kLargestMessage - 64;
     constexpr size_t kNameSize = 0x80;   // a file's name, with its terminator
@@ -227,7 +224,7 @@ namespace
         uint32_t search = 0;
     };
 
-    // ---- bdStorage (service 10) --------------------------------------------
+    // ---- storage (service 10) ----------------------------------------------
     //
     // The player's files are kept where MW2's Live storage is (docs/saves.md):
     // saves/online/user/<xuid>/<name>, the folder the kernel names when the
@@ -284,7 +281,7 @@ namespace
         return true;
     }
 
-    // bdFileInfo, as 825281C8 reads it. The lobby keeps no dates: the title
+    // A file's description, as the title reads it. The lobby keeps no dates: the title
     // shows none of a file it keeps for itself.
     void WriteFileInfo(Writer& to, const std::string& name, uint64_t owner, size_t size)
     {
@@ -310,7 +307,7 @@ namespace
         return true;
     }
 
-    // uploadFile(name, private, bytes, owner), 82533908. The title leaves the
+    // Task 1: (name, private, bytes, owner). The title leaves the
     // owner out for the player's own file.
     void UploadFile(const Player& player, Reader& in, Answer& answer)
     {
@@ -337,7 +334,7 @@ namespace
         return false;
     }
 
-    // Task 8 (82534080): (file id, bytes), new contents for a file uploaded
+    // Task 8: (file id, bytes), new contents for a file uploaded
     // before. It has no result.
     void UpdateFile(const Player& player, Reader& in, Answer& answer)
     {
@@ -350,7 +347,7 @@ namespace
         if (!StoreFile(player, name, bytes)) answer.error = kPermissionDenied;
     }
 
-    // removeFile(name, owner), 82533BE0.
+    // Task 2: (name, owner).
     void RemoveFile(const Player& player, Reader& in, Answer& answer)
     {
         const std::string name = in.String(kNameSize);
@@ -362,8 +359,8 @@ namespace
         if (!fs::remove(player.Folder(owner) / name, ec)) answer.error = kNoFile;
     }
 
-    // The rest of what a listing is asked with: (since, most, from, filter),
-    // 82534200 and 825344D0. Files are listed by name, those whose names
+    // The rest of what a listing is asked with: (since, most, from, filter).
+    // Files are listed by name, those whose names
     // start with the filter, as many as are asked for and fit a reply.
     struct Listing
     {
@@ -386,7 +383,7 @@ namespace
         }
     };
 
-    // listFilesByOwner(owner, ...), 82534200.
+    // Task 5: (owner, the rest of a listing).
     void ListFiles(const Player& player, Reader& in, Answer& answer)
     {
         const uint64_t owner = player.Owner(in.UInt64());
@@ -405,7 +402,7 @@ namespace
         for (const auto& [name, size] : files) listing.Add(name, owner, size, answer);
     }
 
-    // bdFileData is the bytes alone (82528070).
+    // A file as a result is its bytes alone.
     void GiveFile(const Bytes& bytes, Answer& answer)
     {
         if (bytes.size() > kLargestFile) { answer.error = kResultExceedsBuffer; return; }
@@ -413,7 +410,7 @@ namespace
         answer.results = 1;
     }
 
-    // getFile(name, owner), 82533E30.
+    // Task 3: (name, owner).
     void GetFile(const Player& player, Reader& in, Answer& answer)
     {
         const std::string name = in.String(kNameSize);
@@ -432,27 +429,24 @@ namespace
 
     // ---- the publisher's files ---------------------------------------------
     //
-    // Two of them hold the menu up until they arrive (the test is 82351E18,
-    // which closes "Fetching Online Profile"): social.cfg and
-    // playlists.aggr. The others -- the message of the day, the fast file of
-    // the day, the heat map -- are asked for once and done without.
+    // Two of them hold the menu up until they arrive (its wait for the online
+    // profile ends with them): social.cfg and playlists.aggr. The others --
+    // the message of the day, the fast file of the day, the heat map -- are
+    // asked for once and done without.
     //
     // Advanced Warfare's title update 17 asks for them as social_tu20.cfg and
     // playlists_tu20.aggr, and for nothing under the disc's names. Answered
     // "no such file", it asks again every few seconds, and choosing Xbox Live
-    // ends in EXE_DEMONWARE_DISCONNECT: "The Call of Duty: Advanced Warfare
-    // service is not available at this time".
+    // ends in the title's "service is not available" message.
     //
-    // Its aggregate is another version, 2 where the disc's is 1 (the test at
-    // 8245D020, the disc's at 8248FEB0; with 1 the title stops at "Couldn't
-    // decompress aggregate playlist file into buffer", 82466060), and its
-    // fourth word, the disc's spare, is how many recipes follow (82459DC0).
-    // The title copies those out, from the first one's start to the last
-    // one's end, without asking whether there is one: with none the length
-    // is the difference of two unset bounds, some gigabytes, and the copy
-    // runs over the title's own data (seen as "Attempted to overrun string
-    // in call to va()" from the sound streams, 823BFDD0). So it gets one
-    // recipe of no bytes; its table has room for fourteen.
+    // Its aggregate is another version, 2 where the disc's is 1 (with 1 the
+    // title stops, unable to unpack the file), and its fourth word, the
+    // disc's spare, is how many recipes follow. The title copies those out,
+    // from the first one's start to the last one's end, without asking
+    // whether there is one: with none the length is the difference of two
+    // unset bounds, some gigabytes, and the copy runs over the title's own
+    // data. So it gets one recipe of no bytes; its table has room for
+    // fourteen.
 #if defined(AW_TITLE_TU17)
     constexpr char kSocialFile[] = "social_tu20.cfg";
     constexpr char kPlaylistsFile[] = "playlists_tu20.aggr";
@@ -467,7 +461,7 @@ namespace
     constexpr bool kAggregateCountsRecipes = false;
 #endif
 
-    // social.cfg is `set <dvar> <number>` lines (823CCB20) that turn on what
+    // social.cfg is `set <dvar> <number>` lines that turn on what
     // the publisher's other servers carry. None of them is here, so each is
     // turned off, and the title does not ask for what would never be answered.
     constexpr char kSocial[] =
@@ -495,19 +489,18 @@ namespace
         return text;
     }
 
-    // The title takes its playlists only as playlists.aggr (8228B510): a header
-    // of big-endian 16-bit words -- the version (kAggregateVersion), where the
+    // The title takes its playlists only as playlists.aggr: a header of
+    // big-endian 16-bit words -- the version (kAggregateVersion), where the
     // playlists start and their size, a spare (title update 17 of Advanced
-    // Warfare: the number of recipes), then where and how long each of
-    // the game-type recipes a playlist can name is (8228B790) -- and the
-    // playlists as a zlib stream, which it inflates into 0x3C000 bytes
-    // (8228B720). There are no recipes
+    // Warfare: the number of recipes), then where and how long each of the
+    // game-type recipes a playlist can name is -- and the playlists as a zlib
+    // stream, which it inflates into 0x3C000 bytes. There are no recipes
     // here, and all 256 a `recipe` line can name are given as empty (the
-    // update's one too), so that
-    // naming one reads nothing rather than the playlists as a recipe. The
-    // stream is stored, not compressed: nothing else in the game needs a
-    // compressor, and the list is small. The whole file must fit the title's
-    // 0xF000 bytes; false when the text is too long for that.
+    // update's one too), so that naming one reads nothing rather than the
+    // playlists as a recipe. The stream is stored, not compressed: nothing
+    // else in the game needs a compressor, and the list is small. The whole
+    // file must fit the title's 0xF000 bytes; false when the text is too
+    // long for that.
     bool PlaylistAggregate(const Bytes& text, Bytes& file)
     {
         constexpr size_t kHeader = 8 + 4 * kAggregateRecipes, kLargest = 0xF000, kBlock = 0xFFFF;
@@ -557,7 +550,7 @@ namespace
         return false;
     }
 
-    // getPublisherFile(name), 82534778.
+    // Task 7: (name).
     void GetPublisherFile(Reader& in, Answer& answer)
     {
         const std::string name = in.String(kNameSize);
@@ -568,7 +561,7 @@ namespace
         GiveFile(bytes, answer);
     }
 
-    // listAllPublisherFiles(...), 825344D0.
+    // Task 6: (the rest of a listing).
     void ListPublisherFiles(Reader& in, Answer& answer)
     {
         Listing listing(in);
@@ -590,9 +583,8 @@ namespace
         case 7: GetPublisherFile(in, answer); break;
         case 8: UpdateFile(player, in, answer); break;
 #if defined(AW_TITLE_MP)
-        // Advanced Warfare's library has the player's files under later
-        // numbers (upload 821C4128, get 821C42A0, list 821C43E0), each with
-        // a context name first, which is empty.
+        // Advanced Warfare's client has the player's files under later
+        // numbers, each with a context name first, which is empty.
         case 10: in.String(kNameSize); UploadFile(player, in, answer); break;
         case 12: in.String(kNameSize); GetFile(player, in, answer); break;
         case 13: in.String(kNameSize); ListFiles(player, in, answer); break;
@@ -601,9 +593,9 @@ namespace
         }
     }
 
-    // ---- bdTitleUtilities (service 12) -------------------------------------
+    // ---- the time (service 12) ---------------------------------------------
 
-    // getServerTime (8252DC88): a bdTimeStamp, seconds since 1970.
+    // Task 6: the server's time, seconds since 1970.
     void TitleUtilities(uint8_t task, Reader&, Answer& answer)
     {
         if (task != 6) return;
@@ -612,23 +604,22 @@ namespace
     }
 
 #if defined(AW_TITLE_MP)
-    // ---- bdMatchMaking (service 138) ---------------------------------------
+    // ---- matchmaking (service 138) -----------------------------------------
     //
     // Advanced Warfare finds its public matches here, not by XSessionSearch:
-    // a host creates a session (task 1, 821AF470), updates it as its lobby
-    // changes (2, 821AF5B0) and deletes it (3, 821AF6F8), and a player
-    // looking for one asks for those that match a query (16, 821AF978).
+    // a host creates a session (task 1), updates it as its lobby changes (2)
+    // and deletes it (3), and a player looking for one asks for those that
+    // match a query (16).
     //
     // A session is what the console's has (the host's XNADDR, and the
     // session's id and key in the title's part), a game type, how many it
-    // takes, and fifteen words of the title's (its class is read at 827A9810;
-    // the title fills them where it sets the console's contexts and
-    // properties, 827AD1C8, 827ACE70, 8234F7C8 and 827ACEF0 for the first
-    // four): the playlist, a rule of it, the protocol and the map packs,
-    // which a query names too and which must be the same; the public slots
-    // still open, which a query asks at least so many of; then what the
-    // publisher's servers weighed a match by (where the host is, its skill),
-    // with the private slots and how many are taken among them.
+    // takes, and fifteen words of the title's (it fills the first four where
+    // it sets the console's contexts and properties): the playlist, a rule
+    // of it, the protocol and the map packs, which a query names too and
+    // which must be the same; the public slots still open, which a query
+    // asks at least so many of; then what the publisher's servers weighed a
+    // match by (where the host is, its skill), with the private slots and
+    // how many are taken among them.
     //
     // The sessions are the online service's listings (service.h), so the
     // players of one relay find each other. A listing is 60 bytes the service
@@ -643,7 +634,7 @@ namespace
     static_assert(kSessionIdSize + kKeySize + 4 * std::size(kCarried) <= online::kSessionInfoSize);
     // The number a listing has its game type under, after the words a query names.
     constexpr uint32_t kGameTypeNumber = uint32_t(kMapPacks) + 1;
-    constexpr size_t kMostFound = 50;   // the results the title has room for (82805000)
+    constexpr size_t kMostFound = 50;   // the results the title has room for
 
     struct MatchSession
     {
@@ -677,7 +668,7 @@ namespace
             Reader inner(part.data(), part.size());
             return ReadTitlePart(inner);
         }
-        // As a result of a search (bdMatchMakingInfo, 821AEC10, then 827A9810).
+        // As a result of a search.
         void Write(Writer& to) const
         {
             to.Blob(Bytes(address, address + kAddressSize));
@@ -837,34 +828,6 @@ namespace
     bool FinishSearch(Answer&) { return true; }
 #endif
 
-    const char* ServiceName(uint8_t service)
-    {
-        switch (service)
-        {
-        case 3: return "teams";
-        case 4: return "stats";
-        case 6: return "messaging";
-        case 8: return "profiles";
-        case 10: return "storage";
-        case 12: return "title utilities";
-        case 15: return "key archive";
-        case 21: return "matchmaking (the older)";
-        case 23: return "counter";
-        case 27: return "dml";
-        case 28: return "group";
-        case 36: return "facebook";
-        case 38: return "anti-cheat";
-        case 50: return "content streaming";
-        case 52: return "tags";
-        case 65: return "user groups";
-        case 67: return "event log";
-        case 68: return "rich presence";
-        case 80: return "marketplace";
-        case 138: return "matchmaking";
-        default: return "unknown";
-        }
-    }
-
     // A task the menu does not depend on -- reports, counters, mail, clans,
     // the theater, the leaderboards, where the player is and how many play
     // each playlist -- succeeds with no results, which each of the title's
@@ -961,7 +924,7 @@ namespace
             const uint8_t service = bytes[1];
             if (service == kLogon)
             {
-                // The id is only stored (bdRemoteTaskManager +0x50).
+                // The id is only stored.
                 Writer id;
                 id.Byte(kConnectionId);
                 id.UInt64(1);
@@ -1010,8 +973,8 @@ namespace
                     // What the task named is the title's text: only its plain characters are logged.
                     for (char& c : answer.note)
                         if (c < 0x20 || c > 0x7E) c = '?';
-                    LOGI("dw: %s (%u) task %u%s%s, %zu bytes: error %u, %u results, reply of %zu bytes",
-                         ServiceName(waiting.service), waiting.service, waiting.task, answer.note.empty() ? "" : " ",
+                    LOGI("dw: service %u task %u%s%s, %zu bytes: error %u, %u results, reply of %zu bytes",
+                         waiting.service, waiting.task, answer.note.empty() ? "" : " ",
                          answer.note.c_str(), waiting.parameters, answer.error, answer.results,
                          reply.Written().size());
                 }
@@ -1049,18 +1012,18 @@ namespace
 {
     // ---- the auth server ---------------------------------------------------
     //
-    // Advanced Warfare logs on over HTTPS first (bdAuthXenon, 821C6310): a
-    // JSON object with the task (0x2A), a seed, the DemonWare title id and
-    // the console's proof of who the player is. The reply (821C6718) is the
-    // task plus one, the code 700, the seed, two tickets in base64 and, in a
-    // JSON text of its own, the player's DemonWare id.
+    // Advanced Warfare logs on over HTTPS first: a JSON object with the task
+    // (0x2A), a seed, the publisher's title id and the console's proof of who
+    // the player is. The reply is the task plus one, the code 700, the seed,
+    // two tickets in base64 and, in a JSON text of its own, the player's id
+    // with the publisher.
     //
-    // The client ticket is 128 bytes (bdAuthTicket, 821D9FB0): its magic
-    // number, a type, the title id, when it was issued and when it runs out,
-    // a licence, the player's id and name, and the key the lobby connection
-    // is encrypted with. The server encrypts it with a key the console's
-    // proof gives both sides; the title takes one whose magic number reads
-    // as it is without decrypting it (821C6A2C), and that is what it gets.
+    // The client ticket is 128 bytes: its magic number, a type, the title
+    // id, when it was issued and when it runs out, a licence, the player's
+    // id and name, and the key the lobby connection is encrypted with. The
+    // server encrypts it with a key the console's proof gives both sides;
+    // the title takes one whose magic number reads as it is without
+    // decrypting it, and that is what it gets.
     constexpr uint32_t kAuthTask = 0x2A, kAuthorised = 700, kTicketMagic = 0xEFBDADDE;
     constexpr size_t kTicketSize = 128, kTicketName = 64, kSessionKeySize = 24;
 
@@ -1082,7 +1045,7 @@ namespace
     }
 
     // The number a JSON object of the title's has under a name; the title
-    // writes its numbers bare (bdJSONSerializer, 82205DA0).
+    // writes its numbers bare.
     bool JsonNumber(const std::string& json, const char* name, uint32_t& value)
     {
         const std::string key = std::string("\"") + name + "\"";

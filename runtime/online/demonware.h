@@ -1,20 +1,20 @@
 #pragma once
-// A stand-in for the DemonWare lobby service of MW3's multiplayer, and of
+// A stand-in for the publisher's lobby service of MW3's multiplayer, and of
 // Advanced Warfare's.
 //
 // Beside Xbox LIVE, MW3 logs on to its publisher's servers: the lobby service
-// keeps the player's rank and classes ("mpdata"), hands out the playlists and
-// the time, and takes reports. The title ends an online game it cannot log on
-// from with EXE_DEMONWARE_DISCONNECT. On the console it reaches the lobby
-// through an Xbox LSP: it asks Live whether the logon includes the service,
-// enumerates the title servers named "MW3 - DW ATVI LSP", turns one's address
-// into a secure one and opens one TCP stream to port 1020 of it, on which
-// nothing is encrypted (the console's security gateway did that).
+// keeps the player's rank and classes, hands out the playlists and the time,
+// and takes reports. The title ends an online game it cannot log on from. On
+// the console it reaches the lobby through an Xbox LSP: it asks Live whether
+// the logon includes the service, enumerates the title servers of a name it
+// has, turns one's address into a secure one and opens one TCP stream to a
+// port of it, on which nothing is encrypted (the console's security gateway
+// did that).
 //
 // Nothing here opens a socket. The kernel answers those four steps
-// (kernel/xam.cpp, kernel/net.cpp) with the constants below, and the stream it
+// (kernel/xam.cpp, kernel/net.cpp) with what is below, and the stream it
 // "connects" is a Lobby: what the title sends is parsed here, in this process,
-// and what it receives was written here. So the title's DemonWare parsers
+// and what it receives was written here. So the title's parsers
 // never see a byte a stranger wrote, and no port is opened for the lobby.
 // What players must share comes from the online service (service.h): the
 // playlists.

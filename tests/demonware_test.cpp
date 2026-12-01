@@ -4,7 +4,7 @@
 //   * The stream: the eight opening bytes, the logon answered with the
 //     connection id, a keep-alive answered in kind, and the same answers
 //     however the bytes are cut into sends.
-//   * The player's files: a file that is not there is BD_NO_FILE (1000), which
+//   * The player's files: a file that is not there is "no such file" (1000), which
 //     is what makes the title start a new rank; an upload is read back whole,
 //     from the folder of the player logged on and no other.
 //   * The publisher's files: social.cfg, and the playlists as the aggregate the
@@ -13,7 +13,7 @@
 //     Warfare's title update 17 (AW_TITLE_TU17, demonware-aw17-test) asks for
 //     social_tu20.cfg and playlists_tu20.aggr and gets nothing for the disc's,
 //     and its aggregate counts its recipes, of which there must be one: the
-//     title copies from the first to the last without asking (82459DC0).
+//     title copies from the first to the last without asking.
 //   * Bytes that are not the protocol: a stream that does not open as one, a
 //     length no message has and an encrypted message end the connection; a
 //     task whose parameters are cut short or name a path is refused, and
@@ -245,7 +245,7 @@ namespace
         String(get, "mpdata");
         UInt64(get, 0);
         Reply reply = Ask(*lobby, 10, 3, get);
-        Check(reply.whole && reply.error == 1000, "a file that is not there is BD_NO_FILE");
+        Check(reply.whole && reply.error == 1000, "a file that is not there is \"no such file\"");
 
         Bytes stats(0x3000);
         for (size_t i = 0; i < stats.size(); i++) stats[i] = uint8_t(i * 7 + (i >> 8));
@@ -383,7 +383,7 @@ namespace
         name.clear();
         String(name, "motd-english.txt");
         reply = Ask(*lobby, 10, 7, name);
-        Check(reply.whole && reply.error == 1000, "a publisher's file nothing here has is BD_NO_FILE");
+        Check(reply.whole && reply.error == 1000, "a publisher's file nothing here has is \"no such file\"");
 
         // The other executable's names: each asks for its own, and for nothing
         // under the other's.
@@ -392,7 +392,7 @@ namespace
             name.clear();
             String(name, other);
             reply = Ask(*lobby, 10, 7, name);
-            Check(reply.whole && reply.error == 1000, std::string(other) + " is not this executable's and is BD_NO_FILE");
+            Check(reply.whole && reply.error == 1000, std::string(other) + " is not this executable's and is \"no such file\"");
         }
 
         reply = Ask(*lobby, 12, 6, {});

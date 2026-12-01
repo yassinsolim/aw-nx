@@ -96,7 +96,7 @@ namespace
         // Opened as the console's voice and data protocol (IPPROTO_VDP, 254):
         // the title puts the length of its game data in front of every datagram.
         bool vdp = false;
-        // The stream connected to the DemonWare lobby stand-in
+        // The stream connected to the lobby stand-in
         // (online/demonware.h): its bytes never reach the host's socket.
         std::shared_ptr<online::demonware::Lobby> lobby;
     };
@@ -377,8 +377,8 @@ PPC_FUNC(__imp__NetDll_WSAStartup)
 // multiplayer refuses to start any match without one -- "You must have an
 // active network connection to play online or systemlink matches" -- and a
 // system-link match is the only way it has of reaching a map, so that build
-// reports a 100 Mb/s full-duplex link. MW3's multiplayer (its link test is
-// sub_8234F3A8, which answers XBOXLIVE_NETCONNECTION) reaches a map from
+// reports a 100 Mb/s full-duplex link. MW3's multiplayer (its link test
+// answers a dvar of its own) reaches a map from
 // split screen too, and has a link when an online service started: with
 // none its sockets stay on the loopback, and with a relay that does not
 // answer the menu says why nobody is there. Advanced Warfare's multiplayer
@@ -462,7 +462,7 @@ PPC_FUNC(__imp__NetDll_XNetXnAddrToInAddr)
 // (xnet, IN_ADDR, XNADDR* out, XNKID* out). Who a datagram came from: the
 // address that machine has for itself (TitleXnAddr there), byte for byte.
 // Modern Warfare 3 compares it with the host's in the session a friend was
-// asked into, before it believes the answer to its "exe_check" (sub_8234FBF0);
+// asked into, before it believes the answer to its check of the executable;
 // with the stand-in address written into it the two never matched, the answer
 // was dropped and the join ended twenty seconds later in "Unable to join game
 // session".
@@ -511,8 +511,9 @@ PPC_FUNC(__imp__NetDll_XNetUnregisterKey)     { ctx.r3.u64 = 0; }
 
 // (xnet, IN_ADDR server, service, IN_ADDR* out). Xbox Live's own servers,
 // which nothing here stands in for but one: the title server XAM lists for
-// MW3's DemonWare lobby (online/demonware.h), whose secure address is the
-// address it is listed under. No host socket ever uses it.
+// MW3's publisher's lobby (online/demonware.h), whose secure address is the
+// address it is listed under. No host socket ever uses it. The service is
+// the one the title asked Live about (kernel/xam.cpp).
 PPC_FUNC(__imp__NetDll_XNetServerToInAddr)
 {
     auto* out = GuestPtr<be32>(ctx.r6.u32);
@@ -712,7 +713,7 @@ PPC_FUNC(__imp__NetDll_connect)
     if (s == socket_t(INVALID_SOCKET) || !ReadSockAddr(ctx.r5.u32, addr))
     { t_lastError = 10022; ctx.r3.u64 = uint32_t(-1); return; }
     // Only the sockets for Xbox Live's servers connect, and there is one such
-    // server: the DemonWare lobby stand-in, which answers inside this process.
+    // server: the lobby stand-in, which answers inside this process.
     // MW3's multiplayer connects to nothing else, with a service or without
     // (see NetDll_bind).
     if (online::demonware::Served() && ntohl(addr.sin_addr.s_addr) == online::demonware::kServerAddress &&
@@ -904,7 +905,7 @@ PPC_FUNC(__imp__NetDll_inet_addr)
 }
 
 // Stream sockets. Xbox Live's sockets never connect (see NetDll_connect) but
-// the one to the DemonWare lobby stand-in, so a send or receive on any other
+// the one to the lobby stand-in, so a send or receive on any other
 // is on a socket that is not connected.
 //
 // (xnet, socket, buffer, length, flags)

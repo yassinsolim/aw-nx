@@ -400,9 +400,8 @@ namespace
 
     // XSESSION_INFO, the block XSessionCreate fills in for the caller. The
     // console's, so the same in MW3's multiplayer: its XSessionCreate
-    // (sub_82511270) sends the same 28 bytes as 000B0010, and its session
-    // keeps the 60 bytes at +0x14 (copied with a length of 0x3C at 823B0874)
-    // and the nonce at +0x58.
+    // sends the same 28 bytes as 000B0010, and its session
+    // keeps the 60 bytes at +0x14 and the nonce at +0x58.
     struct XSessionInfo
     {
         uint8_t sessionId[8];      // 0,  XNKID
@@ -1191,8 +1190,10 @@ namespace
     // XOnlineGetServiceInfo(service, XONLINE_SERVICE_INFO* out): whether the
     // player's logon to Live includes a service, and where it is:
     // { dwServiceID, serviceIP, wServicePort, wReserved }. MW3's multiplayer
-    // asks for the one its DemonWare servers are behind before it looks for
-    // them, with no block to fill.
+    // asks for the one its publisher's servers are behind before it looks for
+    // them, with no block to fill. Each title asks about that one service
+    // and no other, so the service asked about is the lobby's
+    // (online/demonware.h, which XamMessage tells).
     Reply ServiceInfo(uint32_t service, uint32_t out)
     {
         constexpr uint32_t XONLINE_E_LOGON_SERVICE_NOT_AUTHORIZED = 0x80151802;
@@ -1580,7 +1581,7 @@ namespace
         return InsertHandle(enumerator);
     }
 
-    // The DemonWare lobby as Live's one title server for this title, under the
+    // The lobby stand-in as Live's one title server for this title, under the
     // name the title asked for. False when the buffer has no room for it.
     bool WriteTitleServer(const Enumerator& enumerator, uint32_t buffer, uint32_t size)
     {

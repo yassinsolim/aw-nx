@@ -1,14 +1,14 @@
 // XHttp, the console's asynchronous HTTP client (WinHTTP's shape), for the one
 // thing a title here uses it for: Advanced Warfare's multiplayer logs on to
-// its publisher's DemonWare servers with one HTTPS request before it opens
+// its publisher's servers with one HTTPS request before it opens
 // its lobby connection (online/demonware.h).
 //
 // Nothing here opens a socket. A request is answered in this process by the
-// DemonWare stand-in, or fails as a request to a host that does not exist
+// lobby stand-in, or fails as a request to a host that does not exist
 // would; the bytes the title parses were written here.
 //
-// The calls and their order are the title's bdXHTTP (default_mp.xex, the
-// request thread at 821BAA18 and its status callback at 821B9788): Open once,
+// The calls and their order are those of the title's request thread and its
+// status callback: Open once,
 // then for each request CrackUrl, Connect, OpenRequest, SetStatusCallback and
 // SendRequest; the body by WriteData; ReceiveResponse; the status and the
 // length by QueryHeaders; the body by ReadData. Each of those that completes

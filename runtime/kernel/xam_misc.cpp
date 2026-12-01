@@ -170,7 +170,7 @@ PPC_FUNC(__imp__XampXAuthStartup) { ctx.r3.u64 = 0; }
 // a web service, which the title would send with its HTTPS request. No
 // request leaves this process, so the answer is Live's own for an address
 // that wants no token: the title reads the extended error 0x80070428 as
-// "XSTS token not required" (821BA674) and sends its request without one.
+// "XSTS token not required" and sends its request without one.
 PPC_FUNC(__imp__XamGetToken)
 {
     constexpr uint32_t kFunctionFailed = 1627, kNoTokenNeeded = 0x80070428, kPending = 997;
