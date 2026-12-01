@@ -5,6 +5,7 @@
 // Each comes back with its own file once it has been moved to Beautiful Katamari's functions (docs/katamari-notes.md).
 
 #include <rex/cvar.h>
+#include <rex/logging.h>
 
 #include <atomic>
 #include <chrono>
