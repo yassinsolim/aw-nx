@@ -521,6 +521,16 @@ REXCVAR_DEFINE_INT32(aw_renut_whole_stable_frames, 3, "Banjo/Enhancements",
                      "range, as in the pod. 0: kicks alone")
     .range(0, 600)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// aw-nx (2026-12-01): ConvertFillsParallel.
+REXCVAR_DEFINE_INT32(aw_renut_parallel_fills_kb, 0, "Banjo/Enhancements",
+                     "A kick's vertex conversions (the ranges its draws read, converted when the ring is kicked off) "
+                     "are shared with the two untile helpers (cores 0 and 2) when they come to this many KB of host "
+                     "vertices or more. Advanced Warfare's skinned models are written every frame, so every frame "
+                     "converts them again: 3 to 3.7 GB in 10 s of Seoul's drop pod, 29 % of the render thread's "
+                     "samples on the console. The same bytes in the same places: each piece converts its own "
+                     "vertices of one range. 0: the render thread alone")
+    .range(0, 65536)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_renut_diag_fast_census, false, "Banjo/Diagnostics",
                     "Renut's renderer (2026-10-26, the record-time draw path's stage 1): every 10 s, what changed from "
                     "draw to draw (the recording's field bits, the chain's breaks, the float constant groups) and how "
@@ -10928,11 +10938,94 @@ static size_t GuestReadablePrefix(const u8 *p, size_t len) {
   return done;
 }
 
+// aw-nx (2026-12-01, aw_renut_parallel_fills_kb): a flush's conversions in pieces of about 48 KB of host vertices, taken
+// in turn by the render thread and the untile helpers that join. Only the fills whose guest range is all readable (the
+// others go the loop's way); g_fill_converted says which the loop has left to do. A piece is a run of whole vertices
+// of one fill, converted by the same call the loop makes for the whole fill: a vertex's host bytes depend on its own
+// guest bytes alone.
+struct FillPiece {
+  u32 fill, first, count;
+};
+std::vector<FillPiece> g_fill_pieces;
+std::vector<u8> g_fill_converted;
+std::atomic<uint64_t> g_parallel_fills[4];  // flushes shared, pieces, host bytes, pieces the helpers took
+
+void ConvertFillsParallel() {
+  static const uint64_t min_bytes = uint64_t(std::max(REXCVAR_GET(aw_renut_parallel_fills_kb), 0)) << 10;
+  g_fill_converted.clear();
+  if (!min_bytes)
+    return;
+  uint64_t total = 0;
+  for (const PendingStreamFill &f : g_stream_fills)
+    total += uint64_t(f.count) * f.host_stride;
+  if (total < min_bytes)
+    return;
+  constexpr u32 kPieceBytes = 48u << 10;
+  g_fill_converted.assign(g_stream_fills.size(), 0);
+  g_fill_pieces.clear();
+  for (u32 i = 0; i < u32(g_stream_fills.size()); ++i) {
+    const PendingStreamFill &f = g_stream_fills[i];
+    const size_t bytes = size_t(f.count) * f.stride;
+    if (!f.count || !f.host_stride || GuestReadablePrefix(f.guest, bytes) < bytes)
+      continue;
+    g_fill_converted[i] = 1;
+    const u32 step = std::max<u32>(kPieceBytes / f.host_stride, 1);
+    for (u32 v = 0; v < f.count; v += step)
+      g_fill_pieces.push_back({i, v, std::min(step, f.count - v)});
+  }
+  const u32 pieces = u32(g_fill_pieces.size());
+  std::atomic<u32> next{0};
+  std::atomic<u32> helped{0};
+  const std::function<void(u32)> part = [&](u32 index) {
+    u32 mine = 0;
+    for (u32 k; (k = next.fetch_add(1, std::memory_order_relaxed)) < pieces; ++mine) {
+      const FillPiece &p = g_fill_pieces[k];
+      const PendingStreamFill &f = g_stream_fills[p.fill];
+      ConvertVertices(g_fill_elements.data() + f.first_element, f.element_count, f.host_stride,
+                      f.guest + size_t(p.first) * f.stride, f.stride, p.count, f.endian,
+                      f.host + size_t(p.first) * f.host_stride);
+    }
+    if (index)
+      helped.fetch_add(mine, std::memory_order_relaxed);
+  };
+  if (pieces >= 2)
+    RunOnCopyHelpers(part);
+  else
+    part(0);
+  g_parallel_fills[0].fetch_add(1, std::memory_order_relaxed);
+  g_parallel_fills[1].fetch_add(pieces, std::memory_order_relaxed);
+  g_parallel_fills[2].fetch_add(total, std::memory_order_relaxed);
+  g_parallel_fills[3].fetch_add(helped.load(std::memory_order_relaxed), std::memory_order_relaxed);
+}
+
+std::string ParallelFillsReport() {
+  if (REXCVAR_GET(aw_renut_parallel_fills_kb) <= 0)
+    return {};
+  const uint64_t flushes = g_parallel_fills[0].exchange(0, std::memory_order_relaxed),
+                 pieces = g_parallel_fills[1].exchange(0, std::memory_order_relaxed),
+                 bytes = g_parallel_fills[2].exchange(0, std::memory_order_relaxed),
+                 helped = g_parallel_fills[3].exchange(0, std::memory_order_relaxed);
+  return fmt::format("vertex conversions shared with the untile helpers (aw_renut_parallel_fills_kb {}): {} kicks' "
+                     "fills of {:.1f} MB in {} pieces, {} of them converted by a helper",
+                     REXCVAR_GET(aw_renut_parallel_fills_kb), flushes, double(bytes) / 1048576.0, pieces, helped);
+}
+
 void FlushVertexFillsLocked() {
   ++g_flush_serial;  // banjo-nx: banjo_renut_exact_streams' intervals
   banjo::renut_gpu::CountKick();
   static uint32_t unreadable_logged = 0;  // dishonored-nx (2026-10-30; port 101)
+  ConvertFillsParallel();  // aw-nx (2026-12-01): g_fill_converted's fills are converted already
   for (const PendingStreamFill &f : g_stream_fills) {
+    if (const size_t i = size_t(&f - g_stream_fills.data()); i < g_fill_converted.size() && g_fill_converted[i]) {
+      if (::renut::gpu::host_batch::CensusOn())
+        ::renut::gpu::host_batch::Add(::renut::gpu::host_batch::kConvertRangeBytes, uint64_t(f.count) * f.host_stride);
+      static const bool redeem_shared = REXCVAR_GET(banjo_renut_stream_redeem);
+      if (f.cacheable)
+        TrackConvertedStream(f);
+      else if (redeem_shared && f.stride)
+        RedeemQuietStream(f);
+      continue;
+    }
     // dishonored-nx (2026-10-30/31; port 101): a range with an uncommitted page: the vertices before the first such page
     // convert, the rest are zeros, and the stream is not cached.
     const size_t bytes = size_t(f.count) * f.stride;

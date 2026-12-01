@@ -234,6 +234,11 @@ void NoteTextureUnlocked(u32 resource_va);
 // textures) into their staging memory. Before the command list is submitted.
 void FlushTextureFillsLocked();
 
+// aw-nx (2026-12-01, aw_renut_parallel_fills_kb): 'fn' on the render thread (part 0) and on the untile helpers that
+// join (parts 1 and 2, cores 0 and 2 at the render thread's priority); returns when every part that started is done.
+// The render thread only. 'fn' must take the work in pieces from a shared counter: a helper may join late or never.
+void RunOnCopyHelpers(const std::function<void(u32)> &fn);
+
 // Bindless slot for the texture bound as 'texture_va'. Falls back to the null
 // texture of the fetch constant's dimension when there is nothing to bind.
 // banjo-nx (2026-10-19, CPU proposal 2): what a bind did besides its result, for FillTextures' memo to do again on a

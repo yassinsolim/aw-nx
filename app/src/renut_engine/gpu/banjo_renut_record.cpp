@@ -95,6 +95,13 @@ REXCVAR_DEFINE_BOOL(banjo_deko3d_command_stage_notify_waiters, true, "Banjo",
                     "it (a drain, a staged submit): a signal is a kernel call on the Switch even with nobody waiting, and "
                     "it made one after every chunk (about 18 a frame on core 3). Off: after every chunk, as before")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// aw-nx (2026-12-01).
+REXCVAR_DEFINE_BOOL(aw_deko3d_stage_drain_wake, false, "Banjo/Enhancements",
+                    "deko3d command stage: a drain (the render thread waits until every command is played: three or "
+                    "four a frame in Advanced Warfare, 0.5 ms each on the console) wakes the stage's thread out of "
+                    "its banjo_deko3d_command_stage_poll_us nap instead of waiting the nap out. The hand-overs in "
+                    "between still wake nobody. The same commands in the same order")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_deko3d_stage_retired_free, true, "Banjo",
                     "deko3d command stage: the objects retired with a frame slot go at its DrainSlot without draining "
                     "the stage (it has played every command of that frame: the slot's staged submit was waited for). "
@@ -170,6 +177,7 @@ int g_done_waiters = 0;
 std::deque<Chunk *> g_queue;
 std::vector<Chunk *> g_free;
 bool g_worker_waiting = false;
+bool g_worker_napping = false;  // aw-nx (2026-12-01, aw_deko3d_stage_drain_wake): in its poll's timed wait on g_work
 bool g_stop = false;
 bool g_started = false;
 bool g_exited = false;  // the worker returned (after a stop with everything played)
@@ -244,6 +252,14 @@ void Worker() {
         // banjo-nx (2026-11-21, batch 2): the stage looks for work every poll_us instead of being woken (A/B 186's off
         // half, and the record worker on Vulkan: woken).
         if (g_deko3d_stage && poll_us > 0 && g_ab_off.load(std::memory_order_relaxed) != 186) {
+          // aw-nx (2026-12-01, aw_deko3d_stage_drain_wake): the nap as a timed wait a drain can end.
+          static const bool drain_wake = REXCVAR_GET(aw_deko3d_stage_drain_wake);
+          if (drain_wake) {
+            g_worker_napping = true;
+            g_work.wait_for(lock, std::chrono::microseconds(poll_us));
+            g_worker_napping = false;
+            continue;
+          }
           lock.unlock();
           std::this_thread::sleep_for(std::chrono::microseconds(poll_us));
           lock.lock();
@@ -749,6 +765,10 @@ public:
       std::unique_lock lock(g_mutex);
       if (g_played != g_published) {
         ::renut::gpu::render_thread::WaitScope wait;
+        if (g_worker_napping) {  // aw-nx (2026-12-01, aw_deko3d_stage_drain_wake): counted with the wakes
+          g_work.notify_one();
+          g_wakes.fetch_add(1, std::memory_order_relaxed);
+        }
         ++g_done_waiters;
         g_done.wait(lock, [] { return g_played == g_published; });
         --g_done_waiters;
@@ -1215,6 +1235,10 @@ void WaitStageCall(uint64_t serial) {
   {
     std::unique_lock lock(g_mutex);
     ::renut::gpu::render_thread::WaitScope wait;
+    if (g_worker_napping && g_calls_done.load(std::memory_order_acquire) < serial) {  // aw-nx (2026-12-01,
+      g_work.notify_one();                                                             // aw_deko3d_stage_drain_wake)
+      g_wakes.fetch_add(1, std::memory_order_relaxed);
+    }
     ++g_done_waiters;
     g_done.wait(lock, [serial] { return g_calls_done.load(std::memory_order_acquire) >= serial; });
     --g_done_waiters;

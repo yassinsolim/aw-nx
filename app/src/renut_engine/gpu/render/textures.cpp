@@ -1604,6 +1604,9 @@ HostTexture *ResolveTarget(u32 texture_va, plume::RenderFormat format, RenderSca
 
 } // namespace
 
+// aw-nx (2026-12-01, aw_renut_parallel_fills_kb): the untile helpers for another job of the render thread's.
+void RunOnCopyHelpers(const std::function<void(u32)> &fn) { g_untile_helpers.Run(fn); }
+
 namespace {
 
 // Marks the host textures of the resources unlocked since the last call.
