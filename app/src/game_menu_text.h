@@ -23,8 +23,11 @@ enum MenuText : int {
   // aw-nx (2026-11-29): the vibration strength's choices (T_RUMBLE is its row)
   C_LOW, C_MEDIUM, C_HIGH,
   // aw-nx (2026-11-30): Performance mode: its row and help, and the lines shown on screen when it changes or is
-  // refused (performance_notice.h)
-  T_PERFORMANCE, H_PERFORMANCE, N_PERFORMANCE_ON, N_PERFORMANCE_OFF, N_PERFORMANCE_BATTERY, N_PERFORMANCE_NO_SYSMODULE,
+  // refused (performance_notice.h). 2026-12-01: the help names the shortcut (%s); the "on" line the clocks read back
+  // (%u, %u); the lines and the row's value while a clock tool manages the clocks (%s: the tool); the line at start
+  // (%s, %s: the shortcut, the menu's buttons); the default shortcut's name.
+  T_PERFORMANCE, H_PERFORMANCE, N_PERFORMANCE_ON, N_PERFORMANCE_OFF, N_PERFORMANCE_BATTERY, N_PERFORMANCE_UNAVAILABLE,
+  N_PERFORMANCE_MANAGED, C_PERFORMANCE_MANAGED, H_PERFORMANCE_MANAGED, N_PERFORMANCE_HINT, C_STICKS_IN,
   kMenuTextCount
 };
 
@@ -88,15 +91,21 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "resolution.",
         "Low", "Medium", "High",
         "Performance mode",
-        "On: a higher frame rate. The console's processor and graphics chip run faster (CPU 1785 MHz, GPU 921 MHz) "
-        "and MSAA is off while it is on. Warning: more heat and battery use. Not given under 30 % battery unless on a "
-        "full-power charger. Off: the console's own clocks and your MSAA setting. Needs sys-clk or Horizon OC.",
-        "Performance mode on: CPU 1785 MHz, GPU 921 MHz, MSAA off. More heat and battery use.",
+        "On: a higher frame rate, with more heat and battery use. The console's processor and graphics chip run "
+        "faster (CPU 1785 MHz, GPU up to 921 MHz) and MSAA is off. Not given under 30 %% battery unless on a "
+        "full-power charger. Off: the console's own clocks and your MSAA setting. In play: hold %s for one second.",
+        "Performance mode on: CPU %u MHz, GPU %u MHz, MSAA off. More heat and battery use.",
         "Performance mode off: the console's own clocks, your MSAA setting.",
         "Performance mode refused: battery under 30 %. Plug in a full-power charger. Running at the console's own "
         "clocks.",
-        "Performance mode refused: no clock sysmodule (sys-clk or Horizon OC) answers. Running at the console's own "
-        "clocks.",
+        "Performance mode refused: the console did not take the clocks. Running at its own clocks.",
+        "Clocks managed by %s. Performance mode leaves them alone.",
+        "Clocks managed by %s",
+        "%s has a profile or an override for this game, so it keeps the clocks: Performance mode asks for nothing "
+        "and sets nothing. Clear them there to use Performance mode here.",
+        "Performance mode is off. For a higher frame rate (more heat and battery use), hold %s for one second, or "
+        "open the menu with %s.",
+        "both sticks pressed in",
     },
     {  // French
         "Paramètres", "Succès", "Commandes J%d",

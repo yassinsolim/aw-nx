@@ -33,6 +33,7 @@
 
 #if REX_PLATFORM_SWITCH
 #include <rex/input/switch/switch_input_driver.h>  // rex::input::nx::RebuildButtonMaps
+#include <rex/ui/switch_sysclk.h>                  // Performance mode: its state, and who manages the clocks
 
 // libnx's shared font service (switch.h is not included: its types clash with the SDK's). pl.h's PlFontData.
 extern "C" {
@@ -43,7 +44,6 @@ struct BlurPlFontData {
 uint32_t plInitialize(int service_type);
 uint32_t plGetSharedFontByType(BlurPlFontData* font, int shared_font_type);
 int RexSwitchApplyFourCoreMode(int on);  // threading_switch.cpp: the forwarder's NPDM written or removed
-void RexSwitchPerformanceMode(int on);   // sdk/src/ui/switch_sysclk.cpp: Performance mode from now on
 }
 #endif
 
@@ -385,6 +385,13 @@ std::vector<Setting> MakeSettings(const std::string& file) {
     s.push_back(std::move(x));
   };
   auto on_off = [] { return std::vector<Choice>{C(Tr(C_ON), "true", "true"), C(Tr(C_OFF), "false", "false")}; };
+#if REX_PLATFORM_SWITCH
+  // aw-nx (2026-11-30, the owner approved it as an option): Performance mode, off by default; live (Apply).
+  // 2026-12-01 (the owner: easy to find): the first row, the one chosen when the menu opens; its help names the
+  // shortcut. While a clock tool manages the clocks the row says so instead (RefreshPerformanceRow).
+  add(T_PERFORMANCE, "switch_performance_mode", false, on_off(), 1,
+      TrS(H_PERFORMANCE, GameMenuPerformanceShortcut().c_str()));
+#endif
   // The languages by their own names (the file's value in English).
   std::vector<Choice> languages = {Q(Tr(C_SYSTEM), "System")};
   for (int i = 0; i < kMenuLanguages; ++i)
@@ -393,10 +400,6 @@ std::vector<Setting> MakeSettings(const std::string& file) {
   add(T_FRAMERATE, "frame_cap", false,
       {Q("30 fps", "30"), Q("40 fps", "40"), Q("60 fps", "60"), Q("Auto 60 / 40 / 30", "Auto"), Q(Tr(C_OFF), "Off")}, 0,
       Tr(H_FRAMERATE));
-#if REX_PLATFORM_SWITCH
-  // aw-nx (2026-11-30, the owner approved it as an option): Performance mode, off by default; live (Apply).
-  add(T_PERFORMANCE, "switch_performance_mode", false, on_off(), 1, Tr(H_PERFORMANCE));
-#endif
   add(T_HANDHELD, "banjo_renut_render_height_handheld", false,
       {C("960x540", "540", "540"), C("1024x576", "576", "576"), C("1088x612", "612", "612"),
        C("1152x648", "648", "648"), C("1216x684", "684", "684"), C("1280x720", "720", "720")},
@@ -568,6 +571,16 @@ std::vector<GameMenuDialog::Setting> GameMenuSettingsRows(int language_row, cons
   return rows;
 }
 std::string GameMenuCurrentRaw(const GameMenuDialog::Setting& s) { return CurrentRaw(s); }
+// aw-nx (2026-12-01): Performance mode's shortcut as the texts name it (input_performance_combo): the default by its
+// name in the menu's language, any other as the file writes it.
+std::string GameMenuPerformanceShortcut() {
+  const std::string combo = rex::cvar::GetFlagByName("input_performance_combo");
+  if (rex::string::compare_case(combo.c_str(), "LSTICK+RSTICK") == 0)
+    return Tr(C_STICKS_IN);
+  return combo.empty() || rex::string::compare_case(combo.c_str(), "NONE") == 0
+             ? std::string("the buttons of input_performance_combo (none set)")
+             : combo;
+}
 
 // ---- Fonts ----------------------------------------------------------------------------------------------------------
 
@@ -678,10 +691,18 @@ GameMenuDialog::GameMenuDialog(rex::ui::ImGuiDrawer* drawer, std::filesystem::pa
       immediate_drawer_(std::move(immediate_drawer)) {
   rex::ui::RegisterBind("bind_game_menu", "F8", "Open or close the game menu (A+B+X+Y+L+R on the Switch)",
                         [this] { Toggle(); });
+#if REX_PLATFORM_SWITCH
+  rex::ui::RegisterBind("bind_performance_mode", "F9",
+                        "Turn Performance mode on or off (both sticks held in for a second on the Switch)",
+                        [this] { TogglePerformanceMode(); });
+#endif
 }
 
 GameMenuDialog::~GameMenuDialog() {
   rex::ui::UnregisterBind("bind_game_menu");
+#if REX_PLATFORM_SWITCH
+  rex::ui::UnregisterBind("bind_performance_mode");
+#endif
   if (state_ != State::kClosed)
     rex::ui::SetGameInputBlocked(false);
 }
@@ -704,11 +725,54 @@ void GameMenuDialog::Open() {
       Relabel();
   }
   LoadValues();
+  RefreshPerformanceRow();
   rex::ui::SetGameInputBlocked(true);
   state_ = State::kOpening;
   scroll_to_row_ = true;
   REXLOG_INFO("game menu: open");
 }
+
+// aw-nx (2026-12-01): who manages the clocks, looked at again as the menu opens (a profile made in the tool's overlay
+// since the start shows at once): the Performance mode row's value and help say so, and the row does not change.
+void GameMenuDialog::RefreshPerformanceRow() {
+#if REX_PLATFORM_SWITCH
+  rex::ui::switch_sysclk::Refresh();
+  rex::ui::switch_sysclk::ClockStatus status;
+  rex::ui::switch_sysclk::GetStatus(&status);
+  clock_manager_ = status.managed ? status.manager : "";
+  for (Setting& s : settings_)
+    if (s.key == "switch_performance_mode")
+      s.help = clock_manager_.empty() ? TrS(H_PERFORMANCE, GameMenuPerformanceShortcut().c_str())
+                                      : TrS(H_PERFORMANCE_MANAGED, clock_manager_.c_str());
+#endif
+}
+
+#if REX_PLATFORM_SWITCH
+// The shortcut (F9: input_performance_combo held for a second, switch_input_driver.cpp), on the UI thread: the mode
+// changes at once and its line is written to the player's file now, as the menu does when it closes. While a clock
+// tool manages the clocks nothing changes and the line on screen says who does (performance_notice.h).
+void GameMenuDialog::TogglePerformanceMode() {
+  if (state_ != State::kClosed)
+    return;  // the row is on screen
+  using namespace rex::ui::switch_sysclk;
+  Refresh();
+  ClockStatus status;
+  GetStatus(&status);
+  const bool was = rex::cvar::GetFlagByName("switch_performance_mode") == "true";
+  if (status.managed) {
+    SetPerformanceMode(was);
+    REXLOG_INFO("game menu: Performance mode's shortcut: the clocks are managed by {}, nothing changed",
+                status.manager);
+    return;
+  }
+  const char* const value = was ? "false" : "true";
+  rex::cvar::SetFlagByName("switch_performance_mode", value);
+  SetPerformanceMode(!was);
+  const bool ok = UpdateConfigFile(config_path_, {FileEdit{"switch_performance_mode", false, value}});
+  REXLOG_INFO("game menu: Performance mode {} by its shortcut, written to {}{}", value, config_path_.string(),
+              ok ? "" : ": FAILED");
+}
+#endif
 
 void GameMenuDialog::BeginClose() {
   // The heavy live settings (the resolutions, MSAA) take their last choice now, once.
@@ -784,6 +848,8 @@ void GameMenuDialog::Change(Setting& s, int step) {
           }
     return;
   }
+  if (s.key == "switch_performance_mode" && !clock_manager_.empty())
+    return;  // a clock tool manages the clocks: the row says so and offers nothing
   const int n = int(s.choices.size());
   if (n == 0)
     return;
@@ -809,7 +875,7 @@ void GameMenuDialog::Apply(Setting& s) {
 #if REX_PLATFORM_SWITCH
   if (s.key == "switch_performance_mode") {  // the clocks and MSAA now; refused: performance_notice.h says so
     rex::cvar::SetFlagByName(s.key, c.raw);
-    RexSwitchPerformanceMode(c.raw == "true");
+    rex::ui::switch_sysclk::SetPerformanceMode(c.raw == "true");
     return;
   }
 #endif
@@ -1132,6 +1198,8 @@ void GameMenuDialog::DrawSettingsRows(std::vector<Setting>& rows, bool controls,
       // "Default (B)": the Switch button the layout gives this Xbox button.
       const XboxButton& xb = kXboxButtons[i < std::size(kXboxButtons) ? i : 0];
       value = TrS(C_DEFAULT_OF, ButtonName(by_position ? xb.by_position : xb.by_letter).c_str());
+    } else if (s.key == "switch_performance_mode" && !clock_manager_.empty()) {
+      value = TrS(C_PERFORMANCE_MANAGED, clock_manager_.c_str());
     } else {
       value = s.choices[size_t(s.value)].label;
     }

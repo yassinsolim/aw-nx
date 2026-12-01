@@ -43,6 +43,8 @@
 
 #include "rex/ui/switch_sysclk.h"
 
+#include "rex/ui/switch_clock_policy.h"
+
 #if REX_PLATFORM_SWITCH
 
 #include <switch.h>
@@ -105,13 +107,31 @@ std::mutex g_mutex;
 bool g_configured = false;
 char g_flag_path[512] = "";
 unsigned g_key_mhz[2] = {0, 0};   // switch_overclock_cpu_mhz / _gpu_mhz
-unsigned g_left_mhz[2] = {0, 0};  // what the flag file says a session before this one asked for
-unsigned g_now_mhz[2] = {0, 0};   // what this session holds (0: nothing)
+unsigned g_left_mhz[2] = {0, 0};  // what the flag file says a session before this one asked the tool for
+unsigned g_now_mhz[2] = {0, 0};   // what this session holds of the tool: its override, as asked (0: nothing)
 bool g_performance_wanted = false;
 bool g_refused = false;           // the battery refused it last time: 35 % to give it again
 u64 g_checked_tick = 0;
 int g_test_battery = 0;           // a test's battery (Configure): 0 the console's; P from the start, -P after it
 std::atomic<int> g_performance_state{kPerformanceOff};
+
+// aw-nx (2026-12-01): who manages the clocks (rex/ui/switch_clock_policy.h has the rules and what was read of the
+// tools). g_mutex for all of it; the status the UI reads is a copy under its own short lock.
+clock_policy::Layout g_layout;      // the sysmodule's answers (Open)
+char g_tool[24] = "";               // its name for the player
+bool g_test_no_tool = false;        // a test's: the sysmodule is not looked for (the clocks this game sets itself)
+u64 g_test_foreign_until = 0;       // a test's: the tick at which its stand-in for the player's own override goes
+u64 g_sent_tick = 0;                // the last override sent: the tool's context shows it a look later
+uint32_t g_held_hz[2] = {0, 0};     // the clocks this game set itself (no tool) and expects to read back
+uint32_t g_before_hz[2] = {0, 0};   // what they read before it did
+int g_manager = -1;                 // clock_policy::Manager at the last look (-1: not looked yet)
+bool g_other_seen = false;          // Manager::kOther seen and not yet believed (a look a second later decides)
+u64 g_other_tick = 0;               // when
+bool g_readback_due = false;        // the clocks changed: read back a second later for the status
+u64 g_changed_tick = 0;
+std::mutex g_status_mutex;
+ClockStatus g_status{};
+std::atomic<unsigned> g_notice{0};
 
 Result RequestProfiles(uint64_t tid, ProfilesList* output) {
   return serviceDispatchIn(&g_service, kOrderProfiles, tid,
@@ -138,54 +158,166 @@ Result RequestVersionText(char* output, size_t bytes) {
 }
 
 /*
- * sys-clk command 2: GetCurrentContext. Read-only.
- *
- * It returns a structure as raw data, and its size changes between forks. The size for hoc:clk is
- * unknown, so several are tried: if the size does not match, the dispatch fails and that is all
- * (nothing is written anywhere). For the one that works, the bytes are dumped in hexadecimal.
- * Comparing that dump in Fake Handheld and in Fake Docked shows which field is the profile, without
- * having to guess the structure.
+ * aw-nx (2026-12-01): sys-clk commands 2 (GetCurrentContext) and 5 (GetProfiles), read-only, by the fork's layout
+ * (rex/ui/switch_clock_policy.h: the fields' places per fork and API version, checked against the forks' own headers
+ * by sdk/tests/switch_clock_policy_test.cpp). sys-clk answers both as raw data; Horizon OC into a buffer, and refuses
+ * one smaller than its structure (which is why no raw size was ever accepted on the owner's console). Nothing checks
+ * a raw answer's size on the way, so ParseContext looks at what the bytes say before anything is believed.
  */
+uint8_t g_answer[0x1000];  // a sysmodule's answer; g_mutex held
+
+bool ReadToolContext(clock_policy::ToolView* view) {
+  std::memset(g_answer, 0, sizeof(g_answer));
+  size_t bytes = g_layout.context_bytes;
+  Result rc;
+  if (g_layout.in_buffers) {
+    rc = serviceDispatch(&g_service, 2, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+                         .buffers = {{g_answer, bytes}});
+  } else {
+    struct Raw {
+      uint8_t b[88];  // sys-clk 2.x's SysClkContext
+    } raw{};
+    if (bytes != sizeof(raw)) {
+      return false;
+    }
+    rc = serviceDispatchOut(&g_service, 2, raw);
+    std::memcpy(g_answer, raw.b, sizeof(raw));
+  }
+  return R_SUCCEEDED(rc) && clock_policy::ParseContext(g_layout, g_answer, bytes, view);
+}
+
+bool ReadToolProfile(uint64_t tid, bool* sets_clocks) {
+  const size_t bytes = clock_policy::ProfileListBytes(g_layout);
+  std::memset(g_answer, 0, bytes);
+  Result rc;
+  if (g_layout.in_buffers) {
+    rc = serviceDispatchIn(&g_service, kOrderProfiles, tid,
+                           .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_Out},
+                           .buffers = {{g_answer, bytes}});
+  } else {
+    ProfilesList raw{};
+    if (bytes != sizeof(raw)) {
+      return false;
+    }
+    rc = serviceDispatchInOut(&g_service, kOrderProfiles, tid, raw);
+    std::memcpy(g_answer, &raw, sizeof(raw));
+  }
+  if (R_FAILED(rc)) {
+    return false;
+  }
+  *sets_clocks = clock_policy::ProfileSetsClocks(g_layout, g_answer, bytes);
+  return true;
+}
+
+// The tool's own state: its context, and whether its profile for the title it sees (or the global one) sets clocks.
+// Not valid when the layout is not known or an answer does not come: the clocks read back are what is left to go by.
+bool ReadTool(clock_policy::ToolView* view) {
+  *view = clock_policy::ToolView{};
+  if (!g_layout.known || !ReadToolContext(view)) {
+    *view = clock_policy::ToolView{};
+    return false;
+  }
+  uint64_t tid = view->application;
+  if (!tid) {
+    svcGetInfo(&tid, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
+  }
+  bool title = false, global = false;
+  if (!ReadToolProfile(tid, &title) || !ReadToolProfile(clock_policy::kGlobalProfileId, &global)) {
+    *view = clock_policy::ToolView{};
+    return false;
+  }
+  view->profile_set = title || global;
+  return true;
+}
+
 /*
- * The structure size comes from the type, hence one template per size. If it does not match what
- * the sysmodule returns, the dispatch fails and nothing else happens.
+ * The clocks themselves, for when no tool is on the console: clkrst (8.0.0+; pcv before), as sys-clk's Board::SetHz
+ * and Board::GetHz and RetroArch's libnx_apply_overclock use them. The two sessions stay open (switch_perf.cpp keeps
+ * its own the same way).
  */
-template <unsigned N>
-Result RequestContextFor(unsigned char* output) {
-  struct Block {
-    unsigned char b[N];
-  };
-  Block tmp{};
-  const Result rc = serviceDispatchOut(&g_service, 2, tmp);
-  if (R_SUCCEEDED(rc)) {
-    std::memcpy(output, tmp.b, N);
+int g_clocks_open = 0;  // 0 not tried, 1 clkrst, 2 pcv, -1 neither
+ClkrstSession g_clock_sessions[2];
+
+bool OpenClocks() {
+  if (g_clocks_open == 0) {
+    g_clocks_open = -1;
+    if (hosversionAtLeast(8, 0, 0)) {
+      if (R_SUCCEEDED(clkrstInitialize())) {
+        if (R_SUCCEEDED(clkrstOpenSession(&g_clock_sessions[0], PcvModuleId_CpuBus, 3))) {
+          if (R_SUCCEEDED(clkrstOpenSession(&g_clock_sessions[1], PcvModuleId_GPU, 3))) {
+            g_clocks_open = 1;
+          } else {
+            clkrstCloseSession(&g_clock_sessions[0]);
+          }
+        }
+        if (g_clocks_open != 1) {
+          clkrstExit();
+        }
+      }
+    } else if (R_SUCCEEDED(pcvInitialize())) {
+      g_clocks_open = 2;
+    }
+    if (g_clocks_open < 0) {
+      Warning("[clocks] the console's clocks cannot be read (clkrst / pcv not given to this program)");
+    }
   }
-  return rc;
+  return g_clocks_open > 0;
 }
 
-void Dump(const unsigned char* buf, unsigned size) {
-  char line[340];
-  int n = std::snprintf(line, sizeof(line), "[clocks] context (%u bytes):", size);
-  for (unsigned i = 0; i < size && n > 0 && unsigned(n) + 4 < sizeof(line); ++i) {
-    n += std::snprintf(line + n, sizeof(line) - unsigned(n), " %02X", buf[i]);
+// CPU and GPU now, in Hz; 0 where not read (an emulator answers 0 too).
+void ReadReal(uint32_t hz[2]) {
+  hz[0] = hz[1] = 0;
+  if (!OpenClocks()) {
+    return;
   }
-  Warning(line);
+  for (unsigned m = 0; m < 2; ++m) {
+    u32 value = 0;
+    const Result rc = g_clocks_open == 1 ? clkrstGetClockRate(&g_clock_sessions[m], &value)
+                                         : pcvGetClockRate(m ? PcvModule_GPU : PcvModule_CpuBus, &value);
+    hz[m] = R_SUCCEEDED(rc) ? value : 0;
+  }
 }
 
-void DumpContext() {
-  unsigned char buf[80];
-  std::memset(buf, 0, sizeof(buf));
-  if (R_SUCCEEDED(RequestContextFor<28>(buf))) { Dump(buf, 28); return; }
-  if (R_SUCCEEDED(RequestContextFor<32>(buf))) { Dump(buf, 32); return; }
-  if (R_SUCCEEDED(RequestContextFor<36>(buf))) { Dump(buf, 36); return; }
-  if (R_SUCCEEDED(RequestContextFor<40>(buf))) { Dump(buf, 40); return; }
-  if (R_SUCCEEDED(RequestContextFor<44>(buf))) { Dump(buf, 44); return; }
-  if (R_SUCCEEDED(RequestContextFor<48>(buf))) { Dump(buf, 48); return; }
-  if (R_SUCCEEDED(RequestContextFor<52>(buf))) { Dump(buf, 52); return; }
-  if (R_SUCCEEDED(RequestContextFor<56>(buf))) { Dump(buf, 56); return; }
-  if (R_SUCCEEDED(RequestContextFor<64>(buf))) { Dump(buf, 64); return; }
-  if (R_SUCCEEDED(RequestContextFor<72>(buf))) { Dump(buf, 72); return; }
-  Warning("[clocks] GetCurrentContext is not accepted with any of the sizes tried");
+bool SetClock(unsigned m, uint32_t hz) {
+  if (!OpenClocks()) {
+    return false;
+  }
+  const Result rc = g_clocks_open == 1 ? clkrstSetClockRate(&g_clock_sessions[m], hz)
+                                       : pcvSetClockRate(m ? PcvModule_GPU : PcvModule_CpuBus, hz);
+  std::fprintf(stderr, "[clocks] %s set to %.1f MHz by this game: result 0x%X\n", m ? "GPU" : "CPU", double(hz) / 1e6,
+               (unsigned)rc);
+  return R_SUCCEEDED(rc);
+}
+
+// The console's own clocks for its performance configuration now, and whether it is docked.
+void ReadStock(uint32_t hz[2], bool* docked) {
+  hz[0] = hz[1] = 0;
+  *docked = false;
+  ApmPerformanceMode mode = ApmPerformanceMode_Invalid;
+  if (R_FAILED(apmGetPerformanceMode(&mode))) {
+    return;
+  }
+  *docked = mode == ApmPerformanceMode_Boost;
+  u32 configuration = 0;
+  if (R_SUCCEEDED(apmGetPerformanceConfiguration(mode, &configuration))) {
+    clock_policy::StockHz(configuration, hz);
+  }
+}
+
+// The newer chip (Mariko: sys-clk lets its GPU go to 614 MHz on battery). Not told: the older one's lower limit.
+bool IsMariko() {
+  static int mariko = -1;
+  if (mariko < 0) {
+    mariko = 0;
+    if (R_SUCCEEDED(splInitialize())) {
+      u64 type = 0;  // 0 Icosa, 1 Copper (Erista); 2 Hoag, 3 Iowa, 4 Calcio, 5 Aula (Mariko)
+      if (R_SUCCEEDED(splGetConfig(SplConfigItem_HardwareType, &type)) && type >= 2 && type <= 5) {
+        mariko = 1;
+      }
+      splExit();
+    }
+  }
+  return mariko == 1;
 }
 
 Result PutOverride(uint32_t shader_module, uint32_t hz) {
@@ -288,9 +420,11 @@ bool Open() {
   } else {
     Warning("[clocks] the sysmodule does not answer GetVersionString (command 1)");
   }
-  DumpContext();
-  std::fprintf(stderr, "[clocks] sysmodule '%s', API %u (services found: %s)\n", chosen,
-               (unsigned)version, found);
+  g_layout = clock_policy::LayoutFor(chosen, version);
+  std::snprintf(g_tool, sizeof(g_tool), "%s", g_layout.tool);
+  std::fprintf(stderr, "[clocks] sysmodule '%s' (%s), API %u, its context and profiles %s (services found: %s)\n",
+               chosen, g_tool, (unsigned)version,
+               g_layout.known ? "readable" : "not known for this version: judged by the clocks read back", found);
   g_open = true;
   Warning("[clocks] ready: the clocks can follow Reverse-NX");
   return true;
@@ -383,9 +517,32 @@ void Drop() {
   }
 }
 
-/* In case the game exits cleanly: never leave the docked clocks set in handheld mode. */
+// A clock this game set itself goes back to the console's own, while it still reads as this game's.
+void PutBack(unsigned m, const clock_policy::Facts& f) {
+  const uint32_t back = f.stock_hz[m] ? f.stock_hz[m] : g_before_hz[m];
+  if (back && clock_policy::SameHz(f.real_hz[m], g_held_hz[m]) && !clock_policy::SameHz(f.real_hz[m], back)) {
+    SetClock(m, back);
+  }
+  g_held_hz[m] = 0;
+}
+
+/* In case the game exits cleanly: never leave the docked clocks set in handheld mode, nor an overclock. */
 __attribute__((destructor)) void OnExit() {
+  if (g_held_hz[0] || g_held_hz[1]) {
+    clock_policy::Facts f;
+    bool docked = false;
+    ReadStock(f.stock_hz, &docked);
+    ReadReal(f.real_hz);
+    PutBack(0, f);
+    PutBack(1, f);
+    if (g_flag_path[0]) {
+      std::remove(g_flag_path);
+    }
+  }
   if (g_open) {
+    if (g_test_foreign_until) {
+      PutOverride(0, 0);
+    }
     Drop();
     if (g_flag_path[0]) {
       std::remove(g_flag_path);  // nothing is left set
@@ -397,108 +554,281 @@ __attribute__((destructor)) void OnExit() {
 
 namespace {
 
+// What is set and would outlive a game closed from HOME: the tool's override ("cpu gpu", MHz as asked) or the clocks
+// this game set itself ("cpu gpu d", kHz). The next start reads it (Configure).
 void WriteFlag() {
   if (!g_flag_path[0]) {
     return;
   }
-  if (!g_now_mhz[0] && !g_now_mhz[1]) {
+  const bool direct = g_held_hz[0] || g_held_hz[1];
+  if (!direct && !g_now_mhz[0] && !g_now_mhz[1]) {
     std::remove(g_flag_path);
     return;
   }
   if (FILE* f = std::fopen(g_flag_path, "w")) {
-    std::fprintf(f, "%u %u\n", g_now_mhz[0], g_now_mhz[1]);
+    if (direct) {
+      std::fprintf(f, "%u %u d\n", unsigned(g_held_hz[0] / 1000u), unsigned(g_held_hz[1] / 1000u));
+    } else {
+      std::fprintf(f, "%u %u\n", g_now_mhz[0], g_now_mhz[1]);
+    }
     std::fclose(f);
   }
+}
+
+// One look at everything the decision needs; g_mutex held.
+struct Look {
+  clock_policy::Facts facts;
+  clock_policy::Power power = clock_policy::Power::kBattery;
+  u32 percent = 100;
+  int charger = 0;
+  bool battery_known = false, full_charger = false;
+};
+
+void Gather(bool first, bool any, Look* look) {
+  clock_policy::Facts& f = look->facts;
+  f = clock_policy::Facts{};
+  f.tool_present = !g_test_no_tool && Open();
+  if (f.tool_present) {
+    ReadTool(&f.tool);
+  }
+  for (unsigned m = 0; m < 2; ++m) {
+    if (first && g_left_mhz[m] && f.tool.valid) {
+      // What a session before this one left: gone when the tool shows no override (it was restarted since); a flag
+      // that does not say how much (1) takes what is there as this game's.
+      if (!f.tool.override_hz[m]) {
+        g_left_mhz[m] = 0;
+      } else if (g_left_mhz[m] == 1) {
+        g_left_mhz[m] = f.tool.override_hz[m] / 1000000u;
+      }
+    }
+    f.ours_hz[m] = (g_now_mhz[m] ? g_now_mhz[m] : first ? g_left_mhz[m] : 0) * 1000000u;
+    f.held_hz[m] = g_held_hz[m];
+  }
+  f.ours_settled = !g_sent_tick || armGetSystemTick() - g_sent_tick >= armGetSystemTickFreq();
+  bool docked = false;
+  ReadStock(f.stock_hz, &docked);
+  // The clocks are read where they decide something: no tool whose own state says it all, and something to judge.
+  if (g_held_hz[0] || g_held_hz[1] || (!f.tool.valid && (any || f.tool_present))) {
+    ReadReal(f.real_hz);
+  }
+  PsmChargerType charger = PsmChargerType_Unconnected;
+  static const bool psm = R_SUCCEEDED(psmInitialize());
+  look->percent = 100;
+  look->battery_known =
+      psm && R_SUCCEEDED(psmGetBatteryChargePercentage(&look->percent)) && R_SUCCEEDED(psmGetChargerType(&charger));
+  if (g_test_battery > 0 || (g_test_battery < 0 && !first)) {
+    look->percent = u32(g_test_battery > 0 ? g_test_battery : -g_test_battery);
+    charger = PsmChargerType_Unconnected;
+    look->battery_known = true;
+    static bool said = false;
+    if (!said) {
+      said = true;
+      std::fprintf(stderr,
+                   "[clocks] TEST: the battery taken as %u %% with no charger (switch_overclock_test_battery)\n",
+                   (unsigned)look->percent);
+    }
+  }
+  look->charger = int(charger);
+  look->full_charger = charger == PsmChargerType_EnoughPower;
+  look->power = docked ? clock_policy::Power::kDocked
+                : look->full_charger ? clock_policy::Power::kFullCharger
+                : charger == PsmChargerType_LowPower ? clock_policy::Power::kLowCharger
+                                                     : clock_policy::Power::kBattery;
+}
+
+const char* StateText(int state) {
+  return state == kPerformanceOn ? "on (MSAA off)"
+         : state == kPerformanceRefusedBattery ? "refused (the battery): stock clocks, the MSAA setting kept"
+         : state == kPerformanceRefusedUnavailable ? "refused (the console did not take the clocks): stock clocks"
+         : state == kPerformanceManaged ? "left to the tool that manages the clocks: nothing asked, the MSAA setting kept"
+                                        : "off";
 }
 
 // The clocks wanted now against the ones held; g_mutex held. `first`: the start (every wanted clock is asked for
 // whatever the flag says, and what a session before left that is not wanted is released).
 void UpdateLocked(bool first) {
-  g_checked_tick = armGetSystemTick();
+  using clock_policy::Manager;
+  const u64 now = armGetSystemTick();
+  g_checked_tick = now;
   const bool any = g_performance_wanted || g_key_mhz[0] || g_key_mhz[1];
-  // The battery first (2026-11-30: the console went off seconds after an overclock was asked for, on a hub that
-  // charged it at about 2.5 W for 90 minutes; taken for a flat battery). Below 30 % without a charger that gives
-  // enough power the overclock is not asked for: stock clocks, and the line says why.
-  bool low = false;
-  if ((any || first) && R_SUCCEEDED(psmInitialize())) {
-    u32 percent = 100;
-    PsmChargerType charger = PsmChargerType_Unconnected;
-    const bool known = R_SUCCEEDED(psmGetBatteryChargePercentage(&percent)) && R_SUCCEEDED(psmGetChargerType(&charger));
-    psmExit();
-    if (g_test_battery > 0 || (g_test_battery < 0 && !first)) {
-      percent = u32(g_test_battery > 0 ? g_test_battery : -g_test_battery);
-      charger = PsmChargerType_Unconnected;
-      std::fprintf(stderr, "[clocks] TEST: the battery taken as %u %% with no charger (switch_overclock_test_battery)\n",
-                   (unsigned)percent);
-    }
-    low = known && percent < (g_refused ? 35u : 30u) && charger != PsmChargerType_EnoughPower;
-    if (first || low != g_refused) {
-      std::fprintf(stderr, "[clocks] battery %u %%, charger %d (0 none, 1 enough power, 2 low power, 3 not supported)%s\n",
-                   (unsigned)percent, int(charger), known ? "" : " [not read]");
+  Look look;
+  Gather(first, any, &look);
+  // 2026-12-01: who manages the clocks comes before anything is asked or set. "Other" (clocks above the console's own
+  // that nothing explains) is believed when a look a second later says the same (Poll's; at the start, a wait): the
+  // clocks of a configuration Horizon is still leaving read like that for up to a second.
+  Manager manager = clock_policy::WhoManages(look.facts);
+  if (manager == Manager::kOther && g_manager != int(Manager::kOther)) {
+    if (first) {
+      svcSleepThread(1'200'000'000ull);
+      Gather(first, any, &look);
+      manager = clock_policy::WhoManages(look.facts);
+    } else if (!g_other_seen) {
+      g_other_seen = true;
+      g_other_tick = now;
+      return;
+    } else if (now - g_other_tick < armGetSystemTickFreq() * 9 / 10) {
+      return;
     }
   }
-  unsigned target[2] = {0, 0};
+  g_other_seen = false;
+  const clock_policy::Facts& f = look.facts;
+  const bool via_tool = clock_policy::ToolTakesRequests(f);
+  const char* const manager_name = manager == Manager::kNobody ? "" : f.tool_present ? g_tool : "another tool";
+  if (int(manager) != g_manager) {
+    if (manager == Manager::kNobody) {
+      std::fprintf(stderr, "[clocks] nobody else manages the clocks: %s\n",
+                   via_tool ? "the sysmodule is the one asked"
+                   : f.tool_present ? "the sysmodule is switched off, this game sets them itself"
+                                    : "no clock sysmodule, this game sets them itself");
+    } else {
+      std::fprintf(stderr, "[clocks] managed by %s (%s): nothing is asked or set\n", manager_name,
+                   manager == Manager::kToolProfile ? "its profile for this game, or its global one, sets clocks"
+                   : manager == Manager::kToolOverride ? "its manual override is set there, and is not this game's"
+                                                       : "the clocks read back are above the console's own");
+    }
+    g_manager = int(manager);
+  }
+  // The battery (2026-11-30: the console went off seconds after an overclock was asked for, on a hub that charged it
+  // at about 2.5 W for 90 minutes; taken for a flat battery). Below 30 % without a charger that gives enough power no
+  // overclock is asked for or set: stock clocks, and the line says why.
+  const bool low =
+      any && look.battery_known && clock_policy::BatteryRefuses(look.percent, look.full_charger, g_refused);
+  if (first || low != g_refused) {
+    std::fprintf(stderr, "[clocks] battery %u %%, charger %d (0 none, 1 enough power, 2 low power, 3 not supported)%s\n",
+                 (unsigned)look.percent, look.charger, look.battery_known ? "" : " [not read]");
+  }
+  unsigned ask_mhz[2] = {0, 0};  // of the tool
+  uint32_t set_hz[2] = {0, 0};   // by this game
   int state = kPerformanceOff;
-  if (any && low) {
+  if (manager != Manager::kNobody) {
+    if (g_performance_wanted) {
+      state = kPerformanceManaged;
+    }
+  } else if (any && low) {
     if (!g_refused) {
-      Warning("[clocks] overclock not asked for: the battery is under 30 % and no charger gives enough power");
+      Warning("[clocks] no overclock: the battery is under 30 % and no charger gives enough power");
     }
     if (g_performance_wanted) {
       state = kPerformanceRefusedBattery;
     }
   } else if (g_performance_wanted) {
-    target[0] = kPerformanceMhz[0];
-    target[1] = kPerformanceMhz[1];
     state = kPerformanceOn;
-  } else {
-    target[0] = g_key_mhz[0];
-    target[1] = g_key_mhz[1];
+    for (unsigned m = 0; m < 2; ++m) {
+      if (via_tool) {
+        ask_mhz[m] = kPerformanceMhz[m];
+      } else {
+        set_hz[m] = clock_policy::DirectTargetHz(m, look.power, IsMariko());
+      }
+    }
+  } else if (via_tool) {
+    ask_mhz[0] = g_key_mhz[0];
+    ask_mhz[1] = g_key_mhz[1];
+  } else if (first && any) {
+    Warning("[clocks] switch_overclock_cpu_mhz / _gpu_mhz are asked of a clock sysmodule, and none takes requests");
   }
   g_refused = any && low;
   bool changed = false;
+  // The tool's override: asked for, or given back.
   for (unsigned m = 0; m < 2; ++m) {
     const char* const name = m ? "GPU" : "CPU";
-    if (target[m]) {
-      if (!first && g_now_mhz[m] == target[m]) {
+    const unsigned held = g_now_mhz[m] ? g_now_mhz[m] : first ? g_left_mhz[m] : 0;
+    if (ask_mhz[m]) {
+      if (!first && g_now_mhz[m] == ask_mhz[m]) {
         continue;
       }
-      if (!Open()) {
-        break;
-      }
-      const Result rc = PutOverride(m, target[m] * 1000000u);
+      const Result rc = PutOverride(m, ask_mhz[m] * 1000000u);
       if (R_SUCCEEDED(rc)) {
         g_set[m] = true;  // released by Drop when the game exits cleanly
-        g_now_mhz[m] = target[m];
+        g_now_mhz[m] = ask_mhz[m];
+        g_sent_tick = now;
         changed = true;
       }
-      std::fprintf(stderr, "[clocks] asked the sysmodule for %s %u MHz: result 0x%X\n", name, target[m], (unsigned)rc);
-    } else if (g_now_mhz[m] || (first && g_left_mhz[m])) {
+      std::fprintf(stderr, "[clocks] asked the sysmodule for %s %u MHz: result 0x%X\n", name, ask_mhz[m], (unsigned)rc);
+    } else if (held) {
       // A clock on its own (2026-11-30: a key left at 0 kept the clock of the session before; both were released only
-      // when both keys were 0).
-      if (!Open()) {
-        break;
+      // when both keys were 0). Released while it is still this game's (2026-12-01): an override the player has set or
+      // changed in the tool since is the player's and stays.
+      const bool ours =
+          !f.tool.valid || !f.ours_settled || clock_policy::SameHz(f.tool.override_hz[m], held * 1000000u);
+      if (g_open && ours) {
+        const Result rc = PutOverride(m, 0);
+        std::fprintf(stderr, "[clocks] %s released (%s): result 0x%X\n", name,
+                     g_now_mhz[m] ? "held by this session" : "left set by a session before this one", (unsigned)rc);
+      } else {
+        std::fprintf(stderr, "[clocks] %s: the override there is not this game's any more: left as it is\n", name);
       }
-      const Result rc = PutOverride(m, 0);
-      std::fprintf(stderr, "[clocks] %s released (%s): result 0x%X\n", name,
-                   g_now_mhz[m] ? "held by this session" : "left set by a session before this one", (unsigned)rc);
       g_set[m] = false;
       g_now_mhz[m] = 0;
       changed = true;
     }
   }
-  if (state == kPerformanceOn && !g_open) {
-    state = kPerformanceRefusedNoSysmodule;
+  // The clocks this game sets itself (no tool): set, set again after Horizon put its own back (dock, undock, sleep) or
+  // the power source changed the limit, or put back.
+  bool unavailable = false;
+  for (unsigned m = 0; m < 2; ++m) {
+    if (set_hz[m]) {
+      if (!f.real_hz[m]) {
+        unavailable = true;  // clocks that cannot be read back are not set blind
+        continue;
+      }
+      if (!g_held_hz[m]) {
+        g_before_hz[m] = f.real_hz[m];
+      }
+      if (!clock_policy::SameHz(f.real_hz[m], set_hz[m])) {
+        if (!SetClock(m, set_hz[m])) {
+          unavailable = true;
+          continue;
+        }
+        changed = true;
+      }
+      if (g_held_hz[m] != set_hz[m]) {
+        g_held_hz[m] = set_hz[m];
+        changed = true;
+      }
+    } else if (g_held_hz[m]) {
+      PutBack(m, f);
+      changed = true;
+    }
+  }
+  if (unavailable) {
+    for (unsigned m = 0; m < 2; ++m) {
+      if (g_held_hz[m]) {
+        PutBack(m, f);
+      }
+    }
+    state = kPerformanceRefusedUnavailable;
+  }
+  if (first) {
+    g_left_mhz[0] = g_left_mhz[1] = 0;
   }
   if (changed || first) {
     WriteFlag();
   }
-  if (state != g_performance_state.load(std::memory_order_relaxed)) {
-    std::fprintf(stderr, "[clocks] Performance mode: %s\n",
-                 state == kPerformanceOn ? "on (CPU 1785, GPU 921 MHz asked for; MSAA off)"
-                 : state == kPerformanceRefusedBattery ? "refused (the battery): stock clocks, the MSAA setting kept"
-                 : state == kPerformanceRefusedNoSysmodule ? "refused (no clock sysmodule): stock clocks"
-                 : "off");
+  if (changed) {
+    g_changed_tick = now;
+    g_readback_due = true;
+  }
+  const int before = g_performance_state.load(std::memory_order_relaxed);
+  if (state != before) {
+    std::fprintf(stderr, "[clocks] Performance mode: %s\n", StateText(state));
     g_performance_state.store(state, std::memory_order_relaxed);
+  }
+  {
+    std::lock_guard<std::mutex> status(g_status_mutex);
+    g_status.state = state;
+    g_status.managed = manager != Manager::kNobody;
+    std::snprintf(g_status.manager, sizeof(g_status.manager), "%s", manager_name);
+    std::snprintf(g_status.tool, sizeof(g_status.tool), "%s", f.tool_present ? g_tool : "");
+    g_status.via_tool = via_tool;
+    for (unsigned m = 0; m < 2; ++m) {
+      g_status.asked_mhz[m] = g_now_mhz[m] ? g_now_mhz[m] : g_held_hz[m] / 1000000u;  // whole MHz, as the tools show
+      if (changed) {
+        g_status.real_mhz[m] = 0;
+      }
+    }
+  }
+  if (first || state != before) {
+    g_notice.fetch_add(1, std::memory_order_relaxed);
   }
 }
 
@@ -539,11 +869,20 @@ void Enable(bool enabled) {
 
 // aw-nx (2026-11-30, the owner's overclock profiles and Performance mode): see the header.
 void Configure(const char* flag_path, unsigned cpu_key_mhz, unsigned gpu_key_mhz, bool performance_mode,
-               int test_battery) {
+               int test_battery, bool test_no_sysmodule, int test_foreign_seconds) {
   std::lock_guard<std::mutex> lock(g_mutex);
   std::snprintf(g_flag_path, sizeof(g_flag_path), "%s", flag_path ? flag_path : "");
   if (FILE* f = g_flag_path[0] ? std::fopen(g_flag_path, "r") : nullptr) {
-    if (std::fscanf(f, "%u %u", &g_left_mhz[0], &g_left_mhz[1]) != 2) {
+    unsigned cpu = 0, gpu = 0;
+    char kind = 0;
+    const int read = std::fscanf(f, "%u %u %c", &cpu, &gpu, &kind);
+    if (read == 3 && kind == 'd') {  // the clocks a session before this one set itself, kHz
+      g_held_hz[0] = cpu * 1000u;
+      g_held_hz[1] = gpu * 1000u;
+    } else if (read >= 2) {
+      g_left_mhz[0] = cpu;
+      g_left_mhz[1] = gpu;
+    } else {
       g_left_mhz[0] = g_left_mhz[1] = 1;  // a flag that does not say which: both
     }
     std::fclose(f);
@@ -552,27 +891,86 @@ void Configure(const char* flag_path, unsigned cpu_key_mhz, unsigned gpu_key_mhz
   g_key_mhz[1] = gpu_key_mhz;
   g_performance_wanted = performance_mode;
   g_test_battery = test_battery;
+  g_test_no_tool = test_no_sysmodule;
+  if (g_test_no_tool) {
+    Warning("[clocks] TEST: the clock sysmodule is not looked for (switch_overclock_test_no_sysmodule)");
+  }
+  if (test_foreign_seconds > 0 && Open()) {
+    // A test's stand-in for an override the player set in the tool's overlay: the CPU at its stock clock (so nothing
+    // runs faster for it, and nothing is wrong if it were ever left), not counted as this game's. The tool's context
+    // shows it at its next look, hence the wait.
+    const Result rc = PutOverride(0, 1020000000u);
+    g_test_foreign_until = armGetSystemTick() + u64(test_foreign_seconds) * armGetSystemTickFreq();
+    std::fprintf(stderr,
+                 "[clocks] TEST: a CPU override of 1020 MHz sent as if set in the tool's overlay, for %d s "
+                 "(switch_overclock_test_foreign_seconds): result 0x%X\n",
+                 test_foreign_seconds, (unsigned)rc);
+    svcSleepThread(1'000'000'000ull);
+  }
   g_configured = true;
   UpdateLocked(true);
 }
 
 void SetPerformanceMode(bool on) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (!g_configured || on == g_performance_wanted) {
+  if (!g_configured) {
     return;
   }
-  g_performance_wanted = on;
-  UpdateLocked(false);
+  if (on != g_performance_wanted) {
+    g_performance_wanted = on;
+    UpdateLocked(false);
+  }
+  if (!g_other_seen) {  // the player asked: the line shows again whatever the answer (a look pending: Poll's)
+    g_notice.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
+void Refresh() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_configured) {
+    UpdateLocked(false);
+  }
 }
 
 int GetPerformanceState() { return g_performance_state.load(std::memory_order_relaxed); }
 
+unsigned NoticeSerial() { return g_notice.load(std::memory_order_relaxed); }
+
+void GetStatus(ClockStatus* out) {
+  std::lock_guard<std::mutex> status(g_status_mutex);
+  *out = g_status;
+}
+
 void Poll() {
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (!g_configured || !(g_performance_wanted || g_key_mhz[0] || g_key_mhz[1])) {
-    return;  // stock: nothing is read
+  if (!g_configured) {
+    return;
   }
-  if (armGetSystemTick() - g_checked_tick >= 60 * armGetSystemTickFreq()) {
+  const u64 now = armGetSystemTick(), second = armGetSystemTickFreq();
+  if (g_test_foreign_until && now >= g_test_foreign_until) {
+    g_test_foreign_until = 0;
+    const Result rc = PutOverride(0, 0);
+    std::fprintf(stderr, "[clocks] TEST: the stand-in override cleared, as if reset in the tool's overlay: result 0x%X\n",
+                 (unsigned)rc);
+    g_checked_tick = now - 58 * second;  // the next look in two seconds, not in a minute
+  }
+  if (g_readback_due && now - g_changed_tick >= second) {
+    g_readback_due = false;
+    uint32_t hz[2];
+    ReadReal(hz);
+    std::fprintf(stderr, "[clocks] read back: CPU %.1f MHz, GPU %.1f MHz\n", double(hz[0]) / 1e6, double(hz[1]) / 1e6);
+    std::lock_guard<std::mutex> status(g_status_mutex);
+    g_status.real_mhz[0] = hz[0] / 1000000u;  // 921.6 reads 921, as the tools' tables name it
+    g_status.real_mhz[1] = hz[1] / 1000000u;
+  }
+  // Every second while this game holds clocks itself (Horizon puts its own back when docked or undocked, and the
+  // power source moves the GPU's limit) or a look is pending; every 60 s while an overclock is wanted (the battery,
+  // and whether the player has given the tool a profile or moved its override since). Stock: nothing is read.
+  const bool watch = g_held_hz[0] || g_held_hz[1] || g_other_seen;
+  if (!watch && !(g_performance_wanted || g_key_mhz[0] || g_key_mhz[1])) {
+    return;
+  }
+  if (now - g_checked_tick >= (watch ? second * 9 / 10 : 60 * second)) {  // 0.9: this is called once a second
     UpdateLocked(false);
   }
 }
@@ -584,11 +982,11 @@ extern "C" void RexSwitchClocksReverseEnable(int enabled) {
 }
 
 extern "C" void RexSwitchClocksConfigure(const char* flag_path, unsigned cpu_key_mhz, unsigned gpu_key_mhz,
-                                         int performance_mode, int test_battery) {
-  rex::ui::switch_sysclk::Configure(flag_path, cpu_key_mhz, gpu_key_mhz, performance_mode != 0, test_battery);
+                                         int performance_mode, int test_battery, int test_no_sysmodule,
+                                         int test_foreign_seconds) {
+  rex::ui::switch_sysclk::Configure(flag_path, cpu_key_mhz, gpu_key_mhz, performance_mode != 0, test_battery,
+                                    test_no_sysmodule != 0, test_foreign_seconds);
 }
-
-extern "C" void RexSwitchPerformanceMode(int on) { rex::ui::switch_sysclk::SetPerformanceMode(on != 0); }
 
 extern "C" int RexSwitchPerformanceState(void) { return rex::ui::switch_sysclk::GetPerformanceState(); }
 

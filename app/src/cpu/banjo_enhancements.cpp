@@ -244,15 +244,31 @@ REXCVAR_DEFINE_INT32(switch_overclock_gpu_mhz, 0, "Banjo/Enhancements",
 // CPU 1785 / GPU 921 MHz (over the two keys above) and MSAA off whatever msaa_level says (banjo_renut_tuning.cpp
 // MsaaLevel; the file's msaa_level is not written, so off gives the player's MSAA back). Not given under 30 % battery
 // without a full-power charger: stock clocks, the player's MSAA and a line on screen (performance_notice.h). Live.
+// 2026-12-01 (the owner: easy to turn on and off, and no fight with a clock tool the player already uses): the menu's
+// first row and a shortcut (input_performance_combo); a tool that has a profile or an override for this game keeps
+// the clocks, and without a tool the game sets them itself (sdk/include/rex/ui/switch_sysclk.h).
 REXCVAR_DEFINE_BOOL(switch_performance_mode, false, "Banjo/Enhancements",
-                    "Switch: Performance mode: CPU 1785 MHz and GPU 921 MHz asked of the console's clock sysmodule "
-                    "(sys-clk, Horizon OC) and MSAA off while on. More heat and battery use. Refused under 30 % "
-                    "battery unless on a full-power charger. false: stock clocks and the msaa_level setting");
-// A test's key, never a player's: the battery guard seen without a flat battery.
+                    "Switch: Performance mode: CPU 1785 MHz and GPU up to 921 MHz and MSAA off while on (asked of "
+                    "sys-clk or Horizon OC where the console has one, set by the game otherwise). More heat and "
+                    "battery use. Refused under 30 % battery unless on a full-power charger; left alone while a clock "
+                    "tool has a profile or an override for this game. false: stock clocks and the msaa_level setting");
+REXCVAR_DEFINE_BOOL(switch_performance_hint, true, "Banjo/Enhancements",
+                    "Switch: at start, a line on screen for a few seconds saying how to turn Performance mode on (or "
+                    "that a clock tool manages the clocks). false: no line at start");
+// Tests' keys, never a player's: the battery guard seen without a flat battery, the clocks this game sets itself seen
+// on a console that has a clock sysmodule, and a tool that manages the clocks seen without touching the tool's files.
 REXCVAR_DEFINE_INT32(switch_overclock_test_battery, 0, "Banjo/Enhancements",
                      "Test only: the battery the overclock guard takes, with no charger: P (1 to 100) from the start, "
                      "-P from the first reading after the start (60 s). 0: the console's own battery and charger")
     .range(-100, 100)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(switch_overclock_test_no_sysmodule, false, "Banjo/Enhancements",
+                    "Test only: the console's clock sysmodule is not looked for, as on a console without one")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(switch_overclock_test_foreign_seconds, 0, "Banjo/Enhancements",
+                     "Test only: for this many seconds from the start the clock sysmodule holds a CPU override of the "
+                     "stock clock (1020 MHz) that is not counted as the game's, as if set in the tool's overlay. 0: none")
+    .range(0, 3600)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // Measurement-only work that costs time during play; the "enhancement" is turning it off (play config: false).
 REXCVAR_DECLARE(bool, masseffect_native_diag_reuse);      // CPU: content fingerprints of every new texture (ring)

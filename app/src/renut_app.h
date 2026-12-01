@@ -65,7 +65,10 @@ REXCVAR_DECLARE(bool, banjo_gpu_boost);
 REXCVAR_DECLARE(int32_t, switch_overclock_cpu_mhz);  // cpu/banjo_enhancements.cpp
 REXCVAR_DECLARE(int32_t, switch_overclock_gpu_mhz);
 REXCVAR_DECLARE(bool, switch_performance_mode);
+REXCVAR_DECLARE(bool, switch_performance_hint);
 REXCVAR_DECLARE(int32_t, switch_overclock_test_battery);
+REXCVAR_DECLARE(bool, switch_overclock_test_no_sysmodule);
+REXCVAR_DECLARE(int32_t, switch_overclock_test_foreign_seconds);
 #if BANJO_RENUT_RENDERER
 REXCVAR_DECLARE(bool, banjo_renut_linked_stages);  // renut_engine/gpu/banjo_renut_tuning.cpp
 #endif
@@ -76,7 +79,7 @@ void RexSwitchApmRequestGpuMhz(int mhz);  // sdk/src/ui/switch_apm.cpp
 void RexSwitchApmApply(void);
 // sdk/src/ui/switch_sysclk.cpp
 void RexSwitchClocksConfigure(const char* flag_path, unsigned cpu_key_mhz, unsigned gpu_key_mhz, int performance_mode,
-                              int test_battery);
+                              int test_battery, int test_no_sysmodule, int test_foreign_seconds);
 }
 #endif
 
@@ -152,8 +155,9 @@ public:
         profiler_dialog_ = std::make_unique<ProfilerOverlayDialog>(drawer);
         drawer->AddDialog(profiler_dialog_.get());
 #if REX_PLATFORM_SWITCH
-        // aw-nx (2026-11-30): Performance mode on, off or refused: a line on screen for a few seconds.
-        performance_notice_ = std::make_unique<PerformanceNoticeDialog>(drawer);
+        // aw-nx (2026-11-30): Performance mode on, off, refused or left to a clock tool: a line on screen for a few
+        // seconds; at start, how to turn it on (switch_performance_hint).
+        performance_notice_ = std::make_unique<PerformanceNoticeDialog>(drawer, REXCVAR_GET(switch_performance_hint));
         drawer->AddDialog(performance_notice_.get());
 #endif
         // S4ep2-XBLA-nx (2026-11-19): the shaders prepared before the game (s4ep2_prepare_shaders_list); no frame asked
@@ -234,7 +238,9 @@ public:
             const int cpu = REXCVAR_GET(switch_overclock_cpu_mhz), gpu = REXCVAR_GET(switch_overclock_gpu_mhz);
             RexSwitchClocksConfigure(flag.string().c_str(), unsigned(cpu > 0 ? cpu : 0), unsigned(gpu > 0 ? gpu : 0),
                                      REXCVAR_GET(switch_performance_mode) ? 1 : 0,
-                                     REXCVAR_GET(switch_overclock_test_battery));
+                                     REXCVAR_GET(switch_overclock_test_battery),
+                                     REXCVAR_GET(switch_overclock_test_no_sysmodule) ? 1 : 0,
+                                     REXCVAR_GET(switch_overclock_test_foreign_seconds));
         }
 #endif
 #if BANJO_RENUT_RENDERER

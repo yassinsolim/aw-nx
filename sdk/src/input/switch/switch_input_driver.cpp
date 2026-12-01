@@ -92,6 +92,11 @@ REXCVAR_DEFINE_BOOL(asura_input_menu_combo_whole_hidden, true, "Input",
                     "While every button of input_menu_combo is held, none of them reach the game (asura-nx). false: "
                     "only the shoulder rule (two or more of L, R, ZL, ZR held first), as before. Read at start")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// aw-nx (2026-12-01, the owner: Performance mode easy to turn on and off): its shortcut (DispatchMenuShortcuts).
+REXCVAR_DEFINE_STRING(input_performance_combo, "LSTICK+RSTICK", "Input",
+                      "The Switch buttons that turn Performance mode on or off, held together for one second (the form "
+                      "of input_menu_combo; both sticks pressed in by default). NONE: no shortcut. Read at start")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // Single Joy-Cons (one per player, for multiplayer) are held sideways: the system is told so (it then turns the
 // stick for that grip), and the four buttons under the player's right thumb become the face buttons. SL and SR are
 // the triggers (ZL / ZR), the minus or plus button is Start, the stick is the left
@@ -146,6 +151,8 @@ REXCVAR_DECLARE(bool, input_rumble_trace);  // aw-nx: input_system.cpp
 namespace rex::ui {
 // rex/ui/overlay/debug_overlay.h (not included here because it pulls in ImGui).
 bool DebugOverlayOpen();
+// rex/ui/imgui_dialog.h (the same): the game menu is open and owns the buttons.
+bool GameInputBlocked();
 }  // namespace rex::ui
 
 namespace rex::input::nx {
@@ -296,6 +303,8 @@ void BuildButtonTables() {
 
 // blur-nx (2026-11-18): the game menu's buttons (input_menu_combo; SetGameMenuCombo): 0 until Setup sets them.
 std::atomic<uint64_t> g_game_menu_combo{0};
+// aw-nx (2026-12-01): Performance mode's shortcut (input_performance_combo): 0 none.
+std::atomic<uint64_t> g_performance_combo{0};
 
 // "A+B+X+Y+L+R" -> their buttons; 0 when a name is unknown or there are fewer than two.
 uint64_t ParseMenuCombo(const std::string& text) {
@@ -473,6 +482,9 @@ struct SwitchInputDriver::Slot {
   uint64_t menu_shortcuts = 0;
   // Port 206 (sims3-nx's): ZL and ZR seen during the current L+R hold (the two trigger shortcuts below).
   uint64_t trigger_seen = 0;
+  // aw-nx (2026-12-01): since when Performance mode's shortcut is held, in ms (0: it is not), and whether it has fired.
+  int64_t performance_since_ms = 0;
+  bool performance_fired = false;
 
   // Keystroke synthesis, per pad rather than per guest user.
   uint64_t key_buttons = 0;
@@ -792,6 +804,10 @@ X_STATUS SwitchInputDriver::Setup() {
                 REXCVAR_GET(input_menu_combo));
     SetGameMenuCombo("A+B+X+Y+L+R");
   }
+  // aw-nx (2026-12-01): Performance mode's shortcut.
+  g_performance_combo.store(ParseMenuCombo(REXCVAR_GET(input_performance_combo)), std::memory_order_relaxed);
+  REXLOG_INFO("Performance mode shortcut: {}{}", REXCVAR_GET(input_performance_combo),
+              g_performance_combo.load(std::memory_order_relaxed) ? " (held for one second)" : ": none");
   hidPermitVibration(true);
   initialized_ = true;
   return X_STATUS_SUCCESS;
@@ -1131,6 +1147,37 @@ void SwitchInputDriver::DispatchMenuShortcuts(Slot& slot, uint64_t held) {
       REXLOG_INFO("menu shortcut: frame capture (L3 + R3)");
     }
     slot.menu_shortcuts = now ? (slot.menu_shortcuts | kBitCapture) : (slot.menu_shortcuts & ~kBitCapture);
+  }
+
+  /*
+   * aw-nx (2026-12-01, the owner: Performance mode easy to turn on and off): its shortcut (input_performance_combo, both
+   * sticks pressed in by default), held for one second: the application's F9 bind, on the UI thread as the game
+   * menu's. A second, because both sticks do get pressed together for a moment in play (sprint and melee); the
+   * presses still reach the game. Not while the game menu is open: the mode's row is on screen there.
+   */
+  if (const uint64_t combo = g_performance_combo.load(std::memory_order_relaxed)) {
+    if ((held & combo) != combo || rex::ui::GameInputBlocked()) {
+      slot.performance_since_ms = 0;
+      slot.performance_fired = false;
+    } else {
+      const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 std::chrono::steady_clock::now().time_since_epoch())
+                                 .count();
+      if (slot.performance_since_ms == 0) {
+        slot.performance_since_ms = now_ms;
+      } else if (!slot.performance_fired && now_ms - slot.performance_since_ms >= 1000) {
+        slot.performance_fired = true;
+        auto press = [] {
+          rex::ui::KeyEvent keystroke(nullptr, rex::ui::VirtualKey::kF9, 1, false, false, false, false, false);
+          rex::ui::ProcessKeyEvent(keystroke);
+        };
+        rex::ui::Window* const window = window_ui_.load(std::memory_order_acquire);
+        if (!window || !window->app_context().CallInUIThread(press)) {
+          press();
+        }
+        REXLOG_INFO("menu shortcut: Performance mode (input_performance_combo)");
+      }
+    }
   }
 
   /*

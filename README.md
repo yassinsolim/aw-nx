@@ -16,18 +16,32 @@ code generated from it: the player's own discs are the input.
 
 ### On the Switch: Performance mode (optional, off by default)
 
-The game menu (A+B+X+Y+L+R, Settings tab) has a **Performance mode** row, under Framerate cap. Off is the default
-and leaves the console's own clocks alone.
+**Performance mode** gives a higher frame rate for more heat and battery use. Off is the default and leaves the
+console's own clocks alone. Two ways to turn it on or off, both at once and without a restart:
 
-- **On:** the console's clock sysmodule (sys-clk or Horizon OC, which must already be on the card) is asked for
-  CPU 1785 MHz and GPU 921 MHz, and MSAA is off while the mode is on. It applies at once, no restart.
-- **Warning:** more heat and more battery use.
+- **In play:** hold both sticks pressed in for one second. A line on screen says what happened.
+- **In the game menu** (A+B+X+Y+L+R): it is the first row of the Settings tab.
+
+At start a line says how, for a few seconds (`switch_performance_hint = false` turns that line off).
+
+- **On:** CPU 1785 MHz and GPU up to 921 MHz, and MSAA is off while the mode is on. The line shows the clocks the
+  console reads back.
 - **Battery guard:** under 30 % battery the mode is refused unless the console is on a full-power charger. A line on
   screen says so, the game runs at the console's own clocks with your MSAA setting, and the battery is read again
   every minute (35 % or a full-power charger gives the mode back).
 - **Off:** the console's own clocks and your MSAA setting again (the MSAA row is not changed by the mode).
-- In the settings file the key is `switch_performance_mode`. `switch_overclock_cpu_mhz` and
-  `switch_overclock_gpu_mhz` (0: not asked) set other clocks, each on its own.
+- **With sys-clk or Horizon OC on the card:**
+  - If you gave this game a profile there (or a global profile, or moved the overlay's sliders), the row and the line
+    say **Clocks managed by sys-clk** (or Horizon OC) and the mode asks for nothing: your tool keeps the clocks. Clear
+    the profile or the override there to use the mode here.
+  - If the tool has nothing set for this game, the mode asks the tool for the clocks, the way its own overlay does,
+    and the tool's limits apply (sys-clk keeps the GPU at 460 MHz on battery and 768 MHz on a low-power charger).
+- **With no clock tool:** the game sets the clocks itself, under the same limits by power source, and puts the
+  console's own back when the mode goes off or the game closes.
+- In the settings file the key is `switch_performance_mode`; the shortcut is `input_performance_combo`
+  (`"LSTICK+RSTICK"`, any buttons in the form of `input_menu_combo`, `"NONE"` for no shortcut).
+  `switch_overclock_cpu_mhz` and `switch_overclock_gpu_mhz` (0: not asked) ask a clock tool for other clocks, each on
+  its own.
 
 Measured in the hand on the first level, Seoul (30 November 2026, build `53345033`, two runs each, clocks read back):
 

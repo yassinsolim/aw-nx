@@ -55,6 +55,9 @@ class GameMenuDialog : public rex::ui::ImGuiDialog {
 
   // The F8 bind (the UI thread): opens the menu, or closes it when open.
   void Toggle();
+  // aw-nx (2026-12-01): the F9 bind (the UI thread; the Switch only: input_performance_combo held for a second):
+  // Performance mode on or off without the menu, written to the player's file at once.
+  void TogglePerformanceMode();
   bool WantsFrame() const override { return state_ != State::kClosed; }
 
   // One choice of a setting: its text, its value as the key takes it (SetFlagByName) and as the file writes it.
@@ -84,6 +87,7 @@ class GameMenuDialog : public rex::ui::ImGuiDialog {
   void Open();
   void BeginClose();
   void LoadValues();
+  void RefreshPerformanceRow();  // aw-nx: who manages the clocks now, for the Performance mode row
   void Change(Setting& s, int step);
   void Apply(Setting& s);
   void Save();
@@ -113,6 +117,7 @@ class GameMenuDialog : public rex::ui::ImGuiDialog {
   std::vector<Setting> controls_[4];
   bool loaded_ = false;
   float row_height_ = 0.0f;
+  std::string clock_manager_;  // aw-nx (2026-12-01): the tool that manages the clocks ("": none), as the menu opened
 };
 
 // banjo-nx (2026-11-19, the user: "the menu ... to have all the current items in the toml exposed to the user from
@@ -129,5 +134,7 @@ const char* GameMenuText(int id);
 std::vector<GameMenuDialog::Setting> GameMenuSettingsRows(int language_row, const std::string& file);
 // The value the menu shows for a row's key now (as the row's choices' raw values are written).
 std::string GameMenuCurrentRaw(const GameMenuDialog::Setting& s);
+// aw-nx (2026-12-01): Performance mode's shortcut as the texts name it (the menu's help, the line at start).
+std::string GameMenuPerformanceShortcut();
 
 }  // namespace blur
