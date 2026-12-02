@@ -60,6 +60,13 @@ line under it is the achievement's name there.
 
 The desktop build draws the same popup with the system's own fonts.
 
+## Trying it
+
+`MW2_CONSOLE="60:achievement 192"` records achievement 192 (Seoul Mates) 60 seconds
+into the run as if the title had earned it: the same files, log line and popup,
+without playing to one. It is the runtime's own console line; the title never
+sees it, so it does not test the title's own call.
+
 ## Tests
 
 `tests/achievements_test.cpp` (the `achievements` ctest): the XDBF reader on a

@@ -17,6 +17,7 @@
 #include "guest.h"
 #include "log.h"
 #include "console.h"
+#include "achievements.h"
 #include "console_queue.h"
 #include "bots.h"
 #include "diagnostics.h"
@@ -37,6 +38,9 @@ void console::Pump(PPCContext& ctx, uint8_t* base)
     // Cbuf_AddText wants a newline-terminated line, the way a .cfg supplies it.
     if (text.back() != '\n') text += '\n';
     if (text.size() > 192) { LOGW("console: \"%s\" is too long", text.c_str()); return; }
+
+    // The runtime's own, which the title has no command for (achievements.h).
+    if (achievements::ConsoleLine(text.c_str())) return;
 
     const uint32_t sp = ctx.r1.u32;
     if (sp < 0x1000) { LOGW("console: no guest stack to borrow"); return; }

@@ -24,4 +24,10 @@ namespace achievements
 
     // The title says the player at controller `user` has earned `id`.
     void Earned(uint32_t user, uint32_t id);
+
+    // The console line `achievement <id>` (MW2_CONSOLE, docs/switches.md): the
+    // same as the title saying the first player has earned it, to try the files and
+    // the popup without playing to one. True for such a line, which never reaches
+    // the title.
+    bool ConsoleLine(const char* line);
 }
