@@ -22,19 +22,11 @@ target_compile_definitions(launcher PRIVATE AW_NX_VERSION="${AW_NX_VERSION}")
 target_compile_options(launcher PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 target_link_options(launcher PRIVATE "LINKER:--gc-sections")
 
-# AW_NX_ICON: a 256x256 JPEG of the player's own for the Homebrew Menu
-# (switch/windows/build.ps1 -Icon makes one from a PNG); switch/icon.jpg
-# otherwise, then devkitPro's.
-set(AW_NX_ICON "" CACHE FILEPATH "The launcher's icon: a 256x256 JPEG")
-if(AW_NX_ICON AND EXISTS "${AW_NX_ICON}")
-    set(NRO_ICON "${AW_NX_ICON}")
-else()
-    set(NRO_ICON "${CMAKE_CURRENT_SOURCE_DIR}/../icon.jpg")
-    if(NOT EXISTS "${NRO_ICON}")
-        set(NRO_ICON "${NX_DEFAULT_ICON}")
-    endif()
-endif()
-message(STATUS "aw-nx launcher icon: ${NRO_ICON}")
+# The icon: switch/icon.jpg, or AW_NX_ICON, a 256x256 JPEG of the player's own
+# (switch/windows/build.ps1 -Icon makes one from a PNG). Never devkitPro's:
+# without either the configure stops (switch/cmake/nro_icon.cmake).
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/nro_icon.cmake")
+aw_nx_nro_icon(NRO_ICON)
 # The Switch 2's is aw-nx2 (sdmc:/switch/aw-nx2/aw-nx2.nro, its files in
 # sdmc:/aw-nx2), so one card can carry both builds.
 if(NINTENDO_SWITCH2)

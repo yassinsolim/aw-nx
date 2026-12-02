@@ -56,5 +56,11 @@ jobs:
       - name: Test the release announcement
         run: python3 -B tests/announce_test.py
 
+      - name: Test the Homebrew Menu icon
+        run: |
+          sudo apt-get install -y -q python3-pil
+          python3 -B tests/nro_icon_test.py
+          python3 tools/nro_icon.py --check
+
       - name: Test the release's 'fixed in' replies
         run: python3 -B tests/release_discord_test.py

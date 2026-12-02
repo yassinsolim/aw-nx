@@ -260,10 +260,8 @@ if(NOT NINTENDO_SWITCH2)
 endif()
 
 # ---- the homebrew ------------------------------------------------------------
-set(NRO_ICON "${CMAKE_CURRENT_SOURCE_DIR}/icon.jpg")
-if(NOT EXISTS "${NRO_ICON}")
-    set(NRO_ICON "${NX_DEFAULT_ICON}")
-endif()
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/nro_icon.cmake")
+aw_nx_nro_icon(NRO_ICON)
 if(NINTENDO_SWITCH2)
     set(AW_NX_AUTHOR aw-nx2)
 else()

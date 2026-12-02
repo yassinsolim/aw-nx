@@ -93,8 +93,10 @@ powershell -ExecutionPolicy Bypass -File switch\windows\build.ps1 `
 
 `-Icon <a 256x256 PNG or JPEG>` sets the launcher's Homebrew Menu icon;
 without it an `icon.png` (or `icon.jpg`) in the folder that holds the
-repository is used, and devkitPro's icon otherwise. The picture is the
-player's own and is not in the repository.
+repository is used, and the project's own, `switch/icon.jpg` (the Advanced
+Warfare emblem, [tools/nro_icon.py](tools/nro_icon.py)), otherwise: that one
+is on every program too. The script takes the icon out of each NRO it built
+and stops if it is not the one meant.
 
 Without `-Dlc` it builds the campaign and the disc's multiplayer only.
 `-CopyGame` also copies the Game Disc and your packages into the SD card's

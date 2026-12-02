@@ -44,9 +44,22 @@ jobs:
       - uses: actions/checkout@v6
       - name: Build the launcher
         run: |
-          apt-get update -q && apt-get install -y -q --no-install-recommends cmake ninja-build
+          apt-get update -q && apt-get install -y -q --no-install-recommends cmake ninja-build python3
           cmake -S switch/launcher -B out/switch-launcher -G Ninja -DCMAKE_TOOLCHAIN_FILE="${DEVKITPRO}/cmake/Switch.cmake"
           ninja -C out/switch-launcher
+      - name: The icon in the NRO is the project's, not libnx's
+        run: |
+          # The asset section of the built launcher, byte for byte switch/icon.jpg.
+          python3 tools/nro_icon.py --nro out/switch-launcher/aw-nx.nro --extract out/switch-launcher/icon-from-nro.jpg
+          cmp out/switch-launcher/icon-from-nro.jpg switch/icon.jpg
+      - name: A build without the icon is refused
+        run: |
+          # It must stop at configure, not fall back to libnx's default icon.
+          mv switch/icon.jpg switch/icon.jpg.off
+          trap 'mv switch/icon.jpg.off switch/icon.jpg' EXIT
+          if cmake -S switch/launcher -B out/no-icon -G Ninja -DCMAKE_TOOLCHAIN_FILE="${DEVKITPRO}/cmake/Switch.cmake"; then
+            echo "::error::the launcher configured without switch/icon.jpg"; exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: aw-nx-launcher
