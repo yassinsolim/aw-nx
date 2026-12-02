@@ -51,6 +51,23 @@ namespace horizon
     // the guest's memory, the driver's and the runtime's all come out of it.
     uint64_t HeapFree();
 
+    // The largest piece malloc gives now, halving from 64 MB down to 1 MB:
+    // zero below that. What the driver's memory of a texture's block needs
+    // is one piece (NVK's memalign), however much is free in all.
+    uint64_t LargestPiece();
+
+    // The device memory NVK holds for the game now and at most (its
+    // allocations out of the heap, imports aside): switch/nvk_log_switch.cpp.
+    // Not on the Switch 2, whose driver is not wrapped.
+    uint64_t DriverMemory(uint64_t* most = nullptr);
+
+    // What NVK keeps of the memory given back to it, to hand out again at the
+    // same size (its cache of backing stores, up to 128 MB, which
+    // DriverMemory does not count); and that, back to the heap now, with
+    // what it held. Zero before the driver's first allocation.
+    uint64_t DriverCache();
+    uint64_t TrimDriverCache();
+
     // The threads platform::StartThread has running, their stacks, and what a
     // start needs that may run out: malloc's largest piece, room in the stack
     // region, the system's thread limit. Logged with `why`.

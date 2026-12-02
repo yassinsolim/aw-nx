@@ -252,6 +252,37 @@ describes, uploading it the first time it is seen.
     set left.
   - Released images are destroyed a few a frame (half a millisecond's worth).
   Nothing here waits for the device.
+- **A let-go image's memory.** The image's entry in set 1 is the stand-in at
+  once. Its view goes once the GPU has finished the frame it was let go in, and
+  its range of the block goes back with the view (`imagememory::Retire`), for
+  the next texture to take. The image itself, and with it its GPU address,
+  lasts a few frames more: the Switch's graphics chip was seen to read a
+  destroyed texture's address within a frame, and lost its channel. For those
+  frames two images lie over the same bytes, which Vulkan allows. Nothing
+  writes through the old one: the cache's own uploads are the only writes an
+  image ever gets, and the old one's last was recorded before it was let go.
+  `MW2_TEXTURE_RETIRE=0` keeps the range until the image is destroyed.
+- **No room.** A texture the driver has no memory for, or the heap no bytes to
+  read it into, samples the stand-in and is made again later: after 30 frames,
+  then twice as long after each refusal up to 960. A frame that has had two
+  uploads refused makes no more of them again until the next, since each read
+  its texture first; a texture never refused is made in the frame that binds
+  it all the same (`texture_room.h`). Other failures stay cached. On the Switch, where the
+  driver's memory, the guest's and the runtime's are one heap, the cache looks
+  at that heap every 64 frames and soon after a refusal: under 128 MB free, or
+  with no piece of it left for a 16 MB block, it gives back its empty blocks
+  and the driver's cache of freed memory (up to 128 MB that the heap does not
+  count as free). If the heap is still short with those back, it lets go of a
+  quarter of what it holds, the images idle longest (unbound for 32 frames
+  rather than 600 when under 64 MB, or with no piece for a 4 MB block either).
+  Whether a block's piece can be had is asked at every look (under 100 us);
+  how much is free in all, which walks the heap and takes 12 ms of a frame in
+  a match, at every look only while the heap is short or near it, and
+  otherwise every 13 s. On a Switch (2 Dec, Retreat, six bots, nine and a half
+  minutes): the heap never under 198 MB free where the build before went to
+  64 MB in pieces of 8 and lost six textures; with a larger arena to make it
+  short, 134 of 467 looks found it so, eight of them were mended by the
+  driver's freed memory alone, and no upload was refused.
 
 ## Keeping images in step with guest memory
 

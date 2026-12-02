@@ -44,7 +44,19 @@ namespace vk::renderer::detail
 {
     // Per frame, reset at the resolve. A frame that runs out goes black from
     // the point it ran out, which reads as a shading bug.
+#if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
+    // On the Switch the arena is device memory out of the one heap the guest,
+    // the driver and this runtime share, held from the start whatever it is
+    // used for. AW has never been seen to copy more than 31 MB in a frame
+    // (Exo Zombies) nor to keep more than 45 MB of vertex data in a slot
+    // (every Switch log to 2 Dec, no slot ever full): a slot's 128 MB share
+    // holds both with room to spare, and the other 128 MB of the 512 it was
+    // are the heap's -- which a ten-minute match on Retreat ran out of
+    // (2 Dec). MW2_ARENA_MB still asks for more.
+    constexpr uint32_t kArenaWanted = 384u << 20;
+#else
     constexpr uint32_t kArenaWanted = 512u << 20;
+#endif
     constexpr uint32_t kArenaLeast  = 32u << 20;
 
     // Split, because the total only says a frame ran out of room, not on what.

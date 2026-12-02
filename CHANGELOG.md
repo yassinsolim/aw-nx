@@ -7,6 +7,32 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **When the Switch's memory runs short in a long match, textures are no longer
+  black for the rest of the session and the game no longer ends on it.** In a
+  ten-minute match (Retreat, six bots, the console's own clocks) the heap, which
+  is the game's memory, the graphics driver's and the runtime's at once, went
+  from 700 MB free in the menu to 73 MB in no piece over 1 MB: the texture
+  cache's 16 MB blocks had grown to 320 MB for 206 MB of textures, six uploads
+  were refused memory and their textures stayed black, and a quarter of a
+  minute later the read of one more ended the game ("The software was closed
+  because an error occurred"). Now a texture the cache lets go hands its memory to the next one
+  as soon as the graphics chip has finished with it, textures go to the fullest
+  block so the emptiest go back, a texture that found no memory is made again a
+  little later, the cache gives memory back when the heap runs short, and the
+  frame arena is 384 MB, not 512 (`runtime/gpu/vulkan/texture_cache.cpp`,
+  `image_memory.cpp`, `texture_room.h`; [docs/textures.md](docs/textures.md#images-and-samplers)).
+  Run on a Switch (2 Dec; Retreat, six bots, the console's own clocks, nine and
+  a half minutes of play each time): with these changes the heap was never
+  under 198 MB free, its largest piece stayed at 64 MB and no texture was
+  refused memory; the build before them, in a match of the same kind, went
+  down to 64 MB free in pieces of 8 MB and six textures stayed black. The
+  frame rate is what the match draws, with or without them: 40.5 frames a
+  second at 775 draws a frame with, 42.6 at 669 without, and 38 to 39 in the
+  lobby for both. Made to run short on purpose (a larger arena), the cache
+  gave the driver's freed memory back first, then let go of what had not been
+  drawn lately, and no texture was refused (`tests/image_memory_test.cpp`,
+  `tests/texture_room_test.cpp`).
+
 - **Every NRO has the Advanced Warfare icon in the Homebrew Menu, not libnx's default.** `switch/icon.jpg` (256x256 baseline JPEG, the emblem [PortZone](https://github.com/JohnUzoka/portzone-nx) shows for aw-nx, our own art: [THIRD_PARTY.md](THIRD_PARTY.md)) was never in the repository, so the launcher (`aw-nx.nro`, `aw-nx2.nro`) and the programs (`aw.nro`, `awmp.nro`, `awmp17.nro`) were built with the default icon unless you made one yourself. All of them now take it, on the Switch and the Switch 2 (`switch/cmake/nro_icon.cmake`), and a build without it stops at configure instead of falling back. `switch/build.sh`, `switch/setup.sh` (so the online builder too), `switch/windows/build.ps1` and the release and Switch workflows then take the icon back out of the NRO's asset section and fail unless it is the one meant. `tools/nro_icon.py` writes the JPEG from `switch/icon-source.png` and does that check (`--nro`); `tests/nro_icon_test.py` runs in CI. `-Icon` (build.ps1) still gives the launcher a picture of your own.
 
 - **Achievements.** The game's call to say an achievement was earned (`XUserWriteAchievements`) is kept on the SD card in rexglue's form, where [PortZone](https://github.com/JohnUzoka/portzone-nx) lists a port's: `sdmc:/aw-nx/achievements/41560914.toml` (what you have earned), `names.toml` (all 50, in the game's eight languages, written from its own executable at each start) and the pictures. A popup (name and gamerscore) is drawn over the top middle of the picture for four seconds, with the console's own fonts. See [docs/achievements.md](docs/achievements.md). Checked on a Switch and on Windows by sending the runtime's message for one (`MW2_CONSOLE="100:achievement 194"`), not yet by playing to one.

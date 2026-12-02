@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 
 #ifdef MW2_HAVE_VULKAN
 
@@ -1369,6 +1370,16 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         PassTimesNoteDraw(lateZ, lateZ && !alphaTestOn && !control.AlphaToMask() && !program.kills &&
                                      !program.writesDepth && !program.writesMemory);
     }
+    // MW2_DRAW_REFUSE=<n>, a test in a diagnostics build: one draw in n finds
+    // no memory here, with its state noted as set and its command not yet
+    // queued, which is as part-made as a draw gets. vk::renderer::Draw skips
+    // it, and the draws after it are to come out as they do without.
+    if constexpr (diag::kOn)
+    {
+        static const uint64_t every = diag::Number("MW2_DRAW_REFUSE", 0);
+        static uint64_t made = 0;
+        if (every && ++made % every == 0) throw std::bad_alloc();
+    }
     gpu::detail::SetCurrentDrawStage("Draw_Record");
     vk::record::Joining(op);
     colourTarget->draws++;
@@ -1418,11 +1429,42 @@ void vk::renderer::Draw(const gpu::RegisterFile& r, const DrawCall& call)
     // again. It goes only where it alone leaves a draw no room, in a share
     // the draw is the first to copy into; so a draw is skipped only when a
     // share with nothing kept cannot hold it either.
+    //
+    // A draw that finds no memory for something of its own -- a pipeline, a
+    // copy, a texture's bytes -- is skipped rather than ending the game: on
+    // the Switch the heap is the guest's, the driver's and this runtime's at
+    // once, and an uncaught std::bad_alloc on this thread was a match's end
+    // (2 Dec). The commands recorded before it stay whole. What the draw had
+    // part-made when it stopped is not relied on: the state it may have
+    // noted as set without the command that sets it is set again by the
+    // next draw, as after a segment's boundary (CloseSegment), and the
+    // slot's kept vertex ranges -- two lists, which an insert into one and
+    // not the other leaves a range apart (KeptWindow) -- are none from here
+    // on and all go at the slot's next frame, as when a draw finds no room
+    // beside them. The texture cache keeps its own house: an upload is
+    // stored whole or not at all (UploadOne).
     for (;;)
     {
         const bool first = !g.recording || !g.arenaUsed;
         bool full = false;
-        DrawInSlot(r, call, full);
+        try
+        {
+            DrawInSlot(r, call, full);
+        }
+        catch (const std::bad_alloc&)
+        {
+            static uint64_t skipped = 0;
+            if (skipped++ % 1000 == 0)
+                LOGW("renderer: a draw found no memory and is skipped (%llu so far)",
+                     (unsigned long long)skipped);
+            g.bound = State::Bound{};
+            State::Slot& slot = g.slots[g.slot];
+            slot.keptStarts.clear();
+            slot.kept.clear();
+            slot.keptLet = State::Slot::Let::All;
+            Skip("no memory (std::bad_alloc)");
+            return;
+        }
         if (!full) return;
         State::Slot& slot = g.slots[g.slot];
         if (first && !slot.keptBytes) { Skip(kArenaFull); return; }
