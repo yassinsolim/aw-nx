@@ -177,6 +177,8 @@ walking to it.
 |---|---|
 | `MW2_DUMP_SHADERS=<dir>` | every distinct shader's microcode, for `tools/xenos_shader.py` and `translate-shader` |
 | `MW2_DUMP_TEXTURES=<dir>` | read by every build (see Drawing). With diagnostics, also: every distinct texture shape bound at a draw, each further mip level as `<key>_level<n>.png`, its fetch constant logged. `MW2_DUMP_TEXTURES_RAW=1` also writes the guest bytes; `MW2_DUMP_TEXTURES_AFTER=<seconds>` starts later, since a streamed texture is empty at its first bind |
+| `MW2_RECORD_STREAM=<file>` | records `MW2_RECORD_STREAM_FRAMES` swaps (120) of the command stream from `MW2_RECORD_STREAM_AFTER` seconds into the run (60), with the guest memory it reads, and ends the run; the title is slow while it lasts ([rendering.md](rendering.md#timing-the-ring-consumer)) |
+| `MW2_REPLAY_STREAM=<file>` | plays a recorded stream `MW2_REPLAY_PASSES` times (3) without starting the title, and ends the run; each pass logs the ring consumer's processor time in the stream, a frame and a draw. `MW2_REPLAY_CPU=<n>` holds the consumer to that processor |
 | end-of-run reports | packets by opcode, frame times, draws and presents per second, arena copies, draws per render target, texture and shader work |
 
 ## Drawing
@@ -287,6 +289,7 @@ walking to it.
 | switch | effect |
 |---|---|
 | `MW2_DUMP_FRAMES=<dir>` | finished frames as PNM, every `MW2_DUMP_FRAME_EVERY` frames (600); `MW2_DUMP_FRAMES_AFTER_SECONDS` starts later, `MW2_DUMP_WORLD_FRAMES=1` keeps only frames that drew the world |
+| `MW2_FRAME_HASHES=<file>` | a line for every finished frame: its number, what its pixels sign as, and whether it drew the world. Two replays of one recorded stream that draw the same write the same file. Every frame is read back and waited for |
 | `MW2_DUMP_TARGETS=1` | every colour surface beside the presented frame |
 | `MW2_DUMP_RESOLVES=1` | in each frame that is dumped, what every resolve copied out, in the frame's order and before the clear the resolve asks for (`frame_<n>_r<order>_<address>_<colour or depth>_tile<t>_pitch<p>_<samples>x`): which pass lost the picture, where the title's resolves clear what they read and the surfaces at the frame's end are empty (Black Ops III). The frame is submitted and waited for at each |
 | `F7` | with the window open: marks a flash in the log. `MW2_FLASH_FRAMES=<n>` keeps the last n frames and writes them at each mark into `MW2_FLASH_DIR` (`diagnosis/flashes`). `MW2_FLASH_HUNT=1` (or `MW2_FLASH_DRAWS=1`) also writes every draw of the kept frames as `draws_rNNNNNN.txt`; `MW2_FLASH_HUNT=1` makes the pad's Y a mark and logs every texture drawn empty. `MW2_MARK_EMPTY=1` paints those magenta. `MW2_FLASH_MARK_AT=<seconds>` makes a mark nobody pressed, and `MW2_FLASH_LONE=<percent>` one at every kept frame unlike both the frame before it and the frame after it over that share of the picture (6 finds a flat rectangle in one frame of several thousand; a muzzle flash and a cut of the camera are marked too). `tools/flash_hunt.sh` sets this up |

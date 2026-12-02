@@ -735,6 +735,34 @@ namespace vk::renderer::detail
         BeginFrame();
     }
 
+    // MW2_FRAME_HASHES=<file>: a line for every finished frame, its number,
+    // what its pixels sign as and whether it drew the world. Two runs over
+    // the same recorded stream (gpu/stream.h) are compared by it: frames
+    // that sign the same are the same to the bit.
+    std::FILE* FrameHashFile()
+    {
+        static std::FILE* const file = [] {
+            const char* path = diag::Text("MW2_FRAME_HASHES");
+            return path ? std::fopen(path, "w") : nullptr;
+        }();
+        return file;
+    }
+
+    uint64_t SignFrame(const uint8_t* bytes, size_t size)
+    {
+        uint64_t hash = 0x9E3779B97F4A7C15ull ^ size;
+        size_t at = 0;
+        for (; at + 8 <= size; at += 8)
+        {
+            uint64_t word;
+            std::memcpy(&word, bytes + at, 8);
+            hash = (hash ^ word) * 0x9E3779B97F4A7C15ull;
+            hash ^= hash >> 29;
+        }
+        for (; at < size; at++) hash = (hash ^ bytes[at]) * 0x100000001B3ull;
+        return hash;
+    }
+
     FrameReadBacks PlanReadBacks()
     {
         FrameReadBacks plan;
@@ -742,6 +770,7 @@ namespace vk::renderer::detail
         plan.dump = FrameDumpDirectory() && ((g.frames + 1) % FrameDumpEvery()) == 0 &&
                     FrameDumpDue();
         plan.keep = FlashFramesKept() > 0;
+        plan.hash = FrameHashFile() != nullptr;
         return plan;
     }
 
@@ -773,6 +802,12 @@ namespace vk::renderer::detail
         if (plan.Any() && g.readBackMapped)
             frame.assign(g.readBackMapped,
                          g.readBackMapped + size_t(g.presentWidth) * g.presentHeight * 4);
+        if (plan.hash && !frame.empty())
+        {
+            std::fprintf(FrameHashFile(), "%llu %016llx %d\n", (unsigned long long)g.frames,
+                         (unsigned long long)SignFrame(frame.data(), frame.size()), worldDrawn ? 1 : 0);
+            std::fflush(FrameHashFile());
+        }
 
         static const bool onlyWorld = diag::Flag("MW2_DUMP_WORLD_FRAMES");
         static const bool targetsToo = diag::Flag("MW2_DUMP_TARGETS");

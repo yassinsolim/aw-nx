@@ -1435,6 +1435,83 @@ The log says what was loaded, each file closed or dropped, and after a save
 by the driver". A report ends with the pipelines built and how many of them
 the driver compiled, which in a second run of the same level is none.
 
+## Timing the ring consumer
+
+Every draw of a frame is decoded and issued by one thread, the ring consumer,
+and what a draw costs it is what a weak phone's frame rate hangs on
+(mw3-recomp#23: 11.9 ms a frame against a 90 limit on a Snapdragon 8 Elite; on
+an AYN Thor the same scene, Modern Warfare 3's Survival on Resistance, 5.7 ms
+a frame and 1.1 microseconds a draw). Its timers (`MW2_TIME_RENDER`) add half
+again to the thread, so it is measured by sampling, and two builds are compared
+on a recorded stream (`runtime/gpu/stream.{h,cpp}`, diagnostics builds).
+
+**Recording** (`MW2_RECORD_STREAM=<file>`: from `MW2_RECORD_STREAM_AFTER`
+seconds into the run, `MW2_RECORD_STREAM_FRAMES` swaps, and the run ends). A
+run of the title is never the same twice, so the file holds what the consumer
+was given. First the command processor's state (the register file, the
+shaders loaded, the bin select and mask, the display's colour table), the live
+blocks of the physical arena and of the general heap, which
+`kernel::FromPhysical` answers from, and guest memory as it stood: the register
+aperture, the image, the bank up to its high water mark, and the blocks of the
+general heap that `FromPhysical` has answered with since the run began. Then,
+for every batch of the ring as the consumer took it: the 4 KB pages that
+differ from the recorder's copy, the heaps' blocks where they have changed,
+the copies the image pool asked for (`runtime/image_move.cpp`), and the batch's
+place in the ring. The ring and the indirect buffers are guest memory like the
+rest. The title has what a batch reads in place before it moves the write
+pointer past the batch, and the pages are looked at after the pointer is read,
+so they are at least as new as the batch needs. All of the bank is compared at
+every batch, which slows the title while it lasts (13 frames a second below).
+
+**Replay** (`MW2_REPLAY_STREAM=<file>`). The runtime starts as ever and loads
+the same executable, but the title is not entered and no blank is raised: the
+ring consumer writes the memory, installs the heaps' blocks and the
+processor's state, and executes the batches, `MW2_REPLAY_PASSES` times over
+(3). The pages go in through `gpu::watch::WillWrite`, so the texture cache,
+the kept vertex windows and the shader loads hear of them as they hear of the
+title's writes. Before each pass after the first, only the pages a pass wrote
+go back to what they were: memory the title did not write in the recording is
+not written in a replay either, and what the renderer keeps of it stays kept,
+as in play. A `WAIT_REG_MEM` nobody is there to satisfy is not waited for, and
+no interrupt is raised. Each pass says the consumer's thread's processor time
+inside the batches (its cycles on Windows, where a thread's time is counted in
+15.6 ms ticks), a frame and a draw; the first pass compiles and uploads.
+`MW2_REPLAY_CPU=<n>` holds the thread to one processor.
+
+**The same frames** (`MW2_FRAME_HASHES=<file>`, any run): a line for every
+finished frame with what the presented image's pixels sign as. Each frame is
+read back and waited for, so a timed run is made without it.
+
+Measured on Windows (an RTX 5080, `MW2_NO_SHADOW=1`, which sends vertex data
+the way a phone's goes): Modern Warfare 3, Survival on Resistance, 150 frames
+from 110 s into a scripted run, 589,588 draws in 193 batches; 477 MB of memory
+as it stood and 152,565 changed pages, a file of 1,005 MB, recorded in 11.5 s.
+Two replays by one build signed all 300 frames of two passes the same; 9 of a
+first pass's 150 frames differ from the second pass's, so builds are compared
+pass for pass. A pass after the first took the consumer 4.08 ms a frame, 1.04
+microseconds a draw at the least of three, and from 3.7 to 6.3 ms a frame
+across three runs with the PC's other threads busy: two builds are compared by
+the least of many passes, run in turn.
+
+What a replay is not. The recording is of a slowed title, its frames further
+apart in game time than in play. The changed pages are written by the
+consumer's own thread: that time is not counted, but it leaves the pages in
+the consumer's cache, where the title's writes come from another core. And the
+batches come back to back, with no limiter and no wait for the title.
+
+Where the time goes, from the scripted run sampled on Windows (the consumer's
+instruction pointer 2,000 times a second for 25 s; 31% of the samples were in
+`ntdll.dll`, taken for the thread asleep between batches) and from simpleperf
+on the Thor, which rank alike: `WriteIndices` first (9.8% of the thread on
+both), then the constants (`WriteConstants`, 7.7% on Windows), `DrawInSlot`
+(5.2%), the packet decode (`Execute` 4.3%, `WriteRegisters` 3.1%), and the
+textures of a draw (`TexturesFor` 3.5%, the look-up of a fetch constant's
+image 2.6%, `Upload` 2.1%). A frame of that scene copies 10 MB of indices,
+4.7 MB of vertex data and 4.4 MB of constants into the arena (4,942 draws),
+and no index is reused: each is rewritten with its draw's table entry in its
+high half (`EncodeIndices16`), which is what lets a run of draws be one
+hardware draw.
+
 ## Not implemented
 
 - Resolve write-back: the CPU cannot read resolved pixels from guest memory.

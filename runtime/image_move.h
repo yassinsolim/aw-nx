@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 // MW2's streamed-image pool and the copies it has the GPU make (image_move.cpp).
 namespace imagepool
@@ -21,6 +22,21 @@ namespace imagepool
     // screen empty.
     void DescribeMovesAround(uint32_t physicalAddress, uint32_t size, uint64_t frames,
                              char* out, size_t bytes);
+
+    // For a recorded command stream (gpu/stream.h). The copies are asked for
+    // by the title, which a replay has not got: a recording keeps each one
+    // queued while it is on (TakeAsked: those since the last call, in order,
+    // with how many frames the title was ahead of the parse's `parsedFrames`
+    // when it asked), and a replay queues it again at the same place in the
+    // stream (Queue), where its draw then makes it.
+    struct AskedCopy
+    {
+        uint32_t destination, source, size, streamConstant, drawsLeft, striped;
+        int32_t framesAhead;
+    };
+    void Record(bool on);
+    void TakeAsked(std::vector<AskedCopy>& out, uint64_t parsedFrames);
+    void Queue(const AskedCopy& copy, uint64_t parsedFrames);
 
     void Report();
 }
