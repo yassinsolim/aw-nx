@@ -61,6 +61,13 @@ namespace horizon
     // Not on the Switch 2, whose driver is not wrapped.
     uint64_t DriverMemory(uint64_t* most = nullptr);
 
+    // What NVK keeps of the memory given back to it, to hand out again at the
+    // same size (its cache of backing stores, up to 128 MB, which
+    // DriverMemory does not count); and that, back to the heap now, with
+    // what it held. Zero before the driver's first allocation.
+    uint64_t DriverCache();
+    uint64_t TrimDriverCache();
+
     // The threads platform::StartThread has running, their stacks, and what a
     // start needs that may run out: malloc's largest piece, room in the stack
     // region, the system's thread limit. Logged with `why`.

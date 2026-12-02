@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 
 #ifdef MW2_HAVE_VULKAN
 
@@ -1418,11 +1419,29 @@ void vk::renderer::Draw(const gpu::RegisterFile& r, const DrawCall& call)
     // again. It goes only where it alone leaves a draw no room, in a share
     // the draw is the first to copy into; so a draw is skipped only when a
     // share with nothing kept cannot hold it either.
+    //
+    // A draw that finds no memory for something of its own -- a pipeline, a
+    // copy, a texture's bytes -- is skipped rather than ending the game: on
+    // the Switch the heap is the guest's, the driver's and this runtime's at
+    // once, and an uncaught std::bad_alloc on this thread was a match's end
+    // (2 Dec). The commands recorded before it stay whole.
     for (;;)
     {
         const bool first = !g.recording || !g.arenaUsed;
         bool full = false;
-        DrawInSlot(r, call, full);
+        try
+        {
+            DrawInSlot(r, call, full);
+        }
+        catch (const std::bad_alloc&)
+        {
+            static uint64_t skipped = 0;
+            if (skipped++ % 1000 == 0)
+                LOGW("renderer: a draw found no memory and is skipped (%llu so far)",
+                     (unsigned long long)skipped);
+            Skip("no memory (std::bad_alloc)");
+            return;
+        }
         if (!full) return;
         State::Slot& slot = g.slots[g.slot];
         if (first && !slot.keptBytes) { Skip(kArenaFull); return; }

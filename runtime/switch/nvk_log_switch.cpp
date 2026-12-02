@@ -16,6 +16,8 @@
 // And what device memory the driver holds (nouveau_horizon_device_account_
 // alloc / _free, around every memory of its own out of the heap): the texture
 // cache says it when a texture's memory cannot be had (horizon::DriverMemory).
+// The device those calls name is kept, for what the driver's cache of freed
+// memory holds and to empty it (horizon::DriverCache, TrimDriverCache).
 #if !defined(__SWITCH2__)
 #include "../crash.h"
 #include "../hang_marks.h"
@@ -45,6 +47,8 @@ extern "C"
     void __real_nouveau_horizon_device_account_free(void* device, uint64_t size);
     uint64_t nouveau_horizon_va_get_addr(nouveau_horizon_va* va);
     uint64_t nouveau_horizon_va_get_size(nouveau_horizon_va* va);
+    void nouveau_horizon_device_get_debug_stats(void* device, void* stats);
+    void nouveau_horizon_device_bo_cache_trim(void* device);
 }
 
 extern "C" char _start[];
@@ -58,6 +62,33 @@ std::atomic<uint64_t> g_nvkTag{ 0 };
 namespace
 {
     std::atomic<uint64_t> g_driverBytes{ 0 }, g_driverMost{ 0 };
+    std::atomic<void*> g_device{ nullptr };
+
+    // nouveau_horizon.h's struct nouveau_horizon_device_debug_stats at Mesa
+    // 1a8c1a66d6f (switch/build_mesa.sh; the patch leaves it as it is), for
+    // its last five words. Kept inside room to spare: a longer struct would
+    // write past it.
+    struct DebugStats
+    {
+        uint64_t memoryCreateCalls, memoryCreateFailures, memoryImportCalls, memoryImportFailures;
+        uint64_t nativeMemoriesLive, nativeMemoriesPeak, nativeLiveBySize[5], nativeCreatedBySize[5];
+        uint64_t memoryWrappersLive, memoryWrappersPeak;
+        uint64_t vaCreateCalls, vaCreateFailures, vasLive, vasPeak, vaBindCalls, vaBindFailures;
+        uint64_t mappingsLive, mappingsPeak;
+        uint64_t fenceWaitCalls, fenceWaitTimeouts, fenceWaitFailures, fenceWaitNs, fenceWaitMaxNs;
+        uint64_t cacheToGpuCalls, cacheToGpuBytes, cacheToGpuNs, cacheToGpuMaxNs;
+        uint64_t cacheFromGpuCalls, cacheFromGpuBytes, cacheFromGpuNs, cacheFromGpuMaxNs;
+        uint32_t zbcActiveSlotMask, zbcSlotDisableMask, zbcQueriedSlot;
+        bool zbcEnabled;
+        uint64_t zbcGeneration, zbcQueryCalls, zbcQueryFailures, zbcStateChanges, zbcRefreshCalls, zbcPrograms,
+            zbcAddFailures;
+        uint64_t boCacheHits, boCacheMisses, boCacheEvictions, boCacheHeld, boCacheEntries;
+    };
+    union DebugStatsRoom
+    {
+        DebugStats stats;
+        uint8_t room[1024];
+    };
 }
 
 uint64_t horizon::DriverMemory(uint64_t* most)
@@ -66,8 +97,27 @@ uint64_t horizon::DriverMemory(uint64_t* most)
     return g_driverBytes.load(std::memory_order_relaxed);
 }
 
+uint64_t horizon::DriverCache()
+{
+    void* device = g_device.load(std::memory_order_acquire);
+    if (!device) return 0;
+    DebugStatsRoom stats{};
+    nouveau_horizon_device_get_debug_stats(device, &stats);
+    return stats.stats.boCacheHeld;
+}
+
+uint64_t horizon::TrimDriverCache()
+{
+    void* device = g_device.load(std::memory_order_acquire);
+    if (!device) return 0;
+    const uint64_t held = DriverCache();
+    if (held) nouveau_horizon_device_bo_cache_trim(device);
+    return held;
+}
+
 extern "C" void __wrap_nouveau_horizon_device_account_alloc(void* device, uint64_t size)
 {
+    if (!g_device.load(std::memory_order_relaxed)) g_device.store(device, std::memory_order_release);
     const uint64_t now = g_driverBytes.fetch_add(size, std::memory_order_relaxed) + size;
     uint64_t most = g_driverMost.load(std::memory_order_relaxed);
     while (now > most && !g_driverMost.compare_exchange_weak(most, now, std::memory_order_relaxed)) {}
