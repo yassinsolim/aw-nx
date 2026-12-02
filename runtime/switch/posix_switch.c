@@ -90,6 +90,7 @@ struct __pthread_t
 };
 
 void __libnx_free(void* p);
+void horizon_StackFinished(void* stack);   // platform_switch.cpp: a pooled stack free again
 
 // libnx leaves detaching out, so newlib's pthread_detach -- std::thread::detach
 // with it -- fails with ENOSYS and the C++ runtime throws. A detached thread is
@@ -111,8 +112,12 @@ static void CollectFinished(void)
         struct __pthread_t* t = g_detached[i];
         if (R_SUCCEEDED(svcWaitSynchronizationSingle(t->thr.handle, 0)))
         {
+            // A stack platform::StartThread gave it goes back to its pool,
+            // once threadClose has unmapped the thread's view of it.
+            void* stack = t->thr.owns_stack_mem ? NULL : t->thr.stack_mem;
             threadClose(&t->thr);
             __libnx_free(t);
+            if (stack) horizon_StackFinished(stack);
         }
         else g_detached[kept++] = t;
     }
