@@ -1,8 +1,8 @@
 // The title's presence line (presence.h).
 #include "presence.h"
-#include "guest.h"
 #include "log.h"
-#include "title.h"
+#include "xdbf.h"
+#include "kernel/kernel.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -10,7 +10,7 @@
 #include <mutex>
 #include <vector>
 
-#if defined(MW2_SCREENS) && defined(T_DATA_Spa)
+#if defined(MW2_SCREENS)
 #include <zlib.h>
 #endif
 
@@ -90,45 +90,38 @@ namespace
 
     uint32_t Be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 
-    // The XLAST's text: an XDBF whose metadata entry XSRC holds its name, then
+    // The XLAST's text: the SPA's metadata entry XSRC holds its name, then
     // its size, then gzip.
     std::string Xlast()
     {
-#if defined(MW2_SCREENS) && defined(T_DATA_Spa)
-        const uint8_t* spa = GuestPtr<uint8_t>(T_DATA_Spa);
-        const uint32_t size = T_DATA_SpaSize;
-        if (!spa || std::memcmp(spa, "XDBF", 4) != 0) return {};
-        const uint32_t entriesMax = Be32(spa + 8), entries = Be32(spa + 12), freeMax = Be32(spa + 16);
-        const size_t base = 24 + size_t(entriesMax) * 18 + size_t(freeMax) * 8;
-        for (uint32_t i = 0; i < entries && 24 + (i + 1) * 18 <= size; i++)
-        {
-            const uint8_t* entry = spa + 24 + i * 18;
-            const uint16_t space = uint16_t(entry[0] << 8 | entry[1]);
-            if (space != 1 || std::memcmp(entry + 6, "XSRC", 4) != 0 || Be32(entry + 2) != 0) continue;
-            const size_t at = base + Be32(entry + 10), length = Be32(entry + 14);
-            if (at + length > size || length < 16) return {};
-            const uint8_t* section = spa + at;
-            const size_t name = Be32(section + 12);
-            if (16 + name + 8 > length) return {};
-            const uint32_t plain = Be32(section + 16 + name), packed = Be32(section + 20 + name);
-            if (24 + name + packed > length) return {};
-            std::vector<uint8_t> xml(plain);
-            z_stream stream{};
-            if (inflateInit2(&stream, 16 + MAX_WBITS) != Z_OK) return {};
-            stream.next_in = const_cast<uint8_t*>(section + 24 + name);
-            stream.avail_in = packed;
-            stream.next_out = xml.data();
-            stream.avail_out = plain;
-            const int result = inflate(&stream, Z_FINISH);
-            const bool whole = stream.total_out == plain;
-            inflateEnd(&stream);
-            if (result != Z_STREAM_END || !whole) return {};
-            // UTF-16, little-endian, after its byte order mark if it has one.
-            const size_t skip = plain >= 2 && xml[0] == 0xFF && xml[1] == 0xFE ? 2 : 0;
-            return Utf8(xml.data() + skip, plain - skip);
-        }
-#endif
+#if defined(MW2_SCREENS)
+        uint32_t size = 0;
+        const xdbf::Database spa(kernel::Spa(size), size);
+        const xdbf::Bytes found = spa.Entry(xdbf::kMetadata, 0x58535243);   // "XSRC"
+        const uint8_t* section = found.data;
+        const size_t length = found.size;
+        if (!section || length < 16) return {};
+        const size_t name = Be32(section + 12);
+        if (16 + name + 8 > length) return {};
+        const uint32_t plain = Be32(section + 16 + name), packed = Be32(section + 20 + name);
+        if (24 + name + packed > length) return {};
+        std::vector<uint8_t> xml(plain);
+        z_stream stream{};
+        if (inflateInit2(&stream, 16 + MAX_WBITS) != Z_OK) return {};
+        stream.next_in = const_cast<uint8_t*>(section + 24 + name);
+        stream.avail_in = packed;
+        stream.next_out = xml.data();
+        stream.avail_out = plain;
+        const int result = inflate(&stream, Z_FINISH);
+        const bool whole = stream.total_out == plain;
+        inflateEnd(&stream);
+        if (result != Z_STREAM_END || !whole) return {};
+        // UTF-16, little-endian, after its byte order mark if it has one.
+        const size_t skip = plain >= 2 && xml[0] == 0xFF && xml[1] == 0xFE ? 2 : 0;
+        return Utf8(xml.data() + skip, plain - skip);
+#else
         return {};
+#endif
     }
 
     void LoadLocked()

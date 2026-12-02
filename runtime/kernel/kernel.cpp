@@ -84,6 +84,36 @@ namespace
 
     uint32_t g_executableXexHeader = 0;
 
+    // The title's SPA in the loaded image (kernel::Spa).
+    const uint8_t* g_spa = nullptr;
+    uint32_t g_spaSize = 0;
+
+    // The resource the XEX header names by the title ID, where its first
+    // bytes are an XDBF's. Every title's executable carries one; a flat-PE
+    // run has no header to name it.
+    void FindSpa(const std::vector<uint8_t>& xexHeader)
+    {
+        char name[9];
+        std::snprintf(name, sizeof name, "%08X", unsigned(T_TITLE_ID));
+        uint32_t address = 0, size = 0;
+        if (!kernel::xex::FindResource(xexHeader.data(), xexHeader.size(), name, address, size))
+        {
+            if (!xexHeader.empty()) LOGI("the executable has no resource %s, the title's SPA", name);
+            return;
+        }
+        // Read only inside the image, which is all that is mapped of it.
+        const bool inImage = address >= PPC_IMAGE_BASE && uint64_t(address) + size <= uint64_t(PPC_IMAGE_BASE) + PPC_IMAGE_SIZE;
+        const uint8_t* spa = guest::Base() + address;
+        if (size < 4 || !inImage || std::memcmp(spa, "XDBF", 4) != 0)
+        {
+            LOGW("the executable's resource %s at %08X (%u bytes) is not an XDBF in its image", name, address, size);
+            return;
+        }
+        g_spa = spa;
+        g_spaSize = size;
+        LOGI("the title's SPA: resource %s at %08X, %u bytes", name, address, size);
+    }
+
 #if defined(MW3_TITLE)
     void InstallExecutableModuleHandle(const std::vector<uint8_t>& xexHeader)
     {
@@ -287,9 +317,8 @@ void kernel::Initialise(const std::filesystem::path& gameRoot, const std::vector
     InstallDebugMonitorData();
 #if defined(MW3_TITLE)
     InstallExecutableModuleHandle(xexHeader);
-#else
-    (void)xexHeader;
 #endif
+    FindSpa(xexHeader);
 #if defined(AW_TITLE) || defined(BO3_TITLE)
     InstallKernelVariables();
 #endif
@@ -302,6 +331,12 @@ void kernel::Initialise(const std::filesystem::path& gameRoot, const std::vector
 }
 
 const std::filesystem::path& kernel::GameRoot() { return g_gameRoot; }
+
+const uint8_t* kernel::Spa(uint32_t& size)
+{
+    size = g_spaSize;
+    return g_spa;
+}
 
 uint32_t kernel::AllocateGuest(uint32_t size, uint32_t alignment) { return g_heap.Alloc(size, alignment); }
 uint32_t kernel::AllocatePhysical(uint32_t size, uint32_t alignment) { return g_phys.Alloc(size, alignment); }

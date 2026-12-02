@@ -28,6 +28,11 @@ namespace kernel
     void Initialise(const std::filesystem::path& gameRoot,
                     const std::vector<uint8_t>& xexHeader = {});
     const std::filesystem::path& GameRoot();
+    // The title's SPA (xdbf.h): its executable's resource named by its title
+    // ID, where it lies in the loaded image, found as the kernel starts. Null
+    // for an executable without one, or a run with no XEX header (a flat-PE
+    // development run).
+    const uint8_t* Spa(uint32_t& size);
 
     uint32_t AllocateGuest(uint32_t size, uint32_t alignment = 16);
     uint32_t AllocatePhysical(uint32_t size, uint32_t alignment = 4096);

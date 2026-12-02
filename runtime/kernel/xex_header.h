@@ -2,6 +2,8 @@
 
 #include "../guest.h"
 
+#include <cctype>
+#include <cstddef>
 #include <cstdint>
 
 namespace kernel::xex
@@ -61,5 +63,42 @@ namespace kernel::xex
             }
         }
         return 0;
+    }
+
+    // One of the image's resources (XEX_HEADER_RESOURCE_INFO, key 0x2FF): its
+    // address in the loaded image and its size, by its eight-letter name,
+    // compared without regard to case (a title's SPA is named by its title ID
+    // in hexadecimal). `header` is the XEX2 header as the file has it, `size`
+    // its bytes. False where it has no resource of that name.
+    inline bool FindResource(const uint8_t* header, size_t size, const char* name, uint32_t& address,
+                             uint32_t& length)
+    {
+        constexpr uint32_t kResourceInfo = 0x2FF;
+        constexpr size_t kHeaderFixedSize = 0x18, kResource = 16;
+        auto be32 = [&](size_t at) {
+            return uint32_t(header[at]) << 24 | uint32_t(header[at + 1]) << 16 | uint32_t(header[at + 2]) << 8 |
+                   header[at + 3];
+        };
+        if (!header || size < kHeaderFixedSize || be32(0) != 0x58455832) return false;   // "XEX2"
+        const uint32_t count = be32(20);
+        for (size_t i = 0; i < count && kHeaderFixedSize + (i + 1) * 8 <= size; i++)
+        {
+            if (be32(kHeaderFixedSize + i * 8) != kResourceInfo) continue;
+            const size_t info = be32(kHeaderFixedSize + i * 8 + 4);
+            if (info + 4 > size) return false;
+            const size_t end = info + be32(info);
+            for (size_t at = info + 4; at + kResource <= end && at + kResource <= size; at += kResource)
+            {
+                bool same = true;
+                for (size_t c = 0; c < 8 && same; c++)
+                    same = std::toupper(uint8_t(header[at + c])) == std::toupper(uint8_t(name[c]));
+                if (!same) continue;
+                address = be32(at + 8);
+                length = be32(at + 12);
+                return true;
+            }
+            return false;
+        }
+        return false;
     }
 }

@@ -183,6 +183,7 @@ if(NOT EXISTS "${VULKAN_INCLUDE}/vulkan/vulkan.h")
 endif()
 target_include_directories(aw_nx PRIVATE
     "${ROOT}/runtime"
+    "${ROOT}/third_party/stb"
     "${PPC_DIR}"
     "${SIMDE_DIR}" "${SIMDE_DIR}/simde"
     "${CMAKE_BINARY_DIR}/generated"

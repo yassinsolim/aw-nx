@@ -11,9 +11,11 @@
 #include "../../guide.h"
 #include "../../signin.h"
 #include "../../render_size.h"
+#include "../../toast.h"
 #include "backdrop.h"
 #include "hud.h"
 #include "sharpen.h"
+#include "toast_draw.h"
 
 #if !defined(MW2_HAVE_VULKAN) || (!defined(MW2_USE_SDL) && !defined(MW2_ANDROID) && !defined(MW2_SWITCH))
 // Without a loader or a window system there is nothing to present to; the rest
@@ -711,8 +713,9 @@ namespace
         {
             // Nothing waits on a present of the old one once it is gone.
             std::unique_lock life(g.swapchainLife);
-            // The sharpening's views of the old one's images go before them.
+            // The sharpening's and the popup's views of the old one's images go before them.
             vk::sharpen::ForgetTargets();
+            vk::toast_draw::ForgetTargets();
             if (old) vkDestroySwapchainKHR(g.device, old, nullptr);
             g.swapchain = ok ? made : VK_NULL_HANDLE;
             std::lock_guard waiting(g.waitLock);
@@ -1222,6 +1225,29 @@ namespace
                        target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
     }
 
+    // The achievement popup up now (toast.h) over the top of the frame, and
+    // the picture's height, which the next popup is drawn for.
+    void DrawToast(const Frame& frame, VkImage target, VkOffset3D frameFrom, VkOffset3D frameTo)
+    {
+        const bool framed = frameTo.x > frameFrom.x && frameTo.y > frameFrom.y;
+        toast::SetWindowHeight(framed ? uint32_t(frameTo.y - frameFrom.y) : g.extent.height);
+        vk::toast_draw::Draw draw{};
+        draw.device = g.device;
+        draw.physical = g.physical;
+        draw.commands = frame.commands;
+        draw.slot = g.frameIndex;
+        draw.target = target;
+        draw.targetFormat = g.swapchainFormat;
+        draw.extent = g.extent;
+        draw.frameFrom = { frameFrom.x, frameFrom.y };
+        draw.frameTo = { frameTo.x, frameTo.y };
+        draw.settle = [&] {
+            for (const Frame& other : g.frames)
+                if (&other != &frame) vkWaitForFences(g.device, 1, &other.inFlight, VK_TRUE, UINT64_MAX);
+        };
+        vk::toast_draw::Record(draw);
+    }
+
 #ifdef MW2_ANDROID
     // Where the display paces the title (frame_rate.h): whether the presenter
     // hands the swapchain one frame for each blank the Choreographer
@@ -1398,6 +1424,7 @@ namespace
             vkCmdClearColorImage(frame.commands, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &colour, 1, &range);
         }
         DrawOverlay(frame, image, shown, frameFrom, frameTo);
+        DrawToast(frame, image, frameFrom, frameTo);
         if (vk::hud::On())
         {
             vk::hud::Shown(shown.serial);
@@ -1516,6 +1543,7 @@ namespace
             vkDeviceWaitIdle(g.device);
             vk::backdrop::Destroy();
             vk::sharpen::Destroy();
+            vk::toast_draw::Destroy();
             vk::hud::Destroy(g.device);
             DestroyOverlay();
             for (auto& frame : g.frames)
