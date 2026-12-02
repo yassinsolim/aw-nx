@@ -7,6 +7,25 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **Closing AW from the HOME menu takes a few seconds, not most of the 15 the
+  system allows.** The game holds the close to write its caches and its end
+  reports, and the system ends the process 15 seconds after it asked. On
+  2 Dec eleven closes after a match took 7.6 to 14.0 s, and one ran over: no
+  end reports, no exit.txt, and the HOME menu's "The software was closed
+  because an error occurred." 3.3 to 7.4 s of each went on destroying the
+  renderer's objects, the texture cache, the Vulkan device and the instance,
+  which the system takes back by itself when a process ends, and that came
+  before the reports. A close from the HOME menu now stops the threads that
+  draw, writes the shader list and the pipeline cache, prints the end reports,
+  writes exit.txt and ends the process with everything else as it stands, and
+  the log says what each step took (`closing: N ms after the system asked:
+  ...`). The pipeline cache is still written only when it holds more than its
+  file, and no longer when the card could not be done in what the system
+  leaves (a cache over about 375 MB; `pipeline_cache_rules.h`). Quit from the
+  game's own menu, the PC and Android are as they were; the Switch 2 already
+  closed at once. `runtime/main.cpp` (`crash::RequestClose`),
+  `runtime/gpu/gpu.cpp` (`gpu::StopForClose`). Not yet run on a console.
+
 - **When the Switch's memory runs short in a long match, textures are no longer
   black for the rest of the session and the game no longer ends on it.** In a
   ten-minute match (Retreat, six bots, the console's own clocks) the heap, which

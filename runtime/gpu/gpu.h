@@ -11,6 +11,20 @@ namespace gpu
 {
     void Initialise();
     void Shutdown();
+#ifdef MW2_SWITCH
+    // The Switch's close from the HOME menu (crash::RequestClose): the threads
+    // that draw are stopped, the run's last lines are logged and the shader
+    // list and the pipeline cache are written, and nothing is destroyed. The
+    // system takes the device, its memory and the GPU's channel back with
+    // the process, and has it ended 15 seconds after it asked,
+    // `closeAskedMsAgo` ms ago. What each step took, in milliseconds, for
+    // the log's line.
+    struct CloseTimes
+    {
+        uint32_t consumer = 0, presenter = 0, renderer = 0, shaderList = 0, pipelineCache = 0;
+    };
+    CloseTimes StopForClose(uint32_t closeAskedMsAgo);
+#endif
 
     // The Vd* kernel imports funnel here.
     void SetRingBuffer(uint32_t basePhysical, uint32_t sizeLog2);

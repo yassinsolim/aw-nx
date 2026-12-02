@@ -518,8 +518,10 @@ Diagnostics on the Switch (all in [docs/switches.md](docs/switches.md)):
   and the 2 MB shader list took 8 s to write in thousands of `fwrite`s. It now
   takes about 0.1 s as one. The game holds the HOME menu's close
   (`appletLockExit`) for its caches to be written, and the system kills it
-  15 s on. The driver's 140 MB pipeline cache is written only once it has
-  grown by 8 MB, or as the game closes.
+  15 s on: the close writes the shader list, the pipeline cache and the end
+  reports and ends the process without destroying anything
+  (`crash::RequestClose`). The driver's 140 MB pipeline cache is written only
+  once it has grown by 8 MB, or as the game closes.
 - The heartbeat (`MW2_HEARTBEAT`) logs the heap's free megabytes; the process
   takes all its memory at the start, so that is the figure to watch.
 - libnx has no `pthread_detach`. `runtime/switch/posix_switch.c` supplies one

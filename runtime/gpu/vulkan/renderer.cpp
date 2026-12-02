@@ -769,6 +769,40 @@ void vk::renderer::Shutdown()
     steps.Done("destroying the rest");
 }
 
+#ifdef MW2_SWITCH
+void vk::renderer::StopForClose(uint32_t& threadsMs, uint32_t& shaderListMs)
+{
+    threadsMs = shaderListMs = 0;
+    if (!g.device) return;
+    using Clock = std::chrono::steady_clock;
+    const auto since = [](Clock::time_point from) {
+        return uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count());
+    };
+    const Clock::time_point began = Clock::now();
+    g.ready = false;
+    // Shutdown's order, up to the first thing it destroys. The shader workers
+    // and the optimiser run under every other thread's priority, and waiting
+    // for them to be given a core was 0.4 to 1.7 s of a close: they hand
+    // their work over under a lock (renderer_libraries.cpp) and write no
+    // file, so they are told to stop and left.
+    LeavePreparing();
+    vk::record::Stop();
+    StopWarmupScheduler();
+    vkDeviceWaitIdle(g.device);
+    vk::gpu_time::Stop();
+    StopPassTimes();
+    SceneReport();
+    threadsMs = since(began);
+    // The saver's thread has stopped (StopWarmupScheduler): the list is
+    // written here, whole, as SaveCachesAtEnd writes it.
+    const Clock::time_point list = Clock::now();
+    WriteShaderCache();
+    shaderListMs = since(list);
+    // For the report, which Shutdown's destroys otherwise come before.
+    SummariseTargets();
+}
+#endif
+
 bool vk::renderer::Ready() { return g.ready; }
 
 void vk::renderer::Idle() { vk::record::Flush(); }

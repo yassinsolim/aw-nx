@@ -1645,7 +1645,9 @@ namespace
         return size_t(kilobytes) << 10;
     }
 
-    void SaveCache(bool last = false)
+    // `closing`: when the system asked the game to close (the Switch's HOME
+    // menu), for a write that has to be done in what is left of its 15 s.
+    void SaveCache(bool last = false, const std::chrono::steady_clock::time_point* closing = nullptr)
     {
         // A Mali under a driver older than r38 keeps it within the run only
         // (CreateCache).
@@ -1681,6 +1683,20 @@ namespace
             const bool due = last || closes || (now - written >= CacheWriteEvery() && grown);
             if (size != g.cacheSavedBytes && due)
             {
+                if (closing)
+                {
+                    const uint64_t gone = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - *closing).count());
+                    if (!cache_rules::WriteFitsTheClose(size, gone))
+                    {
+                        LOGW("pipeline: %zu KB of pipeline cache are not written: %llu ms of the close's 15 s are"
+                             " gone and the card would not be done in time; what was compiled since its file was"
+                             " written (%zu KB) is built again at the next start",
+                             size / 1024, (unsigned long long)gone,
+                             (size > g.cacheSavedBytes ? size - g.cacheSavedBytes : 0) / 1024);
+                        return;
+                    }
+                }
                 got = size;
                 // The copy is as large as the cache, 48 MB a level in on the
                 // Switch; with no room for it the save waits for the next one
@@ -2054,6 +2070,13 @@ std::mutex& vk::pipeline::QueueMutex() { static std::mutex m; return m; }
 void*    vk::pipeline::SetLayout(uint32_t set) { return set < 3 ? g.sets[set] : nullptr; }
 void*    vk::pipeline::Layout() { return g.layout; }
 void     vk::pipeline::SaveCache() { ::SaveCache(); }
+#ifdef MW2_SWITCH
+void     vk::pipeline::SaveCacheAtEnd(uint32_t closeAskedMsAgo)
+{
+    const auto asked = std::chrono::steady_clock::now() - std::chrono::milliseconds(closeAskedMsAgo);
+    ::SaveCache(true, &asked);
+}
+#endif
 bool     vk::pipeline::OneCreation() { return g.oneCreation; }
 
 int vk::pipeline::CreateGraphicsPipeline(const void* createInfo, void* pipeline, int* fromCache)

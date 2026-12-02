@@ -200,6 +200,15 @@ namespace vk::pipeline
     // cache to itself.
     int CreateGraphicsPipeline(const void* createInfo, void* pipeline, int* fromCache = nullptr);
     void SaveCache();
+#ifdef MW2_SWITCH
+    // The cache as the run leaves it at the HOME menu's close, the system
+    // having asked `closeAskedMsAgo` ms ago: written whatever SaveCache's
+    // waits say (it is still only written when it holds more than its file),
+    // with the index and the log's line, as Shutdown writes it before it
+    // destroys -- unless the card could not be done in what the system
+    // leaves (pipeline_cache_rules.h, WriteFitsTheClose).
+    void SaveCacheAtEnd(uint32_t closeAskedMsAgo);
+#endif
     // Whether the driver is given one creation at a time (a phone's, unless
     // it is Turnip): threads compiling side by side then only wait in turn.
     bool OneCreation();

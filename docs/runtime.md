@@ -111,7 +111,9 @@ stack and a thread block, and enters the XEX entry point (`T_ENTRY_POINT` in
 `title.h`). The guest never returns in practice. A run ends through
 `crash::RequestExit` (the window closed, a run deadline), through a fault, or
 when the title calls `HalReturnToFirmware`; the first two print the same
-end-of-run reports.
+end-of-run reports. On the Switch the HOME menu's Close Software ends it
+through `crash::RequestClose`: the same writes and reports, and nothing
+destroyed, because the system ends the process 15 seconds after it asked.
 
 ## r13, the KPCR and thread ids
 

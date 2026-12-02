@@ -390,6 +390,40 @@ void gpu::Shutdown()
     vk::Stop();
 }
 
+#ifdef MW2_SWITCH
+gpu::CloseTimes gpu::StopForClose(uint32_t closeAskedMsAgo)
+{
+    CloseTimes took;
+    if (!g.running.exchange(false)) return took;
+    using Clock = std::chrono::steady_clock;
+    const Clock::time_point began = Clock::now();
+    Clock::time_point from = began;
+    const auto step = [&from] {
+        const Clock::time_point now = Clock::now();
+        const uint32_t ms = uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(now - from).count());
+        from = now;
+        return ms;
+    };
+    // Not the watch (WatchFrames): it sleeps half a second at a time, which
+    // was the first half second of every close, reads counters only, and
+    // ends at its next look.
+    if (g.vblank.joinable()) g.vblank.join();
+    if (g.worker.joinable()) g.worker.join();
+    took.consumer = step();
+    vk::StopPresenting();
+    took.presenter = step();
+    vk::renderer::StopForClose(took.renderer, took.shaderList);
+    from = Clock::now();
+    vk::pipeline::SaveCacheAtEnd(closeAskedMsAgo + uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+        from - began).count()));
+    took.pipelineCache = step();
+    // Not vk::textures::Shutdown, vk::pipeline::Shutdown or vk::Stop: they
+    // write nothing but the cache above, and what they destroy the system
+    // takes back with the process.
+    return took;
+}
+#endif
+
 bool gpu::Consuming() { return g.running.load(std::memory_order_relaxed) && g.ring.mask; }
 
 void gpu::SetRingBuffer(uint32_t basePhysical, uint32_t sizeLog2)

@@ -68,12 +68,17 @@ static void ReportAll()
 
 void crash::OnFault() { ReportAll(); }
 
+namespace
+{
+    // One exit, whichever way it is asked for first.
+    std::atomic<bool> g_exitAsked{ false };
+}
+
 // One shutdown however it is asked for, and on a thread of its own: the caller
 // may be the window thread, which stopping the presenter has to join.
 void crash::RequestExit(const char* why)
 {
-    static std::atomic<bool> asked{ false };
-    if (asked.exchange(true)) return;
+    if (g_exitAsked.exchange(true)) return;
     std::thread([why] {
         LOGI("--------------------------------------------------");
         LOGI("exiting: %s", why);
@@ -86,6 +91,48 @@ void crash::RequestExit(const char* why)
         _exit(0);
     }).detach();
 }
+
+#ifdef MW2_SWITCH
+extern "C" void aw_nx_report_exit(const char* how, int code);
+
+// The same on a thread of its own, with gpu::StopForClose where RequestExit
+// has gpu::Shutdown: nothing is destroyed. What reaches the card is what
+// RequestExit writes, in its order -- the shader list, the pipeline cache,
+// the end reports, exit.txt (written here so that its time is in the line;
+// _exit's own call then finds it written) -- and the line says what each
+// took. The title's saves and the achievements' files are written whole as
+// the title asks for them (kernel/durable.cpp), by neither path.
+void crash::RequestClose(const char* why)
+{
+    if (g_exitAsked.exchange(true)) return;
+    std::thread([why] {
+        using Clock = std::chrono::steady_clock;
+        const Clock::time_point asked = Clock::now();
+        const auto since = [](Clock::time_point from) {
+            return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count();
+        };
+        LOGI("--------------------------------------------------");
+        LOGI("exiting: %s", why);
+        crash::StopHangMonitor();
+        stutters::Ending();
+        const gpu::CloseTimes took = gpu::StopForClose(uint32_t(since(asked)));
+        const Clock::time_point reports = Clock::now();
+        ReportAll();
+        const long long reported = since(reports);
+        install::StartNextTitle();
+        const Clock::time_point report = Clock::now();
+        aw_nx_report_exit("exit", 0);
+        LOGI("closing: %lld ms after the system asked: the ring's consumer stopped in %u ms, the presenter in %u,"
+             " the renderer's threads and the GPU's last work in %u, the shader list written in %u, the pipeline"
+             " cache in %u, the end reports in %lld, exit.txt in %lld; the renderer's objects, the device and the"
+             " instance are left for the system to take back",
+             since(asked), unsigned(took.consumer), unsigned(took.presenter), unsigned(took.renderer),
+             unsigned(took.shaderList), unsigned(took.pipelineCache), reported, since(report));
+        std::fflush(nullptr);
+        _exit(0);
+    }).detach();
+}
+#endif
 
 namespace
 {

@@ -19,6 +19,15 @@ namespace vk::renderer
 {
     bool Initialise();
     void Shutdown();
+#ifdef MW2_SWITCH
+    // Shutdown's first half and no more (gpu::StopForClose): the recorder,
+    // the pipeline threads and the cache saver stopped, the GPU's last work
+    // waited for, the run's own lines logged, the shader list written. The
+    // shader workers are told to stop and not waited for; no object goes
+    // but the two timers' query pools. The milliseconds the threads and the
+    // list took come back.
+    void StopForClose(uint32_t& threadsMs, uint32_t& shaderListMs);
+#endif
     bool Ready();
 
     // A player's start draws only with every shader of the game compiled
