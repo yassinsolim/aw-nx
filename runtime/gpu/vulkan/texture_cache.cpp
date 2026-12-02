@@ -292,6 +292,8 @@ namespace
         std::vector<StagingBuffer> overflow;
         // Uses in a row that wanted under a quarter of `staging` (BeginUploads).
         uint32_t quiet = 0;
+        // The frame it was last begun in, plus one: zero before its first use.
+        uint64_t begunIn = 0;
     };
     // A slot's staging buffer doubles when a segment overflows it, up to the
     // cap; past it a segment's excess has buffers of its own, freed at the
@@ -395,8 +397,17 @@ namespace
         std::map<uint64_t, uint32_t> samplerIndex;    // sampler key -> that index
         std::map<uint64_t, uint64_t> adopted;         // caller's key -> id
         std::map<uint64_t, Sampler> samplers;
-        // Images nothing names any more, waiting to be destroyed a few a frame.
-        std::deque<Image> doomed;
+        // Images nothing names any more, each with the frame it was let go
+        // in, destroyed a few a frame once the GPU has finished that frame
+        // (DestroyDoomed); and the first frame the GPU may not have finished
+        // yet, as the upload slots learn it (BeginUploads).
+        struct Doomed
+        {
+            Image image;
+            uint64_t frame = 0;
+        };
+        std::deque<Doomed> doomed;
+        uint64_t unfinishedFrame = 0;
         Image fallback;
         Image fallbackCube, fallback3D;   // for slots declared as a cube map, a volume
         uint64_t kindMismatches = 0;
@@ -887,11 +898,10 @@ namespace
         return uint32_t(id & kImageBits) + vk::bindings::kImageKinds - 1;
     }
 
-    // The bindless set's entry at `element`: the image's view.
-    void WriteImage(uint32_t element, Image& image)
+    // The bindless set's entry at `element`: `view`.
+    void WriteView(uint32_t element, VkImageView view)
     {
-        VkDescriptorImageInfo info{ VK_NULL_HANDLE, image.view,
-                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkDescriptorImageInfo info{ VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
         write.dstSet = g.bindless;
         write.dstBinding = vk::bindings::kImages;
@@ -900,8 +910,14 @@ namespace
         write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
         write.pImageInfo = &info;
         vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
-        image.written = image.view;
         g.descriptorsWritten++;
+    }
+
+    // The bindless set's entry at `element`: the image's view.
+    void WriteImage(uint32_t element, Image& image)
+    {
+        WriteView(element, image.view);
+        image.written = image.view;
     }
 
     // One sampler per distinct state, keyed on the fetch constant's own bits
@@ -1421,7 +1437,7 @@ void vk::textures::Shutdown()
     if (!g.device) return;
     StopReaders();
     vkDeviceWaitIdle(g.device);
-    for (Image& image : g.doomed) DestroyImage(image);
+    for (State::Doomed& doomed : g.doomed) DestroyImage(doomed.image);
     g.doomed.clear();
     for (Image& image : g.images) DestroyImage(image);
     g.images.clear();
@@ -2295,27 +2311,40 @@ namespace
     }
 
     // The image stops existing for the cache now; its Vulkan objects are
-    // destroyed over the next frames (DestroyDoomed).
+    // destroyed once the GPU is done with the frames that could still sample
+    // it (DestroyDoomed).
     void Release(uint64_t id)
     {
         Image& image = g.images[size_t(id - 1)];
         Unname(id, image);
+        // A handle to the id still in a draw's hands samples the stand-in
+        // from here on. Left as it was, the entry would name the view's place
+        // in the driver's table, which the next view made takes once this
+        // one is destroyed.
+        WriteView(ElementOf(id), FallbackOf(KindOf(image)).view);
         g.liveBytes -= image.bytes;
         g.memoryBytes -= image.memory.size;
-        g.doomed.push_back(std::move(image));
+        g.doomed.push_back({ std::move(image), g.frame });
         image = Image{};
         g.freeIds.push_back(id);
     }
 
     // A few a frame: destroying one is cheap now that its memory is a range of
-    // a block, but a sweep can let thousands go at once.
+    // a block, but a sweep can let thousands go at once. And only once the GPU
+    // has finished the frame each was let go in, and every frame before it.
+    // Unbound for kUnusedFrames by the cache's reckoning was not enough on the
+    // Switch: the GPU read a texture's freed address 0.12 s after this
+    // destroyed it, 669 frames after the cache last saw it bound -- an MMU
+    // fault, and the device lost (dl5, 1 Dec). Now a draw queued before an
+    // image was let go is finished before it goes, however it named the image,
+    // and one queued after can name only the stand-in (Release).
     void DestroyDoomed()
     {
         constexpr auto kLongest = std::chrono::microseconds(500);
         const auto from = std::chrono::steady_clock::now();
-        while (!g.doomed.empty())
+        while (!g.doomed.empty() && g.doomed.front().frame < g.unfinishedFrame)
         {
-            DestroyImage(g.doomed.front());
+            DestroyImage(g.doomed.front().image);
             g.doomed.pop_front();
             if (std::chrono::steady_clock::now() - from >= kLongest) break;
         }
@@ -2478,7 +2507,10 @@ void vk::textures::BeginUploads(uint32_t index)
 {
     if (!g.device || index >= kUploadSlots) return;
     UploadSlot& slot = g.uploadSlots[index];
-    // The GPU is done with everything the slot held.
+    // The GPU is done with everything the slot held, and so with everything
+    // queued before it: every frame before the one it was last begun in.
+    if (slot.begunIn) g.unfinishedFrame = std::max(g.unfinishedFrame, slot.begunIn - 1);
+    slot.begunIn = g.frame + 1;
     for (StagingBuffer& extra : slot.overflow) FreeStaging(extra);
     const bool overflowed = !slot.overflow.empty();
     slot.overflow.clear();
