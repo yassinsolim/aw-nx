@@ -143,7 +143,8 @@ float except where all three corners agree (packed colours).
 ## The frame arena
 
 Everything a draw reads that is not a texture is copied into one host-visible
-buffer. The runtime asks for 512 MB (`MW2_ARENA_MB`) and halves the request
+buffer. The runtime asks for 512 MB (`MW2_ARENA_MB`; 384 MB on the Switch, out
+of the one heap the guest and the driver share) and halves the request
 down to 32 MB. The buffer is split into one share per frame slot, each 4 KB
 short so that a full 256-vec4 uniform range stays in bounds. A draw that finds
 its share full is skipped.
