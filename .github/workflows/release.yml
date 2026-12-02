@@ -45,6 +45,8 @@ jobs:
         run: |
           cmake -S switch/launcher -B out/switch-launcher -G Ninja -DCMAKE_TOOLCHAIN_FILE="${DEVKITPRO}/cmake/Switch.cmake"
           ninja -C out/switch-launcher
+      - name: The release's icon is the project's
+        run: python3 tools/nro_icon.py --nro out/switch-launcher/aw-nx.nro
       - name: Publish
         run: |
           # The release's notes: this version's section of CHANGELOG.md.

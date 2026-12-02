@@ -130,7 +130,17 @@ jobs:
           bash "${AW_NX}/switch/setup.sh" --xex-dir "${RUNNER_TEMP}/xex" ${XEXP:+--xexp "${XEXP}"} \
             --titles "${TITLES}" --sd "${RUNNER_TEMP}/sd" --yes 2>&1 | tee "${RUNNER_TEMP}/setup.log"
 
-      - name: Store the programs as a draft release, visible to you alone
+      - name: The programs carry the project's icon
+        run: |
+          # The launcher and every program, taken apart: the asset section's
+          # icon is aw-nx's switch/icon.jpg, not libnx's default. (A source
+          # from before the icon has no script to ask, and says so.)
+          if [ -f "${AW_NX}/tools/nro_icon.py" ]; then
+            python3 "${AW_NX}/tools/nro_icon.py" --nro "${RUNNER_TEMP}"/sd/switch/aw-nx/aw-nx.nro "${RUNNER_TEMP}"/sd/aw-nx/bin/*.nro
+          else
+            echo "::notice::aw-nx ${AW_NX_REF} is from before the project's icon: its programs carry libnx's default icon. A newer release has it."
+          fi
+
         run: |
           # Looked at again, now: the repository may have been made public
           # while the build ran.

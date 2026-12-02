@@ -41,7 +41,8 @@ param(
     # Where the SD card's files go; with -CopyGame the Game Disc's and -Dlc's files too.
     [string] $Sd = '',
     # The launcher's Homebrew Menu icon: a 256x256 PNG or JPEG. Default: an
-    # icon.png (or icon.jpg) in the folder that holds the repository.
+    # icon.png (or icon.jpg) in the folder that holds the repository, and
+    # then the project's own, switch/icon.jpg, which every program has.
     [string] $Icon = '',
     [switch] $CopyGame
 )
@@ -72,6 +73,22 @@ function Run($exe, [string[]] $arguments, $log) {
     try { & $exe @arguments *> (Join-Path $Logs $log) }
     finally { $ErrorActionPreference = $saved }
     if ($LASTEXITCODE) { Get-Content (Join-Path $Logs $log) -Tail 30; throw "$exe failed (out\logs\$log)" }
+}
+# The icon in an NRO's asset section ("ASET" after the program, where elf2nro
+# puts it) must be the one meant, never libnx's default (tools/nro_icon.py does
+# the same on Linux).
+function Test-NroIcon($nro, $icon) {
+    $bytes = [IO.File]::ReadAllBytes($nro)
+    $start = [int][BitConverter]::ToUInt32($bytes, 0x18)
+    if ([Text.Encoding]::ASCII.GetString($bytes, $start, 4) -ne 'ASET') { throw "$nro has no icon (no asset section)" }
+    $offset = [int][BitConverter]::ToUInt64($bytes, $start + 8)
+    $size = [int][BitConverter]::ToUInt64($bytes, $start + 16)
+    $found = New-Object byte[] $size
+    [Array]::Copy($bytes, $start + $offset, $found, 0, $size)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $same = [BitConverter]::ToString($sha.ComputeHash($found)) -eq [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($icon)))
+    if (-not $same) { throw "$nro's icon is not $icon" }
+    Write-Host "icon: $(Split-Path $nro -Leaf) has $icon ($size bytes)"
 }
 $Bash = Join-Path $DevkitPro 'msys2\usr\bin\bash.exe'
 function Msys($script, $log) {
@@ -158,6 +175,7 @@ foreach ($t in $Titles) {
     Msys ("cmake -S '$(Posix "$Repo\switch")' -B '$build' -G Ninja -DCMAKE_BUILD_TYPE=Release " +
           "-DCMAKE_TOOLCHAIN_FILE=`$DEVKITPRO/libounce/cmake/Switch2.cmake -DAW_NX_TITLE=$t -DAW_NX_MESA_SDK='$(Posix $MesaSdk)'`n" +
           "ninja -C '$build' -j $Jobs") "switch2_$t.log"
+    Test-NroIcon (Join-Path $Out "switch2-$t\$t.nro") (Join-Path $Repo 'switch\icon.jpg')
 }
 Step 'aw-nx2.nro, the launcher'
 $launcher = Posix (Join-Path $Out 'switch2-launcher')
@@ -167,6 +185,7 @@ if (-not $Icon) {
         Where-Object { Test-Path $_ } | Select-Object -First 1
 }
 $iconArg = ''
+$iconWanted = Join-Path $Repo 'switch\icon.jpg'
 if ($Icon) {
     if (-not (Test-Path $Icon)) { throw "-Icon $Icon is missing" }
     Add-Type -AssemblyName System.Drawing
@@ -182,10 +201,12 @@ if ($Icon) {
     $square.Save($iconJpg, $jpeg, $quality)
     $draw.Dispose(); $square.Dispose(); $source.Dispose()
     $iconArg = "-DAW_NX_ICON='$(Posix $iconJpg)' "
+    $iconWanted = $iconJpg
     Write-Host "icon: $Icon"
 }
 Msys ("cmake -S '$(Posix "$Repo\switch\launcher")' -B '$launcher' -G Ninja -DCMAKE_BUILD_TYPE=Release $iconArg" +
       "-DCMAKE_TOOLCHAIN_FILE=`$DEVKITPRO/libounce/cmake/Switch2.cmake`nninja -C '$launcher'") 'switch2_launcher.log'
+Test-NroIcon (Join-Path $Out 'switch2-launcher\aw-nx2.nro') $iconWanted
 
 # ---- 5. the SD card's files -------------------------------------------------
 Step "the SD card's files, in $Sd"

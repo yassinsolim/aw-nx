@@ -44,3 +44,5 @@ if [ ! -f "$BUILD/build.ninja" ]; then
 fi
 ninja -C "$BUILD" -j "$JOBS"
 ls -la "$BUILD/$TITLE.nro"
+# The project's icon is in the NRO, not libnx's default (tools/nro_icon.py).
+python3 "$ROOT/tools/nro_icon.py" --nro "$BUILD/$TITLE.nro"
