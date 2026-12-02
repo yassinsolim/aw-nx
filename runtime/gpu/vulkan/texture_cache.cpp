@@ -414,8 +414,9 @@ namespace
         std::deque<Doomed> doomed;
         uint64_t unfinishedFrame = 0;
         // Doomed images whose views are destroyed, each with the frame that was
-        // in, until kLingerFrames later (DestroyDoomed); their memory, its most,
-        // and how many went early to keep it under kLingerBytes.
+        // in, until the GPU has finished the frames after it (DestroyDoomed);
+        // their memory, its most, and how many went early to keep it under
+        // kLingerBytes.
         std::deque<Doomed> lingering;
         uint64_t lingeringBytes = 0, lingeringMostBytes = 0, lingerCut = 0;
         Image fallback;
@@ -2388,12 +2389,16 @@ namespace
     // read one's address within a frame of its destruction, 963 frames after
     // its last bind. What still names the image then is its view's texture
     // header, whose slot in the driver's table the next view made takes. So the
-    // view goes first, and the image -- its address, its memory -- only
-    // kLingerFrames later: a header read late reads memory still mapped, and an
-    // image read for good after its view is gone shows in the driver's log
-    // (NvkTag, "view destroyed N frames before").
-    constexpr uint64_t kLingerFrames = 90;
-    constexpr uint64_t kLingerBytes = 64ull << 20;   // past this the oldest go early
+    // view goes first, and the image -- its address, its memory -- only once
+    // the GPU has finished the next kLingerFinished frames, and no sooner than
+    // kLingerMinFrames: the read came within 21 ms of the free, so a header
+    // read late reads memory still mapped, and an image read for good after
+    // its view is gone shows in the driver's log (NvkTag, "view destroyed N
+    // frames before"). Kept 90 frames (fx4), what lingered reached 75 MB and a
+    // thread's stack could no longer be had.
+    constexpr uint64_t kLingerFinished = 2;
+    constexpr uint64_t kLingerMinFrames = 4;
+    constexpr uint64_t kLingerBytes = 24ull << 20;   // past this the oldest go early (lingerCut)
 
     void DestroyDoomed()
     {
@@ -2403,7 +2408,9 @@ namespace
         while (!g.lingering.empty())
         {
             State::Doomed& last = g.lingering.front();
-            const bool due = last.frame + kLingerFrames <= g.frame && last.frame < g.unfinishedFrame;
+            // Frames before unfinishedFrame are finished (BeginUploads).
+            const bool due = last.frame + kLingerMinFrames <= g.frame &&
+                             last.frame + kLingerFinished <= g.unfinishedFrame;
             if (!due && g.lingeringBytes <= kLingerBytes) break;
             if (!due) g.lingerCut++;
             g.lingeringBytes -= last.image.memory.size;
