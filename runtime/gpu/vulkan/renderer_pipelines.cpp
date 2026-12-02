@@ -1396,4 +1396,19 @@ void vk::renderer::PipelineWork(uint32_t& asked, uint32_t& built, uint64_t& long
     longestBuildingMs = oldest && now > oldest ? uint64_t((now - oldest) / 1000000) : 0;
 }
 
+vk::renderer::Held vk::renderer::HeldNow()
+{
+    using namespace detail;
+    Held held;
+    PreparedHeld(held.handed, held.prepared, held.released);
+    {
+        std::lock_guard lock(g_shadersMutex);
+        held.shaders = g.shaders.size();
+    }
+    std::lock_guard lock(g_pipelinesMutex);
+    held.pipelines = g.pipelines.size();
+    held.replaced = g.replacedPipelines.size();
+    return held;
+}
+
 #endif  // MW2_HAVE_VULKAN

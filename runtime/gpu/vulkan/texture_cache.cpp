@@ -86,6 +86,10 @@ void vk::textures::BeginUploads(uint32_t) {}
 #include "util.h"
 #include "image_memory.h"
 
+#if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
+extern std::atomic<uint64_t> g_nvkTag;   // switch/nvk_log_switch.cpp
+#endif
+
 namespace
 {
     // MW2_FLASH_HUNT=1 (tools/flash_hunt.sh): every texture that reaches the
@@ -259,6 +263,7 @@ namespace
         // already recorded with it, and goes once idle.
         bool orphaned = false;
         uint64_t lastBound = 0;               // the frame, for eviction
+        uint64_t letGoAt = 0;                 // an empty slot's: the frame its image was let go in
     };
 
     // Sixteen frames is a quarter of a second at sixty: long enough to be cheap,
@@ -292,6 +297,8 @@ namespace
         std::vector<StagingBuffer> overflow;
         // Uses in a row that wanted under a quarter of `staging` (BeginUploads).
         uint32_t quiet = 0;
+        // The frame it was last begun in, plus one: zero before its first use.
+        uint64_t begunIn = 0;
     };
     // A slot's staging buffer doubles when a segment overflows it, up to the
     // cap; past it a segment's excess has buffers of its own, freed at the
@@ -395,11 +402,32 @@ namespace
         std::map<uint64_t, uint32_t> samplerIndex;    // sampler key -> that index
         std::map<uint64_t, uint64_t> adopted;         // caller's key -> id
         std::map<uint64_t, Sampler> samplers;
-        // Images nothing names any more, waiting to be destroyed a few a frame.
-        std::deque<Image> doomed;
+        // Images nothing names any more, each with the frame it was let go
+        // in, destroyed a few a frame once the GPU has finished that frame
+        // (DestroyDoomed); and the first frame the GPU may not have finished
+        // yet, as the upload slots learn it (BeginUploads).
+        struct Doomed
+        {
+            Image image;
+            uint64_t frame = 0;
+        };
+        std::deque<Doomed> doomed;
+        uint64_t unfinishedFrame = 0;
+        // Doomed images whose views are destroyed, each with the frame that was
+        // in, until the GPU has finished the frames after it (DestroyDoomed);
+        // their memory, its most, and how many went early to keep it under
+        // kLingerBytes.
+        std::deque<Doomed> lingering;
+        uint64_t lingeringBytes = 0, lingeringMostBytes = 0, lingerCut = 0;
         Image fallback;
         Image fallbackCube, fallback3D;   // for slots declared as a cube map, a volume
         uint64_t kindMismatches = 0;
+        // Diagnostics (dl6): the draws that asked for an id whose image was let
+        // go -- the stand-in is what they sample -- this frame and all told;
+        // the frame lines logged; the doomed images destroyed and how long they
+        // waited, in frames from let go to destroyed.
+        uint64_t letGoAsked = 0, letGoAskedTotal = 0, kindMismatchesSaid = 0, standInLines = 0;
+        uint64_t doomedDestroyed = 0, doomedWaitSum = 0, doomedWaitMost = 0;
 
         uint32_t uploads = 0, failures = 0;
         uint64_t descriptorsWritten = 0;
@@ -504,7 +532,9 @@ namespace
         return true;
     }
 
-    void DestroyImage(Image& image);
+    // `viewGone`: the frames since the view was destroyed on its own, zero
+    // when it goes with the image.
+    void DestroyImage(Image& image, uint64_t viewGone = 0);
 
     bool MakeImage(Image& out, const char** error)
     {
@@ -616,9 +646,31 @@ namespace
         return true;
     }
 
-    void DestroyImage(Image& image)
+#if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
+    // What the driver's maps and unmaps are for while one of these is set
+    // (switch/nvk_log_switch.cpp): the texture's size, how many frames it has
+    // gone unbound, whether it was orphaned, and how many frames ago its view
+    // was destroyed when it went before the image (DestroyDoomed).
+    struct NvkTag
+    {
+        NvkTag(const Image& image, uint64_t viewGone)
+        {
+            const uint64_t unbound = std::min<uint64_t>(g.frame - image.lastBound, 0xFFFF);
+            g_nvkTag.store(uint64_t(1) << 60 | uint64_t(image.orphaned) << 56 |
+                               std::min<uint64_t>(viewGone, 0xFF) << 48 | unbound << 32 |
+                               uint64_t(image.width & 0xFFFF) << 16 | (image.height & 0xFFFF),
+                           std::memory_order_relaxed);
+        }
+        ~NvkTag() { g_nvkTag.store(0, std::memory_order_relaxed); }
+    };
+#else
+    struct NvkTag { NvkTag(const Image&, uint64_t) {} };
+#endif
+
+    void DestroyImage(Image& image, uint64_t viewGone)
     {
         if (image.borrowed) { image = Image{}; return; }
+        const NvkTag tag(image, viewGone);
         if (image.view) vkDestroyImageView(g.device, image.view, nullptr);
         if (image.image) vkDestroyImage(g.device, image.image, nullptr);
         vk::imagememory::Free(g.device, image.memory);
@@ -887,11 +939,10 @@ namespace
         return uint32_t(id & kImageBits) + vk::bindings::kImageKinds - 1;
     }
 
-    // The bindless set's entry at `element`: the image's view.
-    void WriteImage(uint32_t element, Image& image)
+    // The bindless set's entry at `element`: `view`.
+    void WriteView(uint32_t element, VkImageView view)
     {
-        VkDescriptorImageInfo info{ VK_NULL_HANDLE, image.view,
-                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkDescriptorImageInfo info{ VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
         write.dstSet = g.bindless;
         write.dstBinding = vk::bindings::kImages;
@@ -900,8 +951,14 @@ namespace
         write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
         write.pImageInfo = &info;
         vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
-        image.written = image.view;
         g.descriptorsWritten++;
+    }
+
+    // The bindless set's entry at `element`: the image's view.
+    void WriteImage(uint32_t element, Image& image)
+    {
+        WriteView(element, image.view);
+        image.written = image.view;
     }
 
     // One sampler per distinct state, keyed on the fetch constant's own bits
@@ -1421,8 +1478,11 @@ void vk::textures::Shutdown()
     if (!g.device) return;
     StopReaders();
     vkDeviceWaitIdle(g.device);
-    for (Image& image : g.doomed) DestroyImage(image);
+    for (State::Doomed& doomed : g.doomed) DestroyImage(doomed.image);
     g.doomed.clear();
+    for (State::Doomed& lingering : g.lingering) DestroyImage(lingering.image);
+    g.lingering.clear();
+    g.lingeringBytes = 0;
     for (Image& image : g.images) DestroyImage(image);
     g.images.clear();
     g.freeIds.clear();
@@ -2295,29 +2355,89 @@ namespace
     }
 
     // The image stops existing for the cache now; its Vulkan objects are
-    // destroyed over the next frames (DestroyDoomed).
+    // destroyed once the GPU is done with the frames that could still sample
+    // it (DestroyDoomed).
     void Release(uint64_t id)
     {
         Image& image = g.images[size_t(id - 1)];
         Unname(id, image);
+        // A handle to the id still in a draw's hands samples the stand-in
+        // from here on. Left as it was, the entry would name the view's place
+        // in the driver's table, which the next view made takes once this
+        // one is destroyed.
+        WriteView(ElementOf(id), FallbackOf(KindOf(image)).view);
         g.liveBytes -= image.bytes;
         g.memoryBytes -= image.memory.size;
-        g.doomed.push_back(std::move(image));
+        g.doomed.push_back({ std::move(image), g.frame });
         image = Image{};
+        image.letGoAt = g.frame;   // Handle's diagnostics
         g.freeIds.push_back(id);
     }
 
     // A few a frame: destroying one is cheap now that its memory is a range of
-    // a block, but a sweep can let thousands go at once.
+    // a block, but a sweep can let thousands go at once. And only once the GPU
+    // has finished the frame each was let go in, and every frame before it.
+    // Unbound for kUnusedFrames by the cache's reckoning was not enough on the
+    // Switch: the GPU read a texture's freed address 0.12 s after this
+    // destroyed it, 669 frames after the cache last saw it bound -- an MMU
+    // fault, and the device lost (dl5, 1 Dec). Now a draw queued before an
+    // image was let go is finished before it goes, however it named the image,
+    // and one queued after can name only the stand-in (Release).
+    //
+    // That was not enough either (fx, 1 Dec): no draw asked for a let-go id,
+    // every destroyed image waited for its frame, and the texture unit still
+    // read one's address within a frame of its destruction, 963 frames after
+    // its last bind. What still names the image then is its view's texture
+    // header, whose slot in the driver's table the next view made takes. So the
+    // view goes first, and the image -- its address, its memory -- only once
+    // the GPU has finished the next kLingerFinished frames, and no sooner than
+    // kLingerMinFrames: the read came within 21 ms of the free, so a header
+    // read late reads memory still mapped, and an image read for good after
+    // its view is gone shows in the driver's log (NvkTag, "view destroyed N
+    // frames before"). Kept 90 frames (fx4), what lingered reached 75 MB and a
+    // thread's stack could no longer be had.
+    constexpr uint64_t kLingerFinished = 2;
+    constexpr uint64_t kLingerMinFrames = 4;
+    constexpr uint64_t kLingerBytes = 24ull << 20;   // past this the oldest go early (lingerCut)
+
     void DestroyDoomed()
     {
         constexpr auto kLongest = std::chrono::microseconds(500);
         const auto from = std::chrono::steady_clock::now();
-        while (!g.doomed.empty())
+        const auto spent = [&] { return std::chrono::steady_clock::now() - from >= kLongest; };
+        while (!g.lingering.empty())
         {
-            DestroyImage(g.doomed.front());
+            State::Doomed& last = g.lingering.front();
+            // Frames before unfinishedFrame are finished (BeginUploads).
+            const bool due = last.frame + kLingerMinFrames <= g.frame &&
+                             last.frame + kLingerFinished <= g.unfinishedFrame;
+            if (!due && g.lingeringBytes <= kLingerBytes) break;
+            if (!due) g.lingerCut++;
+            g.lingeringBytes -= last.image.memory.size;
+            DestroyImage(last.image, g.frame - last.frame);
+            g.lingering.pop_front();
+            if (spent()) return;
+        }
+        while (!g.doomed.empty() && g.doomed.front().frame < g.unfinishedFrame)
+        {
+            State::Doomed& doomed = g.doomed.front();
+            if constexpr (diag::kOn)
+            {
+                const uint64_t waited = g.frame - doomed.frame;
+                g.doomedDestroyed++;
+                g.doomedWaitSum += waited;
+                g.doomedWaitMost = std::max(g.doomedWaitMost, waited);
+            }
+            if (doomed.image.view && !doomed.image.borrowed)
+            {
+                vkDestroyImageView(g.device, doomed.image.view, nullptr);
+                doomed.image.view = VK_NULL_HANDLE;
+            }
+            g.lingeringBytes += doomed.image.memory.size;
+            g.lingeringMostBytes = std::max(g.lingeringMostBytes, g.lingeringBytes);
+            g.lingering.push_back({ std::move(doomed.image), g.frame });
             g.doomed.pop_front();
-            if (std::chrono::steady_clock::now() - from >= kLongest) break;
+            if (spent()) break;
         }
     }
 
@@ -2448,6 +2568,17 @@ void vk::textures::NewFrame()
     g.frame++;
     gpu::watch::Age(g.frame);
     g.epoch++;
+    if constexpr (diag::kOn)
+    {
+        // Every frame in which a draw asked for a let-go id, or bound a texture
+        // of another kind than its program declares: both sample the stand-in.
+        if ((g.letGoAsked || g.kindMismatches != g.kindMismatchesSaid) && g.standInLines++ < 600)
+            LOGI("textures: frame %llu: the stand-in for %llu draw slots that asked for let-go ids and %llu"
+                 " of another kind", (unsigned long long)(g.frame - 1), (unsigned long long)g.letGoAsked,
+                 (unsigned long long)(g.kindMismatches - g.kindMismatchesSaid));
+        g.letGoAsked = 0;
+        g.kindMismatchesSaid = g.kindMismatches;
+    }
     if (!g.device) return;
     // Every half minute, what the cache holds and how much of it is in use.
     if constexpr (diag::kOn)
@@ -2468,6 +2599,15 @@ void vk::textures::NewFrame()
                  (unsigned long long)recent, (unsigned long long)(recentBytes >> 20),
                  (unsigned long long)memory.blocks, (unsigned long long)(memory.blockBytes >> 20),
                  (unsigned long long)(memory.usedBytes >> 20), g.images.size());
+            LOGI("textures: let-go ids asked for %llu times, %llu slots of another kind; %llu doomed destroyed,"
+                 " after %.1f frames on average, %llu at most; %zu waiting; %zu without views lingering"
+                 " (%llu MB, %llu MB at most), %llu cut short",
+                 (unsigned long long)g.letGoAskedTotal, (unsigned long long)g.kindMismatches,
+                 (unsigned long long)g.doomedDestroyed,
+                 g.doomedDestroyed ? double(g.doomedWaitSum) / double(g.doomedDestroyed) : 0.0,
+                 (unsigned long long)g.doomedWaitMost, g.doomed.size(), g.lingering.size(),
+                 (unsigned long long)(g.lingeringBytes >> 20), (unsigned long long)(g.lingeringMostBytes >> 20),
+                 (unsigned long long)g.lingerCut);
         }
     if (g.frame % kSweepFrames == 0 && Charged() > g.budget) Evict();
     SweepImages();
@@ -2478,7 +2618,10 @@ void vk::textures::BeginUploads(uint32_t index)
 {
     if (!g.device || index >= kUploadSlots) return;
     UploadSlot& slot = g.uploadSlots[index];
-    // The GPU is done with everything the slot held.
+    // The GPU is done with everything the slot held, and so with everything
+    // queued before it: every frame before the one it was last begun in.
+    if (slot.begunIn) g.unfinishedFrame = std::max(g.unfinishedFrame, slot.begunIn - 1);
+    slot.begunIn = g.frame + 1;
     for (StagingBuffer& extra : slot.overflow) FreeStaging(extra);
     const bool overflowed = !slot.overflow.empty();
     slot.overflow.clear();
@@ -2932,7 +3075,20 @@ void vk::textures::ForgetViews()
 uint32_t vk::textures::Handle(uint64_t id, uint8_t kind, const float** perTexel)
 {
     const Image* image = Find(id);
-    if (image && !image->written) image = nullptr;   // released
+    if (image && !image->written)   // released
+    {
+        if constexpr (diag::kOn)
+            if (!image->image && !image->borrowed)
+            {
+                if (g.letGoAskedTotal < 100)
+                    LOGI("textures: frame %llu: a draw asked for id %llu, let go %llu frames before; it samples"
+                         " the stand-in", (unsigned long long)g.frame, (unsigned long long)(id & kImageBits),
+                         (unsigned long long)(g.frame - image->letGoAt));
+                g.letGoAsked++;
+                g.letGoAskedTotal++;
+            }
+        image = nullptr;
+    }
     if (image && KindOf(*image) != kind) { image = nullptr; g.kindMismatches++; }
     const Image& sampled = image ? *image : FallbackOf(kind);
     if (perTexel) *perTexel = sampled.perTexel;

@@ -32,15 +32,20 @@
 
 #include "../../platform.h"
 #include "../../report.h"
+#ifdef MW2_SWITCH
+#include "../../switch/horizon.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #ifdef MW2_HAVE_VULKAN
 
@@ -150,7 +155,7 @@ namespace
         std::unordered_map<uint64_t, Shader> ready;
         std::vector<std::thread> workers;
         bool running = false, stopped = false;
-        uint64_t handed = 0, compiled = 0, taken = 0, waited = 0, stolen = 0;
+        uint64_t handed = 0, compiled = 0, taken = 0, waited = 0, stolen = 0, released = 0;
         uint64_t compileMicroseconds = 0, waitMicroseconds = 0;
         uint64_t compiledInPlay = 0;
         // Draws' shaders: in the queue now, asked for, built and how long that took.
@@ -474,6 +479,14 @@ namespace vk::renderer::detail
         LOGI("renderer: %llu pipelines linked from libraries, %llu replaced by an optimised link",
              (unsigned long long)g.pipelinesLinked, (unsigned long long)g.pipelinesOptimised);
     }
+
+    void PreparedHeld(uint64_t& handed, uint64_t& ready, uint64_t& released)
+    {
+        std::lock_guard lock(p.lock);
+        handed = p.handed;
+        ready = p.ready.size();
+        released = p.released;
+    }
 }
 
 void vk::renderer::PrepareShader(bool pixel, const uint32_t* code, size_t words)
@@ -490,8 +503,55 @@ void vk::renderer::PrepareShader(bool pixel, const uint32_t* code, size_t words)
     p.work.notify_one();
 }
 
+void vk::renderer::LevelLoading()
+{
+    // MW2_RELEASE_PREPARED=1: the shaders compiled at earlier loads and not
+    // drawn with since are let go of as the next level loads.
+    static const bool release = env::Number("MW2_RELEASE_PREPARED", 0) != 0;
+    if (!release) return;
+    // One level's load opens its _load fastfile more than once.
+    static std::atomic<int64_t> last{ INT64_MIN / 2 };
+    const int64_t now = Now();
+    if (now - last.load(std::memory_order_relaxed) < 30000) return;
+    last.store(now, std::memory_order_relaxed);
+
+    std::vector<Shader> undrawn;
+    {
+        std::lock_guard lock(p.lock);
+        if (p.stopped) return;
+        undrawn.reserve(p.ready.size());
+        // Their hashes stay known: one loaded again is not compiled again, and
+        // one drawn after all is compiled at its draw.
+        for (auto& [hash, shader] : p.ready) undrawn.push_back(std::move(shader));
+        p.ready.clear();
+        p.released += undrawn.size();
+    }
+    if (undrawn.empty()) return;
+#ifdef MW2_SWITCH
+    const uint64_t before = horizon::HeapFree();
+#endif
+    // Never drawn with, so never in a command buffer: nothing waits on them.
+    for (Shader& shader : undrawn)
+    {
+        if (shader.library) vkDestroyPipeline(g.device, shader.library, nullptr);
+        if (shader.noAlphaTestLibrary) vkDestroyPipeline(g.device, shader.noAlphaTestLibrary, nullptr);
+        if (shader.module) vkDestroyShaderModule(g.device, shader.module, nullptr);
+    }
+    const size_t count = undrawn.size();
+    undrawn.clear();
+    undrawn.shrink_to_fit();
+#ifdef MW2_SWITCH
+    LOGI("renderer: a level loads; %zu shaders compiled at earlier loads and never drawn with let go of, the heap"
+         " %llu MB free before, %llu MB after", count, (unsigned long long)(before >> 20),
+         (unsigned long long)(horizon::HeapFree() >> 20));
+#else
+    LOGI("renderer: a level loads; %zu shaders compiled at earlier loads and never drawn with let go of", count);
+#endif
+}
+
 #else
 
 void vk::renderer::PrepareShader(bool, const uint32_t*, size_t) {}
+void vk::renderer::LevelLoading() {}
 
 #endif  // MW2_HAVE_VULKAN

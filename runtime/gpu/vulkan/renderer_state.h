@@ -1239,6 +1239,9 @@ namespace vk::renderer::detail
     void StartPreparing();
     void StopPreparing();
     void ReportPreparing();
+    // The shaders handed over at load, those compiled and waiting for a draw,
+    // and those let go of undrawn (vk::renderer::LevelLoading).
+    void PreparedHeld(uint64_t& handed, uint64_t& ready, uint64_t& released);
     // MW2_SHADER_STATS=1: what each vertex shader was drawn for, to read beside
     // the driver's statistics for it. Noted on the ring consumer by every draw
     // that reaches the recorder; reported at the end of the run.

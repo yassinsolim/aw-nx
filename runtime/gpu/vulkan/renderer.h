@@ -49,6 +49,21 @@ namespace vk::renderer
     // thread; nothing to do before Initialise or after Shutdown.
     void SaveCaches();
 
+    // The title has begun loading a level (kernel/files.cpp, at its _load
+    // fastfile; a level played again counts). Any thread.
+    void LevelLoading();
+
+    // What the renderer keeps of what it has made, for the heartbeat's line
+    // about who holds the heap (switch/crash_switch.cpp): the shaders handed
+    // over at load, those compiled and not drawn with yet, those let go of
+    // undrawn (LevelLoading), those drawn with, and the pipelines, with the
+    // fast links an optimised one replaced. Any thread.
+    struct Held
+    {
+        uint64_t handed = 0, prepared = 0, released = 0, shaders = 0, pipelines = 0, replaced = 0;
+    };
+    Held HeldNow();
+
     // The pipelines draws and the warm-up have asked the workers for so far,
     // the ones the driver has built, and how long the oldest build under way
     // has taken (0: none is): for the log's line about a window that has had

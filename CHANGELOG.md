@@ -7,6 +7,18 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **Multiplayer on the Switch no longer ends in "The software was closed
+  because an error occurred" at a match's load or its after-action report.**
+  The graphics chip lost its channel there every few loads (1 in 4 to 5 in
+  tests): the texture cache destroyed a texture it had let go, and the chip
+  still read the texture's address within a frame -- a page fault, and the run
+  ended. A let-go texture now hands its slot to a stand-in at once, its view
+  goes once the graphics chip has finished the frame it was let go in, and its
+  image and memory once the chip has finished two frames more
+  (`runtime/gpu/vulkan/texture_cache.cpp`); 23 loads in a row without the loss.
+  A lost channel now logs why, what was at the faulting address and the code
+  that mapped and unmapped it (`runtime/switch/nvk_log_switch.cpp`).
+
 - **The game no longer changes the console's clocks unless you choose it.**
   Versions 0.1.0 to 0.3.0 raised them on every console by default -- CPU
   1963.5 / GPU 1075.2 / memory 1600 MHz where Horizon-OC was installed, 1785 /
