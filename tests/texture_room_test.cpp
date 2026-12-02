@@ -207,22 +207,31 @@ namespace
         Check(room::Pressure(73 * kMB, false, false) == 2, "the heap of 2 Dec's match is very short");
 
         // The sum is asked for when it can matter, and seldom when it cannot.
-        Check(room::AsksTotal(0, true, false, 0, 64), "the first look asks: nothing has been seen");
-        Check(!room::AsksTotal(0, true, false, 700 * kMB, 64), "700 MB seen a look ago: not asked again yet");
-        Check(!room::AsksTotal(0, true, false, 700 * kMB, room::kTotalFrames - 1) &&
-                  room::AsksTotal(0, true, false, 700 * kMB, room::kTotalFrames),
-              "asked again 512 frames on");
-        Check(room::AsksTotal(0, true, false, room::kHeapNear - 1, 64) &&
-                  !room::AsksTotal(0, true, false, room::kHeapNear, 64),
-              "asked at every look once the last sum was within 256 MB");
+        Check(room::AsksTotal(0, true, false, 0, 1600), "the first look asks: nothing has been seen");
+        Check(!room::AsksTotal(0, true, false, 700 * kMB, 1600), "700 MB seen a look ago: not asked again yet");
+        Check(!room::AsksTotal(0, true, false, 700 * kMB, room::kTotalMillis - 1) &&
+                  room::AsksTotal(0, true, false, 700 * kMB, room::kTotalMillis),
+              "asked again 13 seconds on");
+        // 2 Dec, Retreat with the fix: the heap stood at 205 MB for five
+        // minutes, a look every 1.6 s, and each sum took 12 ms of a frame.
+        Check(!room::AsksTotal(0, true, false, 205 * kMB, 1600) &&
+                  !room::AsksTotal(0, true, false, 205 * kMB, 12800) &&
+                  room::AsksTotal(0, true, false, 205 * kMB, 13000),
+              "a heap standing at 205 MB is summed every 13 s, not at every look");
+        Check(room::TotalGoodFor(150 * kMB) > 4000 && room::TotalGoodFor(150 * kMB) < 5000,
+              "22 MB above the floor is good for as long as 4.5 MB a second takes to fall them");
+        Check(room::AsksTotal(0, true, false, 130 * kMB, 1600) && room::AsksTotal(0, true, false, room::kHeapLow, 0),
+              "asked at every look close above the floor, and always at it");
         Check(room::AsksTotal(1, true, false, 700 * kMB, 64) && room::AsksTotal(2, true, false, 700 * kMB, 64),
               "asked at every look while the heap is short");
         Check(room::AsksTotal(0, false, false, 700 * kMB, 64), "asked when a block has no piece");
         Check(room::AsksTotal(0, true, true, 700 * kMB, 8), "asked by the look an upload's refusal brought on");
         // What the looks between take the heap to be is never short: a sum
-        // not asked for was at least kHeapNear, with a block's piece there.
-        Check(room::Pressure(room::kHeapNear, true, true) == 0, "a look that does not ask finds no pressure");
-        Check(room::kHeapNear >= 2 * room::kHeapLow, "and the floor is as far again below what it last saw");
+        // is not good for longer than the heap needs to reach the floor.
+        for (const uint64_t mb : { 129ull, 150ull, 205ull, 256ull, 700ull })
+            Check(mb * kMB - room::TotalGoodFor(mb * kMB) * room::kFallMost / 1000 >= room::kHeapLow,
+                  "a sum of " + std::to_string(mb) + " MB is still above the floor when it is asked again");
+        Check(room::Pressure(room::kHeapLow, true, true) == 0, "a look that does not ask finds no pressure");
     }
 }
 

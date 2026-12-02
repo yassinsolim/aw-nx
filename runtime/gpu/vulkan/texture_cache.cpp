@@ -472,7 +472,7 @@ namespace
         // (Switch): how short it was at the last look, how many images went
         // for it, what the driver's cache gave back and the empty blocks,
         // and at how many looks that alone was enough; what was free in all
-        // when that was last asked, in which frame and how often
+        // when that was last asked, when (steady milliseconds) and how often
         // (room::AsksTotal), and what the looks took.
         uint32_t pressure = 0;
         bool pressureLookDue = false;
@@ -2880,10 +2880,12 @@ namespace
         bool small = block || HasPiece(size_t(vk::imagememory::kSmallBlockBytes));
         // How much is free in all is asked only when it can matter
         // (room::AsksTotal): between those looks the heap is as it was.
-        if (room::AsksTotal(g.pressure, block, refused, g.heapSeen, g.frame - g.heapSeenAt))
+        const uint64_t now = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          timed.from.time_since_epoch()).count());
+        if (room::AsksTotal(g.pressure, block, refused, g.heapSeen, now - g.heapSeenAt))
         {
             g.heapSeen = horizon::HeapFree();
-            g.heapSeenAt = g.frame;
+            g.heapSeenAt = now;
             g.heapTotals++;
         }
         const uint64_t heap = g.heapSeen;
@@ -2916,7 +2918,7 @@ namespace
             block = HasPiece(size_t(vk::imagememory::kBlockBytes));
             small = block || HasPiece(size_t(vk::imagememory::kSmallBlockBytes));
             g.heapSeen = horizon::HeapFree();
-            g.heapSeenAt = g.frame;
+            g.heapSeenAt = now;
             g.heapTotals++;
             g.pressure = room::Pressure(g.heapSeen, block, small);
         }

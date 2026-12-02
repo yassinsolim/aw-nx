@@ -122,22 +122,33 @@ namespace vk::textures::room
     }
 
     // Whether a look at the heap asks how much of it is free in all. Whether
-    // malloc has a piece is one allocation tried and given back; how much is
-    // free is every free piece of the heap walked under malloc's lock
-    // (newlib's mallinfo), which no other thread allocates through meanwhile,
-    // and a heap a match has used has tens of thousands of them. So the sum is
-    // asked for at every look only while it matters: the heap was short at
-    // the last look, there is no piece for a block, an upload has been
-    // refused, or the last sum was within kHeapNear. Otherwise it is asked
-    // for every kTotalFrames frames, and the looks between take the heap to
-    // be as it was: kHeapNear is past kHeapLow by more than a level's load
-    // takes in that time (4.5 MB a second at its fastest on the Switch).
-    constexpr uint64_t kHeapNear = 2 * kHeapLow;
-    constexpr uint64_t kTotalFrames = 512;
+    // malloc has a piece is one allocation tried and given back, 50 us on
+    // the Switch; how much is free is every free piece of the heap walked
+    // under malloc's lock (newlib's mallinfo), which no other thread
+    // allocates through meanwhile: 6 ms early in a match and 12 to 16 ms ten
+    // minutes in (2 Dec). Asked at every look once the last sum was within
+    // 256 MB, that held a frame up for 12 ms every 64 for the five minutes
+    // the heap stood at 205 MB. So the sum is asked for at every look only
+    // while it matters: the heap was short at the last look, there is no
+    // piece for a block, or an upload has been refused. Otherwise a sum is
+    // good for as long as the heap needs to fall from it to kHeapLow at the
+    // fastest it has been seen to (kFallMost a second: a level's load), and
+    // for kTotalMillis at most; the looks between take the heap to be as it
+    // was.
+    constexpr uint64_t kFallMost = 4608ull << 10;   // bytes a second: 4.5 MB
+    constexpr uint64_t kTotalMillis = 13000;
+
+    // How many milliseconds a sum is good for.
+    constexpr uint64_t TotalGoodFor(uint64_t lastTotal)
+    {
+        return lastTotal <= kHeapLow
+                   ? 0
+                   : std::min<uint64_t>((lastTotal - kHeapLow) * 1000 / kFallMost, kTotalMillis);
+    }
 
     constexpr bool AsksTotal(uint32_t pressure, bool blockPiece, bool refused, uint64_t lastTotal,
-                             uint64_t framesSince)
+                             uint64_t millisSince)
     {
-        return pressure || !blockPiece || refused || lastTotal < kHeapNear || framesSince >= kTotalFrames;
+        return pressure || !blockPiece || refused || millisSince >= TotalGoodFor(lastTotal);
     }
 }
