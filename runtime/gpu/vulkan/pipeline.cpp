@@ -1292,11 +1292,16 @@ namespace
     // file was in the heap beside the driver's copy of it until the driver had
     // it all: 197 MB twice, a multiplayer cache on 2026-12-01. Elsewhere the
     // driver's blob is its own business and is handed over whole.
+    // MW2_PIPELINE_CACHE_STREAM=0 hands the driver the file whole there too.
+    bool StreamCache()
+    {
 #ifdef MW2_SWITCH
-    constexpr bool kStreamCache = true;
+        static const bool stream = env::Number("MW2_PIPELINE_CACHE_STREAM", 1) != 0;
+        return stream;
 #else
-    constexpr bool kStreamCache = false;
+        return false;
 #endif
+    }
     constexpr size_t kStreamPieceBytes = 4u << 20;
     constexpr size_t kStreamReadBytes = 1u << 20;
 
@@ -1315,7 +1320,7 @@ namespace
     VkPipelineCache LoadCache(const std::string& path, uint64_t& bytes)
     {
         bytes = 0;
-        if constexpr (!kStreamCache) return LoadWhole(path, bytes);
+        if (!StreamCache()) return LoadWhole(path, bytes);
 
         uint64_t payload = 0;
         std::FILE* f = OpenCacheFile(path, payload);
@@ -1569,7 +1574,7 @@ namespace
                  c.session, (unsigned long long)(CacheBudget() >> 20),
                  (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
                                                                                   began).count(),
-                 kStreamCache ? " a piece at a time" : "");
+                 StreamCache() ? " a piece at a time" : "");
         }
     }
 
