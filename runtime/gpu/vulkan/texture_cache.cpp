@@ -86,6 +86,10 @@ void vk::textures::BeginUploads(uint32_t) {}
 #include "util.h"
 #include "image_memory.h"
 
+#if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
+extern std::atomic<uint64_t> g_nvkTag;   // switch/nvk_log_switch.cpp
+#endif
+
 namespace
 {
     // MW2_FLASH_HUNT=1 (tools/flash_hunt.sh): every texture that reaches the
@@ -259,6 +263,7 @@ namespace
         // already recorded with it, and goes once idle.
         bool orphaned = false;
         uint64_t lastBound = 0;               // the frame, for eviction
+        uint64_t letGoAt = 0;                 // an empty slot's: the frame its image was let go in
     };
 
     // Sixteen frames is a quarter of a second at sixty: long enough to be cheap,
@@ -411,6 +416,12 @@ namespace
         Image fallback;
         Image fallbackCube, fallback3D;   // for slots declared as a cube map, a volume
         uint64_t kindMismatches = 0;
+        // Diagnostics (dl6): the draws that asked for an id whose image was let
+        // go -- the stand-in is what they sample -- this frame and all told;
+        // the frame lines logged; the doomed images destroyed and how long they
+        // waited, in frames from let go to destroyed.
+        uint64_t letGoAsked = 0, letGoAskedTotal = 0, kindMismatchesSaid = 0, standInLines = 0;
+        uint64_t doomedDestroyed = 0, doomedWaitSum = 0, doomedWaitMost = 0;
 
         uint32_t uploads = 0, failures = 0;
         uint64_t descriptorsWritten = 0;
@@ -627,9 +638,29 @@ namespace
         return true;
     }
 
+#if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
+    // What the driver's maps and unmaps are for while one of these is set
+    // (switch/nvk_log_switch.cpp): the texture's size, how many frames it has
+    // gone unbound, and whether it was orphaned.
+    struct NvkTag
+    {
+        explicit NvkTag(const Image& image)
+        {
+            const uint64_t unbound = std::min<uint64_t>(g.frame - image.lastBound, 0xFFFFFF);
+            g_nvkTag.store(uint64_t(1) << 60 | uint64_t(image.orphaned) << 56 | unbound << 32 |
+                               uint64_t(image.width & 0xFFFF) << 16 | (image.height & 0xFFFF),
+                           std::memory_order_relaxed);
+        }
+        ~NvkTag() { g_nvkTag.store(0, std::memory_order_relaxed); }
+    };
+#else
+    struct NvkTag { explicit NvkTag(const Image&) {} };
+#endif
+
     void DestroyImage(Image& image)
     {
         if (image.borrowed) { image = Image{}; return; }
+        const NvkTag tag(image);
         if (image.view) vkDestroyImageView(g.device, image.view, nullptr);
         if (image.image) vkDestroyImage(g.device, image.image, nullptr);
         vk::imagememory::Free(g.device, image.memory);
@@ -2326,6 +2357,7 @@ namespace
         g.memoryBytes -= image.memory.size;
         g.doomed.push_back({ std::move(image), g.frame });
         image = Image{};
+        image.letGoAt = g.frame;   // Handle's diagnostics
         g.freeIds.push_back(id);
     }
 
@@ -2344,6 +2376,13 @@ namespace
         const auto from = std::chrono::steady_clock::now();
         while (!g.doomed.empty() && g.doomed.front().frame < g.unfinishedFrame)
         {
+            if constexpr (diag::kOn)
+            {
+                const uint64_t waited = g.frame - g.doomed.front().frame;
+                g.doomedDestroyed++;
+                g.doomedWaitSum += waited;
+                g.doomedWaitMost = std::max(g.doomedWaitMost, waited);
+            }
             DestroyImage(g.doomed.front().image);
             g.doomed.pop_front();
             if (std::chrono::steady_clock::now() - from >= kLongest) break;
@@ -2477,6 +2516,17 @@ void vk::textures::NewFrame()
     g.frame++;
     gpu::watch::Age(g.frame);
     g.epoch++;
+    if constexpr (diag::kOn)
+    {
+        // Every frame in which a draw asked for a let-go id, or bound a texture
+        // of another kind than its program declares: both sample the stand-in.
+        if ((g.letGoAsked || g.kindMismatches != g.kindMismatchesSaid) && g.standInLines++ < 600)
+            LOGI("textures: frame %llu: the stand-in for %llu draw slots that asked for let-go ids and %llu"
+                 " of another kind", (unsigned long long)(g.frame - 1), (unsigned long long)g.letGoAsked,
+                 (unsigned long long)(g.kindMismatches - g.kindMismatchesSaid));
+        g.letGoAsked = 0;
+        g.kindMismatchesSaid = g.kindMismatches;
+    }
     if (!g.device) return;
     // Every half minute, what the cache holds and how much of it is in use.
     if constexpr (diag::kOn)
@@ -2497,6 +2547,12 @@ void vk::textures::NewFrame()
                  (unsigned long long)recent, (unsigned long long)(recentBytes >> 20),
                  (unsigned long long)memory.blocks, (unsigned long long)(memory.blockBytes >> 20),
                  (unsigned long long)(memory.usedBytes >> 20), g.images.size());
+            LOGI("textures: let-go ids asked for %llu times, %llu slots of another kind; %llu doomed destroyed,"
+                 " after %.1f frames on average, %llu at most; %zu waiting",
+                 (unsigned long long)g.letGoAskedTotal, (unsigned long long)g.kindMismatches,
+                 (unsigned long long)g.doomedDestroyed,
+                 g.doomedDestroyed ? double(g.doomedWaitSum) / double(g.doomedDestroyed) : 0.0,
+                 (unsigned long long)g.doomedWaitMost, g.doomed.size());
         }
     if (g.frame % kSweepFrames == 0 && Charged() > g.budget) Evict();
     SweepImages();
@@ -2964,7 +3020,20 @@ void vk::textures::ForgetViews()
 uint32_t vk::textures::Handle(uint64_t id, uint8_t kind, const float** perTexel)
 {
     const Image* image = Find(id);
-    if (image && !image->written) image = nullptr;   // released
+    if (image && !image->written)   // released
+    {
+        if constexpr (diag::kOn)
+            if (!image->image && !image->borrowed)
+            {
+                if (g.letGoAskedTotal < 100)
+                    LOGI("textures: frame %llu: a draw asked for id %llu, let go %llu frames before; it samples"
+                         " the stand-in", (unsigned long long)g.frame, (unsigned long long)(id & kImageBits),
+                         (unsigned long long)(g.frame - image->letGoAt));
+                g.letGoAsked++;
+                g.letGoAskedTotal++;
+            }
+        image = nullptr;
+    }
     if (image && KindOf(*image) != kind) { image = nullptr; g.kindMismatches++; }
     const Image& sampled = image ? *image : FallbackOf(kind);
     if (perTexel) *perTexel = sampled.perTexel;

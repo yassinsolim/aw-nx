@@ -44,6 +44,10 @@ extern "C" char _start[];
 extern "C" char __start__[];
 extern "C" char __end__[];
 
+// What the texture cache is doing to the driver's address space, when it is
+// (texture_cache.cpp, NvkTag): zero otherwise.
+std::atomic<uint64_t> g_nvkTag{ 0 };
+
 namespace
 {
     // nouveau_horizon.h's levels: debug, info, warning, error.
@@ -58,7 +62,7 @@ namespace
         return address >= start && address - start < size ? address - start : 0;
     }
 
-    constexpr int kFrames = 6;
+    constexpr int kFrames = 12;
 
     struct Mapping
     {
@@ -71,6 +75,7 @@ namespace
         uintptr_t callers[kFrames]{};
         // 1 mapped, 0 unmapped, 2 the address range let go (its last reference).
         uint8_t kind = 0;
+        uint64_t tag = 0;         // g_nvkTag at the time
     };
     constexpr uint32_t kMappings = 1u << 16;
     Mapping g_mappings[kMappings];
@@ -85,6 +90,7 @@ namespace
         m.size = size;
         m.thread = crash::CurrentThreadName();
         m.consumerAt = hang::Where(hang::kConsumer);
+        m.tag = g_nvkTag.load(std::memory_order_relaxed);
         m.callers[0] = reinterpret_cast<uintptr_t>(caller);
         // A frame record is {previous fp, lr}; each is above the one before on
         // this thread's stack.
@@ -107,7 +113,7 @@ namespace
 
     void Say(const char* what, const Mapping& m, uint64_t now)
     {
-        char frames[160];
+        char frames[320];
         int at = 0;
         for (int i = 0; i < kFrames && m.callers[i] && at < int(sizeof frames) - 24; i++)
         {
@@ -116,9 +122,13 @@ namespace
                                 (unsigned long)(offset ? offset : m.callers[i]));
         }
         frames[at] = 0;
-        LOGE("nvk:   %s %s %016" PRIX64 "+%" PRIX64 " %.3f s ago on \"%s\" (consumer at \"%s\"), from%s", what,
+        char tag[64] = "";
+        if (m.tag)
+            std::snprintf(tag, sizeof tag, " [texture %ux%u, %u frames unbound%s]", unsigned(m.tag >> 16 & 0xFFFF),
+                          unsigned(m.tag & 0xFFFF), unsigned(m.tag >> 32 & 0xFFFFFF), (m.tag >> 56 & 1) ? ", orphaned" : "");
+        LOGE("nvk:   %s %s %016" PRIX64 "+%" PRIX64 " %.3f s ago on \"%s\" (consumer at \"%s\")%s, from%s", what,
              m.kind == 1 ? "mapped" : m.kind == 2 ? "let go" : "unmapped", m.address, m.size, double(now - m.when) / 1e9,
-             m.thread ? m.thread : "?", m.consumerAt ? m.consumerAt : "-", frames);
+             m.thread ? m.thread : "?", m.consumerAt ? m.consumerAt : "-", tag, frames);
     }
 
     // What the ring knows of `address`: every map and unmap that covers it,
