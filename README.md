@@ -465,8 +465,10 @@ the console's meshes.
 
 | Tool | What it does |
 | --- | --- |
-| `nxdev/` | Switch NRO: disables sleep and serves a small TCP file/launch protocol on port 5555 (LIST/GET/PUT/DEL/MKDIR/MOVE/LAUNCH/REBOOT), with a heartbeat on screen. |
-| `nxdev.py` | PC client: `info`, `ls`, `put`, `puttree`, `get`, `cat`, `rm`, `mkdir`, `mv`, `launch`, `reboot`. |
+| `nxdev/` | Switch NRO: disables sleep and serves a small TCP file/launch protocol on port 5555 (LIST/GET/PUT/DEL/MKDIR/MOVE/LAUNCH), with a heartbeat on screen. Also the auto-sleep plans (SLEEP), which sysmodules run (PS), a sysmodule of the SD card stopped or started (SYS), the system's memory limits (LIMITS) and the console's power log (EVENTS). REBOOT is refused without FORCE: after a restart from software a console may boot its stock firmware, out of the PC's reach. |
+| `nxdev.py` | PC client: `info`, `nosleep`, `sleep`, `ps`, `sys`, `limits`, `events`, `ls`, `put`, `puttree`, `get`, `cat`, `rm`, `mkdir`, `mv`, `launch`, `reboot --force`. |
+| `nxhealth.py` | What answers on the console (ping, sys-botbase 6000, sys-ftpd 5000, nxdev 5555, nxrescue 5556, the USB serial on Windows) and what to do about the rest; `wait 6000,5000` blocks until those ports answer. |
+| `nxrescue/` | Sysmodule on TCP 5556, started from nxdev (`sys start 4200000041574E58`): says which of sys-botbase and sys-ftpd run and restarts one without restarting the console. A restarted sys-botbase gave screenshots again, but in the one trial its button presses did nothing until the console was power-cycled. |
 | `stage.py` | Pushes a folder to the SD card through nxdev, resumably. |
 | `bot.py` | sys-botbase client (TCP 6000): screenshots and button presses. |
 | `recover.py` | Hands-free recovery after a run: HOME menu, close the title, hbmenu by title takeover, nxdev back by nxlink, every step checked against a screenshot. |

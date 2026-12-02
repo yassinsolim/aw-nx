@@ -109,6 +109,14 @@ def main():
     sub = ap.add_subparsers(dest="op", required=True)
     sub.add_parser("info")
     sub.add_parser("nosleep")
+    p = sub.add_parser("sleep", help="the auto-sleep plans, or set them: sleep <handheld 0-5> <console 0-5> (5 = never)")
+    p.add_argument("plans", nargs="*", type=int)
+    sub.add_parser("ps", help="which of the system's network programs and the SD card's sysmodules run")
+    p = sub.add_parser("sys", help="status, start, stop or restart a sysmodule of the SD card")
+    p.add_argument("action", choices=["status", "start", "stop", "restart"]); p.add_argument("program_id")
+    sub.add_parser("limits", help="memory, threads and so on the system's processes, the application and the applets use and may use")
+    p = sub.add_parser("events", help="the newest entries of the console's play log (boot, sleep, wake, applets)")
+    p.add_argument("count", nargs="?", type=int, default=60)
     p = sub.add_parser("ls"); p.add_argument("path", nargs="?", default="sdmc:/")
     p = sub.add_parser("put"); p.add_argument("local"); p.add_argument("remote")
     p = sub.add_parser("puttree"); p.add_argument("local"); p.add_argument("remote")
@@ -118,7 +126,9 @@ def main():
     p = sub.add_parser("mkdir"); p.add_argument("path")
     p = sub.add_parser("mv"); p.add_argument("src"); p.add_argument("dst")
     p = sub.add_parser("launch"); p.add_argument("nro"); p.add_argument("args", nargs="*")
-    sub.add_parser("reboot")
+    p = sub.add_parser("reboot", help="refused without --force: after a restart from software a console may boot "
+                                      "its stock firmware (a modchipped OLED did), out of the PC's reach")
+    p.add_argument("--force", action="store_true")
     sub.add_parser("quit")
     a = ap.parse_args()
 
@@ -128,6 +138,18 @@ def main():
             print("\n".join(nx.until_end("INFO")))
         elif a.op == "nosleep":
             print("\n".join(nx.until_end("NOSLEEP")))
+        elif a.op == "sleep":
+            if len(a.plans) not in (0, 2):
+                ap.error("sleep takes no plans, or the handheld and the console plan")
+            print("\n".join(nx.until_end(" ".join(["SLEEP"] + [str(x) for x in a.plans]))))
+        elif a.op == "ps":
+            print("\n".join(nx.until_end("PS")))
+        elif a.op == "sys":
+            print("\n".join(nx.until_end(f"SYS {a.action} {a.program_id}")))
+        elif a.op == "limits":
+            print("\n".join(nx.until_end("LIMITS")))
+        elif a.op == "events":
+            print("\n".join(nx.until_end(f"EVENTS {a.count}")))
         elif a.op == "ls":
             print("\n".join(nx.until_end(f"LIST {a.path}")))
         elif a.op == "put":
@@ -150,7 +172,7 @@ def main():
             print(nx.simple("LAUNCH " + " ".join([a.nro] + a.args)))
             return
         elif a.op == "reboot":
-            print(nx.simple("REBOOT"))
+            print(nx.simple("REBOOT FORCE" if a.force else "REBOOT"))
             return
         elif a.op == "quit":
             print(nx.simple("QUIT"))

@@ -1,5 +1,6 @@
 // nxdev: Switch-side dev helper. Prints system info, then serves a small TCP
-// command protocol on port 5555 for file transfer, listing, reboot and chainload.
+// command protocol on port 5555 for file transfer, listing, reboot and chainload,
+// the auto-sleep plans, the SD card's sysmodules and the console's power log.
 #include <switch.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -116,6 +117,248 @@ static void disable_sleep(int fd) {
     }
 }
 
+// The auto-sleep plans as they are, or set to the two given (0..5 each, 5 is
+// Never). NOSLEEP sets both to Never; this is the way back.
+static void cmd_sleep(int fd, const char *arg) {
+    SetSysSleepSettings ss;
+    Result rc = setsysGetSleepSettings(&ss);
+    if (R_FAILED(rc)) { sendf(fd, "ERR 0x%x\n", rc); return; }
+    int h = -1, c = -1;
+    if (sscanf(arg, "%d %d", &h, &c) != 2) {
+        sendf(fd, "sleep settings: flags=%u handheld=%d console=%d\n",
+              ss.flags, ss.handheld_sleep_plan, ss.console_sleep_plan);
+        sendf(fd, "handheld: 0=1 min 1=3 2=5 3=10 4=30 5=never; console (TV): 0=1 h 1=2 2=3 3=6 4=12 5=never\n");
+        return;
+    }
+    if (h < 0 || h > 5 || c < 0 || c > 5) { sendf(fd, "ERR a plan is 0..5\n"); return; }
+    sendf(fd, "sleep settings were: flags=%u handheld=%d console=%d\n",
+          ss.flags, ss.handheld_sleep_plan, ss.console_sleep_plan);
+    ss.handheld_sleep_plan = h;
+    ss.console_sleep_plan = c;
+    rc = setsysSetSleepSettings(&ss);
+    sendf(fd, "sleep settings -> handheld=%d console=%d: %s (0x%x)\n", h, c, R_SUCCEEDED(rc) ? "ok" : "failed", rc);
+}
+
+// The "name" of a sysmodule's toolbox.json, or nothing.
+static const char *sys_name(u64 id, char *out, size_t cap) {
+    char path[96], buf[512];
+    out[0] = 0;
+    snprintf(path, sizeof path, "sdmc:/atmosphere/contents/%016llX/toolbox.json", (unsigned long long)id);
+    FILE *f = fopen(path, "rb");
+    if (!f) return out;
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    char *p = strstr(buf, "\"name\"");
+    if (p && (p = strchr(p + 6, ':')) && (p = strchr(p, '"'))) {
+        char *q = strchr(++p, '"');
+        if (q) snprintf(out, cap, "%.*s", (int)(q - p), p);
+    }
+    return out;
+}
+
+static void ps_line(int fd, u64 id, const char *name) {
+    u64 pid = 0;
+    Result rc = pmdmntGetProcessId(&pid, id);
+    if (R_SUCCEEDED(rc))
+        sendf(fd, "%016llX pid %4llu  %s\n", (unsigned long long)id, (unsigned long long)pid, name);
+    else
+        sendf(fd, "%016llX not running (0x%x)  %s\n", (unsigned long long)id, rc, name);
+}
+
+// Which programs run, and under which process id: a few of the system's and every
+// one with a folder in atmosphere/contents. boot2 starts the SD card's sysmodules
+// before the HOME menu, so theirs are lower than qlaunch's; one started later (from
+// an overlay, or by SYS) has a higher one.
+static void cmd_ps(int fd) {
+    static const struct { u64 id; const char *name; } known[] = {
+        { 0x0100000000001000ULL, "qlaunch (HOME menu)" },
+        { 0x010000000000000FULL, "nifm" },
+        { 0x0100000000000012ULL, "bsdsockets" },
+        { 0x0100000000000016ULL, "wlan" },
+        { 0x0100000000000006ULL, "usb" },
+    };
+    Result rc = pmdmntInitialize();
+    if (R_FAILED(rc)) { sendf(fd, "ERR pm:dmnt 0x%x\n", rc); return; }
+    for (size_t i = 0; i < sizeof known / sizeof known[0]; i++) ps_line(fd, known[i].id, known[i].name);
+    DIR *d = opendir("sdmc:/atmosphere/contents");
+    if (d) {
+        struct dirent *e;
+        char name[64];
+        while ((e = readdir(d))) {
+            char *end;
+            u64 id = strtoull(e->d_name, &end, 16);
+            if (strlen(e->d_name) != 16 || *end) continue;
+            ps_line(fd, id, sys_name(id, name, sizeof name));
+        }
+        closedir(d);
+    }
+    u64 app = 0, app_id = 0;
+    if (R_SUCCEEDED(pmdmntGetApplicationProcessId(&app))) {
+        pmdmntGetProgramId(&app_id, app);
+        sendf(fd, "application: pid %llu, program %016llX\n", (unsigned long long)app, (unsigned long long)app_id);
+    } else
+        sendf(fd, "application: none\n");
+    pmdmntExit();
+}
+
+// sys-botbase attaches hid's work buffer for virtual controllers at its first
+// button press, and a sys-botbase that is stopped has not given it back: hid
+// then keeps the dead process in memory, its 4.9 MB with it, and where the
+// system's memory has less than that to spare its next start is refused
+// (0x10801). hid numbers these sessions from 1 and answers "done" for one that
+// is not there (hid:dbg 325 itself: libnx's call only lets go of this process's).
+static void release_virtual_controllers(void) {
+    Service hid;
+    if (R_FAILED(smGetService(&hid, "hid:dbg"))) return;
+    for (u64 id = 1; id <= 64; id++) serviceDispatchIn(&hid, 325, id);
+    serviceClose(&hid);
+}
+
+// A sysmodule of the SD card (atmosphere/contents/<id>/exefs.nsp) looked at,
+// stopped, started or restarted, as ovlSysmodules does it: sys-botbase or sys-ftpd
+// back without a reboot. Nothing of the system's own can be named.
+static void cmd_sys(int fd, const char *arg) {
+    char op[16] = "", path[96];
+    unsigned long long id = 0;
+    struct stat st;
+    if (sscanf(arg, "%15s %llx", op, &id) != 2) { sendf(fd, "ERR usage: SYS <status|start|stop|restart> <program id>\n"); return; }
+    bool stop = !strcmp(op, "stop") || !strcmp(op, "restart");
+    bool start = !strcmp(op, "start") || !strcmp(op, "restart");
+    if (!stop && !start && strcmp(op, "status")) { sendf(fd, "ERR usage: SYS <status|start|stop|restart> <program id>\n"); return; }
+    snprintf(path, sizeof path, "sdmc:/atmosphere/contents/%016llX/exefs.nsp", id);
+    if (stat(path, &st)) { sendf(fd, "ERR no %s: only the SD card's sysmodules\n", path); return; }
+    Result rc = pmdmntInitialize();
+    if (R_FAILED(rc)) { sendf(fd, "ERR pm:dmnt 0x%x\n", rc); return; }
+    rc = pmshellInitialize();
+    if (R_FAILED(rc)) { sendf(fd, "ERR pm:shell 0x%x\n", rc); pmdmntExit(); return; }
+    u64 pid = 0;
+    bool running = R_SUCCEEDED(pmdmntGetProcessId(&pid, id));
+    if (running) sendf(fd, "%016llX runs as pid %llu\n", id, (unsigned long long)pid);
+    else sendf(fd, "%016llX is not running\n", id);
+    if (stop && running) {
+        rc = pmshellTerminateProgram(id);
+        sendf(fd, "stop: %s (0x%x)\n", R_SUCCEEDED(rc) ? "ok" : "failed", rc);
+        for (int i = 0; i < 50 && (running = R_SUCCEEDED(pmdmntGetProcessId(&pid, id))); i++)
+            svcSleepThread(100 * 1000 * 1000);
+        if (running) sendf(fd, "still running as pid %llu\n", (unsigned long long)pid);
+        else if (id == 0x430000000000000BULL) release_virtual_controllers();
+    }
+    if (start && !running) {
+        NcmProgramLocation loc = { .program_id = id, .storageID = NcmStorageId_None };
+        rc = pmshellLaunchProgram(0, &loc, &pid);
+        sendf(fd, "start: %s (0x%x), pid %llu\n", R_SUCCEEDED(rc) ? "ok" : "failed", rc, (unsigned long long)pid);
+    }
+    pmshellExit();
+    pmdmntExit();
+}
+
+// What the system's, the application's and the applets' processes may use and do
+// use (Atmosphere's pm:dmnt 65001). The system's memory is what a sysmodule's
+// start comes out of: LimitReached (0x10801) from SYS start is this one full.
+static void cmd_limits(int fd) {
+    static const char *groups[] = { "system", "application", "applet" };
+    static const char *resources[] = { "memory", "threads", "events", "transfer memories", "sessions" };
+    Result rc = pmdmntInitialize();
+    if (R_FAILED(rc)) { sendf(fd, "ERR pm:dmnt 0x%x\n", rc); return; }
+    for (u32 g = 0; g < 3; g++) {
+        for (u32 r = 0; r < 5; r++) {
+            struct { u32 group; u32 resource; } in = { g, r };
+            struct { s64 cur; s64 lim; } out = { 0, 0 };
+            rc = serviceDispatchInOut(pmdmntGetServiceSession(), 65001, in, out);
+            if (R_FAILED(rc))
+                sendf(fd, "%s %s: ? (0x%x)\n", groups[g], resources[r], rc);
+            else if (r == 0)
+                sendf(fd, "%s memory: %lld KB of %lld KB in use, %lld KB free\n", groups[g],
+                      (long long)(out.cur >> 10), (long long)(out.lim >> 10), (long long)((out.lim - out.cur) >> 10));
+            else
+                sendf(fd, "%s %s: %lld of %lld\n", groups[g], resources[r], (long long)out.cur, (long long)out.lim);
+        }
+    }
+    pmdmntExit();
+}
+
+// The wireless off for the seconds given (1..30) and on again, with no word
+// from the PC in between: what a dropped Wi-Fi does to everything that listens
+// on the console (each must make its listener anew), and how soon each is back.
+static void cmd_netdown(int fd, const char *arg) {
+    int secs = atoi(arg);
+    if (secs < 1) secs = 1;
+    if (secs > 30) secs = 30;
+    Result rc = nifmInitialize(NifmServiceType_Admin);
+    if (R_FAILED(rc)) { sendf(fd, "ERR nifm:a 0x%x\n", rc); return; }
+    sendf(fd, "OK wireless off for %d s\n", secs);
+    svcSleepThread(300 * 1000 * 1000);
+    rc = nifmSetWirelessCommunicationEnabled(false);
+    printf("wireless off: 0x%x\n", rc);
+    consoleUpdate(NULL);
+    svcSleepThread((u64)secs * 1000 * 1000 * 1000);
+    for (int i = 0; i < 20; i++) {
+        rc = nifmSetWirelessCommunicationEnabled(true);
+        printf("wireless on: 0x%x\n", rc);
+        consoleUpdate(NULL);
+        if (R_SUCCEEDED(rc)) break;
+        svcSleepThread(1000 * 1000 * 1000);
+    }
+    nifmExit();
+}
+
+// The newest entries of the system's play log (pdm): starts and ends of applets
+// and applications, changes of power state (boot, sleep, wake) and of handheld/TV,
+// each with the user clock's time and the steady clock's seconds. With "now" on
+// the first line the steady seconds say how long ago each was.
+static void cmd_events(int fd, const char *arg) {
+    static PdmPlayEvent ev[32];
+    int want = atoi(arg);
+    if (want <= 0) want = 60;
+    Result rc = pdmqryInitialize();
+    if (R_FAILED(rc)) { sendf(fd, "ERR pdm:qry 0x%x\n", rc); return; }
+    s32 total = 0, first = 0, last = 0;
+    rc = pdmqryGetAvailablePlayEventRange(&total, &first, &last);
+    if (R_FAILED(rc)) { sendf(fd, "ERR range 0x%x\n", rc); pdmqryExit(); return; }
+    u64 now = 0;
+    TimeSteadyClockTimePoint tp = {0};
+    timeGetCurrentTime(TimeType_UserSystemClock, &now);
+    timeGetStandardSteadyClockTimePoint(&tp);
+    sendf(fd, "now: user=%llu steady=%lld; entries %d..%d (%d)\n",
+          (unsigned long long)now, (long long)tp.time_point, first, last, total);
+    s32 at = last - want + 1;
+    if (at < first) at = first;
+    while (at <= last) {
+        s32 got = 0;
+        rc = pdmqryQueryPlayEvent(at, ev, 32, &got);
+        if (R_FAILED(rc)) sendf(fd, "ERR query 0x%x at %d\n", rc, at);
+        if (R_FAILED(rc) || got <= 0) break;
+        for (s32 i = 0; i < got; i++) {
+            const PdmPlayEvent *e = &ev[i];
+            char what[96];
+            switch (e->play_event_type) {
+            case PdmPlayEventType_Applet:
+                snprintf(what, sizeof what, "applet %08x%08x id=%u event=%u",
+                         e->event_data.applet.program_id[0], e->event_data.applet.program_id[1],
+                         e->event_data.applet.applet_id, e->event_data.applet.event_type);
+                break;
+            case PdmPlayEventType_Account:
+                snprintf(what, sizeof what, "account type=%u", e->event_data.account.type);
+                break;
+            case PdmPlayEventType_PowerStateChange:
+                snprintf(what, sizeof what, "power %u", e->event_data.power_state_change.value);
+                break;
+            case PdmPlayEventType_OperationModeChange:
+                snprintf(what, sizeof what, "mode %u", e->event_data.operation_mode_change.value);
+                break;
+            default:
+                snprintf(what, sizeof what, "type %u", e->play_event_type);
+                break;
+            }
+            sendf(fd, "%d user=%llu steady=%llu %s\n", at + i, (unsigned long long)e->timestamp_user,
+                  (unsigned long long)e->timestamp_steady, what);
+        }
+        at += got;
+    }
+    pdmqryExit();
+}
+
 static void sysinfo(int fd) {
     SetSysFirmwareVersion fw;
     if (R_SUCCEEDED(setsysGetFirmwareVersion(&fw)))
@@ -146,6 +389,32 @@ static void sysinfo(int fd) {
     u32 a = gethostid();
     inet_ntop(AF_INET, &a, ip, sizeof ip);
     sendf(fd, "ip: %s port %d\n", ip, PORT);
+    sendf(fd, "up: %llu s since power-on\n", (unsigned long long)(armTicksToNs(armGetSystemTick()) / 1000000000ULL));
+    sendf(fd, "restart: REBOOT is refused, REBOOT FORCE restarts (what boots then is not Atmosphere's to say)\n");
+    if (R_SUCCEEDED(psmInitialize())) {
+        u32 pct = 0;
+        PsmChargerType ch = PsmChargerType_Unconnected;
+        psmGetBatteryChargePercentage(&pct);
+        psmGetChargerType(&ch);
+        sendf(fd, "battery: %u%%, charger %d (0=none 1=enough power 2=low power 3=not supported)\n", pct, (int)ch);
+        psmExit();
+    }
+    if (R_SUCCEEDED(nifmInitialize(NifmServiceType_User))) {
+        NifmInternetConnectionType type = NifmInternetConnectionType_WiFi;
+        NifmInternetConnectionStatus status = NifmInternetConnectionStatus_ConnectingUnknown1;
+        u32 strength = 0;
+        Result rc = nifmGetInternetConnectionStatus(&type, &strength, &status);
+        if (R_SUCCEEDED(rc))
+            sendf(fd, "network: %s, signal %u of 3, status %d (4=connected)\n",
+                  type == NifmInternetConnectionType_WiFi ? "Wi-Fi" : "wired", strength, (int)status);
+        else
+            sendf(fd, "network: no connection (0x%x)\n", rc);
+        nifmExit();
+    }
+    SetSysSleepSettings ss;
+    if (R_SUCCEEDED(setsysGetSleepSettings(&ss)))
+        sendf(fd, "auto-sleep: handheld plan %d, console plan %d (5=never; SLEEP sets them)\n",
+              ss.handheld_sleep_plan, ss.console_sleep_plan);
 }
 
 static void cmd_list(int fd, const char *path) {
@@ -229,6 +498,12 @@ static void handle(int fd) {
         consoleUpdate(NULL);
         if (!strcmp(line, "INFO")) { sysinfo(fd); sendf(fd, "END\n"); }
         else if (!strcmp(line, "NOSLEEP")) { disable_sleep(fd); sendf(fd, "END\n"); }
+        else if (!strcmp(line, "SLEEP")) { cmd_sleep(fd, arg); sendf(fd, "END\n"); }
+        else if (!strcmp(line, "PS")) { cmd_ps(fd); sendf(fd, "END\n"); }
+        else if (!strcmp(line, "SYS")) { cmd_sys(fd, arg); sendf(fd, "END\n"); }
+        else if (!strcmp(line, "LIMITS")) { cmd_limits(fd); sendf(fd, "END\n"); }
+        else if (!strcmp(line, "NETDOWN")) { cmd_netdown(fd, arg); return; }
+        else if (!strcmp(line, "EVENTS")) { cmd_events(fd, arg); sendf(fd, "END\n"); }
         else if (!strcmp(line, "LIST")) cmd_list(fd, *arg ? arg : "sdmc:/");
         else if (!strcmp(line, "PUT")) {
             char *p = strchr(arg, ' ');
@@ -264,6 +539,14 @@ static void handle(int fd) {
             return;
         }
         else if (!strcmp(line, "REBOOT")) {
+            // A restart from software is the hardware's reset. What boots after it is up to the
+            // console: on 2 Dec 2026 a modchipped OLED came back in its stock firmware, where nothing
+            // of the custom firmware runs and no tool on the PC reaches it; it took its owner's hand.
+            if (strcmp(arg, "FORCE")) {
+                sendf(fd, "ERR not restarted: after a restart from software the console may boot its stock "
+                          "firmware, with no way back in from the PC. REBOOT FORCE restarts it all the same\n");
+                continue;
+            }
             sendf(fd, "OK rebooting\n");
             spsmInitialize();
             spsmShutdown(true);
@@ -307,7 +590,7 @@ int main(int argc, char **argv) {
     consoleUpdate(NULL);
 
     int srv = make_listener();
-    u64 frame = 0, t0 = armGetSystemTick();
+    u64 frame = 0, t0 = armGetSystemTick(), made = t0;
 
     while (appletMainLoop() && !g_quit) {
         padUpdate(&pad);
@@ -323,11 +606,19 @@ int main(int argc, char **argv) {
             handle(c);
             close(c);
             printf("client done\n");
+            made = armGetSystemTick();
         } else if (srv < 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
             printf("listener error %d, recreating\n", errno);
             if (srv >= 0) close(srv);
             svcSleepThread(500 * 1000 * 1000);
             srv = make_listener();
+            made = armGetSystemTick();
+        } else if (armTicksToNs(armGetSystemTick() - made) >= 30ULL * 1000 * 1000 * 1000) {
+            // A listener left dead by the Wi-Fi's going and coming back says nothing: accept goes on
+            // answering "nothing yet" (2 Dec: the port stayed shut for good). A new one every 30 s.
+            close(srv);
+            srv = make_listener();
+            made = armGetSystemTick();
         }
         // Heartbeat in the top-right corner so a frozen app is visible in screenshots.
         u64 secs = armTicksToNs(armGetSystemTick() - t0) / 1000000000ULL;
