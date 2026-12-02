@@ -126,6 +126,15 @@ void horizon_CollectThreads(void)
     mutexUnlock(&g_detachedLock);
 }
 
+// How many detached threads are still kept: running, or ended and not collected.
+size_t horizon_DetachedThreads(void)
+{
+    mutexLock(&g_detachedLock);
+    const size_t count = g_detachedCount;
+    mutexUnlock(&g_detachedLock);
+    return count;
+}
+
 int __syscall_thread_detach(struct __pthread_t* thread)
 {
     if (!thread || thread == (struct __pthread_t*)~(uintptr_t)0) return EINVAL;

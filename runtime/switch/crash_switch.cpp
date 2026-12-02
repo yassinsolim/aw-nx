@@ -462,6 +462,8 @@ void crash::Install()
             for (unsigned beat = 1;; beat++)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+                // Every half minute: the threads running and what a thread's start needs (horizon::LogThreads).
+                if (beat % 6 == 0) horizon::LogThreads("every 30 s");
                 if (every && std::chrono::steady_clock::now() - lastReport >= std::chrono::seconds(every))
                 {
                     lastReport = std::chrono::steady_clock::now();
