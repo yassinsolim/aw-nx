@@ -291,11 +291,13 @@ Nintendo's highest again for 1785.
 | **Nintendo's highest** | `MW2_CLOCKS=max` | 1785 / 921.6 / 1600 | the highest rates in the console's own tables: more frames, more heat, shorter battery |
 | **Overclock** | `MW2_CLOCKS=oc` | 1963.5 / 1075.2 / 1600 with Horizon-OC; Nintendo's highest without it | about a tenth more frames than Nintendo's highest; needs [Horizon-OC](#overclock-with-horizon-oc) |
 
-With either of the last two the console's own clocks come back when the game
-closes; if the system ended the game before it could, at its next start (the
-game keeps `sdmc:/aw-nx/clocks.txt` while it holds the clocks). If sys-clk
-has a profile for this game, leave Clocks at Console's own: the two would
-both set them.
+With either of the last two, what was there before comes back when the game
+closes: the console's own clocks, or the override you had set in
+Horizon-OC's overlay (a slider you move while the game plays stays yours).
+If the system ended the game before it could, that happens at its next
+start (the game keeps `sdmc:/aw-nx/clocks.txt` while it holds the clocks).
+If sys-clk has a profile for this game, leave Clocks at Console's own: the
+two would both set them.
 
 ### Overclock with Horizon-OC
 
@@ -303,7 +305,8 @@ Everything above runs without it. With
 [Horizon-OC](https://github.com/Horizon-OC/Horizon-OC) (tested: 1.1.0 on
 Atmosphère 1.10.2, on a V2, Lite or OLED) and **Clocks: Overclock** (or
 Nintendo's highest), the game asks its `hoc-clk` sysmodule for the rates
-through the same temporary override its overlay uses, and clears it at exit,
+through the same temporary override its overlay uses, and puts back the
+override that was there before (none, or yours) at exit,
 so Horizon-OC's own caps, thermal and power limits still apply:
 
 1. Copy Horizon-OC's release to the SD card (`atmosphere/kips/hoc.kip`, the

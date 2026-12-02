@@ -17,6 +17,7 @@
 //
 // MW2_CPU_MHZ, MW2_GPU_MHZ, MW2_EMC_MHZ: one clock at a rate of one's own
 // instead of the choice's, with "max" or "oc" only.
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -122,40 +123,68 @@ namespace clocks
         return system && system != held.wanted ? system : 0;
     }
 
+    // Horizon-OC's hoc-clk keeps one manual override per clock, the one its
+    // overlay's sliders set (and the game asks with): the player's, an
+    // earlier run's, or none (0). It answers GetCurrentContext (command 2)
+    // into a buffer of at least its structure's size, where the override
+    // lies at a place that depends on its GetApiVersion (command 0), u32 Hz,
+    // CPU, GPU and memory first: API 1 (0.41, ef65b4d) after the title (u64),
+    // its profile (u32) and two rows of five clocks; API 2 (2.x) after its
+    // "stable" block's first 40 bytes. 0: a layout not known.
+    inline constexpr size_t kHocContextBytes = 0x1000;
+    inline uint32_t HocOverrideAt(uint32_t api)
+    {
+        return api == 1 ? 52 : api == 2 ? 40 : 0;
+    }
+
+    // The overrides in place, from the context's bytes; false when the layout
+    // is not known or the bytes are not clocks (a fork that moved them).
+    inline bool HocOverrides(uint32_t api, const uint8_t* bytes, size_t size, uint32_t out[kModules])
+    {
+        const uint32_t at = HocOverrideAt(api);
+        if (!at || size < at + 4 * kModules) return false;
+        for (int m = 0; m < kModules; m++)
+        {
+            uint32_t hz;
+            std::memcpy(&hz, bytes + at + 4 * m, sizeof hz);
+            if (hz && (hz < 50000000u || hz > 4000000000u)) return false;
+            out[m] = hz;
+        }
+        return true;
+    }
+
     // sdmc:/aw-nx/clocks.txt: written while the game holds changed clocks,
     // removed once it has given them back. Found at the next start, it says
     // the last run ended before it could (the system ended the process).
     struct Left
     {
-        bool hoc = false;      // an override asked of hoc-clk
-        bool docked = false;   // the mode the system rates are for
-        uint32_t system[kModules]{};
-        uint32_t set[kModules]{};
+        bool hoc = false;      // overrides asked of hoc-clk; else rates set through clkrst
+        bool docked = false;   // clkrst: the mode the system rates are for
+        uint32_t system[kModules]{};   // what to give back: hoc-clk's override before the game's (0, none), or the system's rate
+        uint32_t set[kModules]{};      // the game's
     };
 
     inline std::string Write(const Left& left)
     {
-        if (left.hoc) return "hoc\n";
         char line[160];
-        std::snprintf(line, sizeof line, "clkrst %s %u %u %u %u %u %u\n", left.docked ? "docked" : "handheld",
-                      unsigned(left.system[kCpu]), unsigned(left.system[kGpu]), unsigned(left.system[kMemory]),
-                      unsigned(left.set[kCpu]), unsigned(left.set[kGpu]), unsigned(left.set[kMemory]));
+        std::snprintf(line, sizeof line, "%s %s %u %u %u %u %u %u\n", left.hoc ? "hoc" : "clkrst",
+                      left.docked ? "docked" : "handheld", unsigned(left.system[kCpu]), unsigned(left.system[kGpu]),
+                      unsigned(left.system[kMemory]), unsigned(left.set[kCpu]), unsigned(left.set[kGpu]),
+                      unsigned(left.set[kMemory]));
         return line;
     }
 
     inline bool Read(const char* text, Left& left)
     {
         left = Left{};
-        if (std::strncmp(text, "hoc", 3) == 0 && (text[3] == '\n' || text[3] == '\0'))
-        {
-            left.hoc = true;
-            return true;
-        }
-        char mode[16]{};
+        char kind[16]{}, mode[16]{};
         unsigned v[6]{};
-        if (std::sscanf(text, "clkrst %15s %u %u %u %u %u %u", mode, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) != 7)
+        if (std::sscanf(text, "%15s %15s %u %u %u %u %u %u", kind, mode, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) !=
+            8)
             return false;
+        if (!Is(kind, "hoc") && !Is(kind, "clkrst")) return false;
         if (!Is(mode, "docked") && !Is(mode, "handheld")) return false;
+        left.hoc = Is(kind, "hoc");
         left.docked = Is(mode, "docked");
         for (int m = 0; m < kModules; m++)
         {
@@ -175,5 +204,15 @@ namespace clocks
         if (!set || !system || set == system) return 0;
         const uint32_t apart = hzNow > set ? hzNow - set : set - hzNow;
         return apart <= 1000000u ? system : 0;
+    }
+
+    // The override an earlier run left asked of hoc-clk is put back to the
+    // one in place before it -- 0 clearing it -- only where it is still that
+    // run's: one the player set since stays. False: leave it.
+    inline bool UndoHoc(const Left& left, Module module, uint32_t overrideNow, uint32_t& value)
+    {
+        if (!left.hoc || !left.set[module] || overrideNow != left.set[module]) return false;
+        value = left.system[module];
+        return true;
     }
 }

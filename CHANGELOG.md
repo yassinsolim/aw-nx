@@ -17,11 +17,13 @@ port's changes, which this fork shares its runtime with, are in
   tools keep what they set. **Nintendo's highest** (`MW2_CLOCKS=max`, 1785 /
   921.6 / 1600) and **Overclock** (`MW2_CLOCKS=oc`, 1963.5 / 1075.2 / 1600 with
   Horizon-OC) are choices in the launcher; `MW2_CLOCKS=stock` from 0.3.0 now
-  means the console's own. With either choice the console's own come back on
-  every way out, a crash's too (before, a fault ended the process with the
-  clocks still raised), at the rates of the mode the console is in then (before,
-  the start's: docked after starting in the hand, the graphics chip went back
-  to its handheld rate); a run the system ended first leaves
+  means the console's own. With either choice what was there before comes back
+  on every way out, a crash's too (before, a fault ended the process with the
+  clocks still raised): Horizon-OC's override as it was before the game's --
+  yours from its overlay, or none; before, any override was cleared at exit --
+  or the console's own rates for the mode it is in then (before, the start's:
+  docked after starting in the hand, the graphics chip went back to its
+  handheld rate); a run the system ended first leaves
   `sdmc:/aw-nx/clocks.txt`, and the next start puts back what that run left
   (`runtime/switch/clock_choice.h`, `tests/clock_choice_test.cpp`). The
   Switch 2 build reads and sets no clock, as before. Expect fewer frames at

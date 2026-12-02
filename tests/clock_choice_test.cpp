@@ -11,9 +11,15 @@
 //   * clocks.txt reads back what it was written as, and a run that ended
 //     without giving the clocks back has them put back only where they still
 //     sit at its rates, in the same mode.
+//   * With Horizon-OC's hoc-clk, the override in place before the game's --
+//     the player's own, or none -- is the one in place after it, a run the
+//     system ended included; one the player changed during play stays his.
+//     The override is read where each fork's structure keeps it.
 #include "switch/clock_choice.h"
 
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace
@@ -237,7 +243,8 @@ namespace
         Check(clocks::Read(text.c_str(), read) && !read.hoc && !read.docked, "clkrst reads back");
         for (int m = 0; m < clocks::kModules; m++)
             Check(read.system[m] == left.system[m] && read.set[m] == left.set[m], "every rate reads back");
-        for (const char* bad : { "", "hocx", "clkrst docked 1 2 3", "clkrst upside 1 2 3 4 5 6", "garbage" })
+        for (const char* bad : { "", "hocx", "hoc", "hocx handheld 1 2 3 4 5 6", "clkrst docked 1 2 3",
+                                 "clkrst upside 1 2 3 4 5 6", "garbage" })
             Check(!clocks::Read(bad, read), std::string("\"") + bad + "\" is not read");
 
         // The process ended holding them; the next run finds the file.
@@ -258,7 +265,132 @@ namespace
               "moved by something else since (sys-clk, say): left alone");
         Check(clocks::Undo(heldLeft, clocks::kMemory, false, other.rate[clocks::kMemory]) == 1331200000u,
               "the memory back to the hand's 1331.2");
-        Check(clocks::Undo(hoc, clocks::kCpu, false, 1785000000u) == 0, "hoc-clk's: cleared, not set");
+        Check(clocks::Undo(hoc, clocks::kCpu, false, 1785000000u) == 0, "hoc-clk's: given back through it, not clkrst");
+    }
+
+    // ---- Horizon-OC's hoc-clk --------------------------------------------
+
+    // Where the override lies in GetCurrentContext's answer, against the
+    // forks' own structures (0.41's SysClkContext, 2.x's HocClkContext).
+    struct Context041
+    {
+        uint64_t applicationId;
+        uint32_t profile;
+        uint32_t freqs[5], realFreqs[5], overrideFreqs[5];
+    };
+    struct Stable2x
+    {
+        uint32_t freqs[5], realFreqs[5], overrideFreqs[5];
+    };
+
+    void TheContext()
+    {
+        Check(clocks::HocOverrideAt(1) == offsetof(Context041, overrideFreqs), "API 1: 0.41's place");
+        Check(clocks::HocOverrideAt(2) == offsetof(Stable2x, overrideFreqs), "API 2: the stable block's place");
+        Check(clocks::HocOverrideAt(0) == 0 && clocks::HocOverrideAt(3) == 0, "other APIs: not known");
+
+        static uint8_t bytes[clocks::kHocContextBytes];
+        Context041 c{};
+        c.applicationId = 0x0100000000001000ull;
+        c.freqs[0] = 1785000000u;
+        c.overrideFreqs[0] = 1785000000u;
+        c.overrideFreqs[1] = 921000000u;
+        std::memset(bytes, 0, sizeof bytes);
+        std::memcpy(bytes, &c, sizeof c);
+        uint32_t out[clocks::kModules] = { 9, 9, 9 };
+        Check(clocks::HocOverrides(1, bytes, sizeof bytes, out) && out[0] == 1785000000u && out[1] == 921000000u &&
+                  out[2] == 0,
+              "API 1: the CPU and GPU overrides read, no memory override");
+        Check(!clocks::HocOverrides(3, bytes, sizeof bytes, out), "API 3: not read");
+        Check(!clocks::HocOverrides(1, bytes, 60, out), "too short an answer: not read");
+        c.overrideFreqs[2] = 7;
+        std::memcpy(bytes, &c, sizeof c);
+        Check(!clocks::HocOverrides(1, bytes, sizeof bytes, out), "7 Hz is not a clock: not read");
+
+        Stable2x s{};
+        s.overrideFreqs[1] = 1075200000u;
+        std::memset(bytes, 0, sizeof bytes);
+        std::memcpy(bytes, &s, sizeof s);
+        Check(clocks::HocOverrides(2, bytes, sizeof bytes, out) && out[0] == 0 && out[1] == 1075200000u,
+              "API 2: read from the stable block");
+    }
+
+    // system_switch.cpp's SetClocks and RestoreClocks with hoc-clk, which
+    // keeps one override per clock.
+    struct HocGame
+    {
+        uint32_t (&tool)[clocks::kModules];
+        uint32_t before[clocks::kModules]{};
+        clocks::Left left;
+
+        HocGame(uint32_t (&t)[clocks::kModules], const char* setting) : tool(t)
+        {
+            left.hoc = true;
+            for (int m = 0; m < clocks::kModules; m++)
+            {
+                before[m] = tool[m];
+                left.system[m] = before[m];
+                left.set[m] = clocks::WantedHz(clocks::Parse(setting), clocks::Module(m), nullptr);
+                tool[m] = left.set[m];
+            }
+        }
+        void Exit()
+        {
+            for (int m = 0; m < clocks::kModules; m++)
+            {
+                uint32_t value = 0;
+                if (clocks::UndoHoc(left, clocks::Module(m), tool[m], value)) tool[m] = value;
+            }
+        }
+    };
+
+    std::string Overrides(const uint32_t (&o)[clocks::kModules])
+    {
+        char text[64];
+        std::snprintf(text, sizeof text, "%u/%u/%u", o[0], o[1], o[2]);
+        return text;
+    }
+
+    void TheOverride()
+    {
+        for (const char* setting : { "max", "oc" })
+        {
+            const std::string name = setting;
+            uint32_t none[clocks::kModules] = {};
+            HocGame a(none, setting);
+            Check(none[0] && none[1] && none[2], name + ": the game's override while it plays");
+            a.Exit();
+            Check(!none[0] && !none[1] && !none[2], name + ": none before, none after, " + Overrides(none));
+
+            // The player's own (the 1785 / 921 a CPU-and-GPU override leaves).
+            uint32_t player[clocks::kModules] = { 1785000000u, 921000000u, 0 };
+            HocGame b(player, setting);
+            b.Exit();
+            Check(player[0] == 1785000000u && player[1] == 921000000u && player[2] == 0,
+                  name + ": the player's override back exactly, " + Overrides(player));
+
+            // He moves a slider while the game plays: his, and it stays.
+            uint32_t moved[clocks::kModules] = { 1224000000u, 0, 0 };
+            HocGame c(moved, setting);
+            moved[1] = 768000000u;
+            c.Exit();
+            Check(moved[0] == 1224000000u && moved[1] == 768000000u && moved[2] == 0,
+                  name + ": a slider moved during play stays, the rest back, " + Overrides(moved));
+
+            // The system ends the game holding it: clocks.txt, read back at the
+            // next start, gives the player's back.
+            uint32_t killed[clocks::kModules] = { 1581000000u, 0, 0 };
+            HocGame d(killed, setting);
+            clocks::Left found;
+            Check(clocks::Read(clocks::Write(d.left).c_str(), found) && found.hoc, name + ": clocks.txt reads back");
+            for (int m = 0; m < clocks::kModules; m++)
+            {
+                uint32_t value = 0;
+                if (clocks::UndoHoc(found, clocks::Module(m), killed[m], value)) killed[m] = value;
+            }
+            Check(killed[0] == 1581000000u && !killed[1] && !killed[2],
+                  name + ": after a run the system ended, the player's back at the next start, " + Overrides(killed));
+        }
     }
 }
 
@@ -275,6 +407,8 @@ int main()
         AChoice("oc", "1963.5/1075.2/1600.0", docked, true);
     }
     TheLeftFile();
+    TheContext();
+    TheOverride();
     std::printf("clock choice: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

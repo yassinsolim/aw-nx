@@ -94,11 +94,13 @@ namespace
     // Horizon-OC's hoc-clk puts every clock it did not set itself back to
     // stock on its next tick, 300 ms on: set behind its back, the GPU spent
     // most of a match at 307.2 MHz (29 fps). Where it runs the game asks it
-    // instead, with the temporary override its overlay uses, and clears that
-    // at exit. Its own caps and thermal and power limits then apply.
+    // instead, with the temporary override its overlay uses, and gives back
+    // at exit the override that was in place before -- the player's own from
+    // the overlay, or none. Its own caps and thermal and power limits apply.
     Service g_hoc{};
     bool g_hocOpen = false;
-    constexpr u32 kHocSetOverride = 8;
+    constexpr u32 kHocGetApiVersion = 0, kHocGetContext = 2, kHocSetOverride = 8;
+    u32 g_hocBefore[clocks::kModules]{};   // the overrides in place before the game's (0: none)
     int g_clockChanges = 0;   // the changes logged (KeepClocks)
 
     // A request for a service no one has registered waits until one does;
@@ -117,6 +119,21 @@ namespace
     {
         const struct { u32 module, hz; } args{ clock.hocModule, hz };
         return serviceDispatchIn(&g_hoc, kHocSetOverride, args);
+    }
+
+    // The overrides hoc-clk holds now (clock_choice.h's HocOverrides); false
+    // when its answer is not one whose layout is known.
+    bool ReadHocOverrides(u32 out[clocks::kModules])
+    {
+        u32 api = 0;
+        if (R_FAILED(serviceDispatchOut(&g_hoc, kHocGetApiVersion, api))) return false;
+        static u8 context[clocks::kHocContextBytes];
+        std::memset(context, 0, sizeof context);
+        SfDispatchParams params{};
+        params.buffer_attrs.attr0 = SfBufferAttr_HipcAutoSelect | SfBufferAttr_Out;
+        params.buffers[0] = { context, sizeof context };
+        if (R_FAILED(serviceDispatchImpl(&g_hoc, kHocGetContext, nullptr, 0, nullptr, 0, params))) return false;
+        return clocks::HocOverrides(api, context, sizeof context, out);
     }
 
     // The memory's highest rate, above 1600 MHz only with Horizon-OC's loader
@@ -148,17 +165,18 @@ namespace
         left.docked = horizon::Docked();
         for (int m = 0; m < clocks::kModules; m++)
         {
-            left.system[m] = g_clocks[m].held.system[left.docked];
+            left.system[m] = g_hocOpen ? g_hocBefore[m] : g_clocks[m].held.system[left.docked];
             left.set[m] = g_clocks[m].held.wanted;
         }
         return left;
     }
 
     // clocks.txt at the start: the last run changed the clocks and the
-    // system ended it before it gave them back. hoc-clk's override is
-    // cleared, and a clock it set through clkrst goes back to the system's
-    // rate where it still sits at that run's (clock_choice.h's Undo). Done
-    // whatever this run's choice: it is the last run's exit, finished.
+    // system ended it before it gave them back. hoc-clk's override goes back
+    // to the one before that run's, and a clock set through clkrst to the
+    // system's rate, each only where it is still that run's
+    // (clock_choice.h's UndoHoc and Undo). Done whatever this run's choice:
+    // it is the last run's exit, finished.
     void PutBackLeft()
     {
         FILE* file = std::fopen(LeftFile(), "r");
@@ -176,9 +194,21 @@ namespace
         if (left.hoc)
         {
             if (!HasService("hoc:clk") || R_FAILED(smGetService(&g_hoc, "hoc:clk"))) return;
-            for (Clock& clock : g_clocks) HocOverride(clock, 0);
+            u32 now[clocks::kModules]{};
+            if (!ReadHocOverrides(now))
+                LOGW("clocks: the last run ended holding an override in hoc-clk, whose answers are not known here:"
+                     " left as it is");
+            else
+                for (Clock& clock : g_clocks)
+                {
+                    const clocks::Module module = clocks::Module(&clock - g_clocks);
+                    u32 before = 0;
+                    if (!clocks::UndoHoc(left, module, now[module], before)) continue;
+                    HocOverride(clock, before);
+                    LOGW("clocks: the last run ended with hoc-clk's %s override at its %.1f MHz; %s again",
+                         ClockName(clock), now[module] / 1e6, before ? "the one before it" : "none");
+                }
             serviceClose(&g_hoc);
-            LOGW("clocks: the last run ended before it cleared its override in hoc-clk; cleared now");
             return;
         }
         const bool docked = horizon::Docked();
@@ -415,7 +445,36 @@ void horizon::SetClocks()
     PutBackLeft();
     char line[200];
     int at = 0;
-    if (g_choice == clocks::Choice::Console)
+    bool leave = g_choice == clocks::Choice::Console;
+    if (!leave)
+    {
+        // MW2_CLOCKS_NO_HOC=1, for a test only: the clkrst path of a console
+        // without Horizon-OC, on one with it. hoc-clk puts its own rates back
+        // on its next tick, and KeepClocks sets the game's again; a player
+        // never wants it.
+        const char* noHoc = std::getenv("MW2_CLOCKS_NO_HOC");
+        const bool skipHoc = noHoc && std::strcmp(noHoc, "1") == 0;
+        if (skipHoc)
+            LOGW("clocks: MW2_CLOCKS_NO_HOC=1 (a test): set through clkrst, as without Horizon-OC; hoc-clk, if it"
+                 " runs, puts its own back on its next tick");
+        g_hocOpen = !skipHoc && HasService("hoc:clk") && R_SUCCEEDED(smGetService(&g_hoc, "hoc:clk"));
+        // What hoc-clk holds now is what it gets back at exit; not known, it
+        // is not asked for anything (its override would be lost).
+        if (g_hocOpen && !ReadHocOverrides(g_hocBefore))
+        {
+            LOGW("clocks: Horizon-OC's hoc-clk answers in a way not known here, so what it holds now could not be"
+                 " given back at exit: %s is not asked for, and the clocks stay Horizon-OC's",
+                 clocks::Name(g_choice));
+            serviceClose(&g_hoc);
+            g_hocOpen = false;
+            leave = true;
+        }
+        else if (g_hocOpen && (g_hocBefore[clocks::kCpu] || g_hocBefore[clocks::kGpu] || g_hocBefore[clocks::kMemory]))
+            LOGI("clocks: hoc-clk already holds an override (CPU %.1f, GPU %.1f, memory %.1f MHz; 0, none): the"
+                 " game's takes its place while it plays, and it comes back at exit",
+                 g_hocBefore[clocks::kCpu] / 1e6, g_hocBefore[clocks::kGpu] / 1e6, g_hocBefore[clocks::kMemory] / 1e6);
+    }
+    if (leave)
     {
         // Read, never set: sys-clk, Horizon-OC and the system keep them.
         for (Clock& clock : g_clocks)
@@ -430,16 +489,6 @@ void horizon::SetClocks()
     }
     else
     {
-        // MW2_CLOCKS_NO_HOC=1, for a test only: the clkrst path of a console
-        // without Horizon-OC, on one with it. hoc-clk puts its own rates back
-        // on its next tick, and KeepClocks sets the game's again; a player
-        // never wants it.
-        const char* noHoc = std::getenv("MW2_CLOCKS_NO_HOC");
-        const bool skipHoc = noHoc && std::strcmp(noHoc, "1") == 0;
-        if (skipHoc)
-            LOGW("clocks: MW2_CLOCKS_NO_HOC=1 (a test): set through clkrst, as without Horizon-OC; hoc-clk, if it"
-                 " runs, puts its own back on its next tick");
-        g_hocOpen = !skipHoc && HasService("hoc:clk") && R_SUCCEEDED(smGetService(&g_hoc, "hoc:clk"));
         for (Clock& clock : g_clocks)
         {
             if (!clock.open) continue;
@@ -522,17 +571,26 @@ void horizon::SetClocks()
 }
 
 // First on every way out (crash_switch.cpp), before anything that may fail:
-// hoc-clk's override cleared, or the system's latest own rate set again.
+// hoc-clk's override back to the one in place before the game's (none, or
+// the player's), or the system's latest own rate set again. An override the
+// player changed in the overlay meanwhile is his, and stays.
 // The sessions stay open; the process is ending.
 void horizon::RestoreClocks()
 {
     if (!g_clocksSet.exchange(false)) return;
     const bool docked = Docked();
+    u32 now[clocks::kModules]{};
+    const bool read = g_hocOpen && ReadHocOverrides(now);
+    clocks::Left mine = Holding();
     for (Clock& clock : g_clocks)
         if (clock.open)
         {
+            const clocks::Module module = clocks::Module(&clock - g_clocks);
+            u32 before = g_hocBefore[module];
             if (g_hocOpen)
-                HocOverride(clock, 0);
+            {
+                if (!read || clocks::UndoHoc(mine, module, now[module], before)) HocOverride(clock, before);
+            }
             else if (const u32 hz = clocks::GiveBack(clock.held, docked))
                 clkrstSetClockRate(&clock.session, hz);
         }
