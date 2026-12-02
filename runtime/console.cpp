@@ -17,6 +17,7 @@
 #include "guest.h"
 #include "log.h"
 #include "console.h"
+#include "achievements.h"
 #include "console_queue.h"
 #include "bots.h"
 #include "diagnostics.h"
@@ -37,6 +38,32 @@ void console::Pump(PPCContext& ctx, uint8_t* base)
     // Cbuf_AddText wants a newline-terminated line, the way a .cfg supplies it.
     if (text.back() != '\n') text += '\n';
     if (text.size() > 192) { LOGW("console: \"%s\" is too long", text.c_str()); return; }
+
+    // The runtime's own, which the title has no command for (achievements.h):
+    // what the title itself sends when it has earned one, to XAM, in guest
+    // memory below the stack as the commands below are.
+    if (uint32_t id = 0; achievements::ConsoleLine(text.c_str(), id))
+    {
+        const uint32_t at = ctx.r1.u32;
+        if (!id) { LOGW("console: achievement wants an id (achievement 192)"); return; }
+        if (at < 0x1000) { LOGW("console: no guest stack to borrow"); return; }
+        const uint32_t block = (at - 0x100) & ~0xFu;
+        PPC_STORE_U32(block, 1);             // { count, list }
+        PPC_STORE_U32(block + 4, block + 16);
+        PPC_STORE_U32(block + 16, 0);        // the list: { player 0, id }
+        PPC_STORE_U32(block + 20, id);
+        const PPCContext saved = ctx;
+        ctx.r1.u64 = (at - 0x200) & ~0xFull;
+        ctx.r3.u64 = 0xFB;                   // the XGI app
+        ctx.r4.u64 = 0x000B0008;             // XUserWriteAchievements
+        ctx.r5.u64 = 0;                      // no overlapped: it is answered here
+        ctx.r6.u64 = block;
+        ctx.r7.u64 = 8;
+        __imp__XMsgStartIORequest(ctx, base);
+        LOGI("console: achievement %u sent as the title sends it: XAM answered %u", id, ctx.r3.u32);
+        ctx = saved;
+        return;
+    }
 
     const uint32_t sp = ctx.r1.u32;
     if (sp < 0x1000) { LOGW("console: no guest stack to borrow"); return; }

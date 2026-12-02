@@ -7,6 +7,8 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **Achievements.** The game's call to say an achievement was earned (`XUserWriteAchievements`) is kept on the SD card in rexglue's form, where [PortZone](https://github.com/JohnUzoka/portzone-nx) lists a port's: `sdmc:/aw-nx/achievements/41560914.toml` (what you have earned), `names.toml` (all 50, in the game's eight languages, written from its own executable at each start) and the pictures. A popup (name and gamerscore) is drawn over the top middle of the picture for four seconds, with the console's own fonts. See [docs/achievements.md](docs/achievements.md). Checked on a Switch and on Windows by sending the runtime's message for one (`MW2_CONSOLE="100:achievement 194"`), not yet by playing to one.
+
 - **Closing AW from the HOME menu no longer shows "The software was closed
   because an error occurred."** The game holds the close to write its caches,
   then ended its process without telling the system, which takes that for a

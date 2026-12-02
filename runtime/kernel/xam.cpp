@@ -10,6 +10,7 @@
 #include "objects.h"
 #include "voice.h"
 #include "../guest.h"
+#include "../achievements.h"
 #include "../log.h"
 #include "../friends.h"
 #include "../presence.h"
@@ -1245,6 +1246,21 @@ namespace
         return {};
     }
 
+    // XUserWriteAchievements: (how many, the XUSER_ACHIEVEMENTs), each
+    // { user index, achievement id }. With no Live to tell, what has been
+    // earned is kept on this machine (achievements.h), written before the
+    // title hears that it was.
+    Reply XgiUserWriteAchievements(uint32_t buffer)
+    {
+        const auto* write = GuestPtr<be32>(buffer);
+        if (!write) return Result(0x80070057);
+        const uint32_t count = write[0];
+        const auto* list = GuestPtr<be32>(write[1]);
+        if (count && (!list || count > 1024)) return Result(0x80070057);
+        for (uint32_t i = 0; i < count; i++) achievements::Earned(list[i * 2], list[i * 2 + 1]);
+        return {};
+    }
+
 #ifdef COD4_TITLE_MP
     // XUserReadStats: (title, players, their XUIDs, views asked for, their
     // specifications, the size of the results, the results). No service keeps
@@ -1285,7 +1301,7 @@ namespace
 #ifdef COD4_TITLE_MP
             if (message == 0x000B0021) return true;
 #endif
-            return message == 0x000B0006 || message == 0x000B0007 || message == 0x000B0010 ||
+            return message == 0x000B0006 || message == 0x000B0007 || message == 0x000B0008 || message == 0x000B0010 ||
                    message == 0x000B0011 || message == 0x000B0012 || message == 0x000B0013 ||
                    message == 0x000B0014 || message == 0x000B0015 || message == 0x000B0018 ||
                    message == 0x000B001C || message == 0x000B001E || message == 0x000B001F ||
@@ -1321,6 +1337,7 @@ namespace
             {
             case 0x000B0006: return XgiUserSetContext(param1);
             case 0x000B0007: return XgiUserSetProperty(param1);
+            case 0x000B0008: return XgiUserWriteAchievements(param1);
             case 0x000B0010: return XgiSessionCreate(param1, param2);
             case 0x000B0011: return XgiSessionDelete(param1);
             case 0x000B0012: return XgiSessionJoinRemote(param1, param2);
