@@ -67,7 +67,9 @@ SD card.
 **Then, to play:** hold **R** while starting any game on the HOME menu. The
 Homebrew Menu opens in that game's place; choose **Call of Duty: Advanced
 Warfare**. (The Homebrew Menu from the album does not have enough memory for
-the game, and the launcher says so.)
+the game, and the launcher says so. Starting the game's programs, `aw.nro`,
+`awmp.nro` or `awmp17.nro`, straight from the album is not supported: they
+stop at their start.)
 
 The launcher's main screen has **Campaign**, **Multiplayer** (it shows which
 version it starts), **Exo Zombies** (with title update 17), **Bots** (left and

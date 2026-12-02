@@ -7,6 +7,15 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **Closing AW from the HOME menu no longer shows "The software was closed
+  because an error occurred."** The game holds the close to write its caches,
+  then ended its process without telling the system, which takes that for a
+  crash. It now asks the system to close it, with ISelfController's Exit as
+  libnx's own exit does for an application (`runtime/switch/system_switch.cpp`).
+  Starting the game's programs straight from the album's Homebrew Menu is not
+  supported: there is too little memory there, and they stop at their start
+  (the launcher refuses the album already).
+
 - **AW no longer freezes after many matches in one session.** After 8 to 16
   matches the game stopped in the lobby: each match starts a thread of the
   title's whose 8 MB stack has to come from malloc in one piece, and by then
