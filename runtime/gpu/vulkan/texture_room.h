@@ -16,9 +16,15 @@
 // other, so their waits are up together: a few hundred of them made again in
 // one frame with the heap as short as it was is a frame of a third of a
 // second, and another each time the waits double. So a frame makes only
-// kRefusalsAFrame uploads that are refused: after them, every upload that
-// would have to read a texture waits for the next frame, a new one as much as
-// one whose wait is up.
+// kRefusalsAFrame uploads that are refused: after them, an upload whose wait
+// is up waits for the next frame.
+//
+// A texture never refused is not held back by them. Nothing says it will be
+// refused -- a small one fits a hole in a block when no new block can be had
+// -- and a frame has only as many of those as the title binds for the first
+// time, which it reads in any case. Held back with the rest, everything new
+// stayed black for as long as the waiting ones took their turns two a frame:
+// a hundred frames for two hundred of them, and again at each doubling.
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -36,7 +42,8 @@ namespace vk::textures::room
     {
         New,     // never refused: made now
         Again,   // refused before and its wait is up: made again now
-        Wait,    // the stand-in for now
+        Wait,    // refused before: the stand-in until its wait is up, and
+                 // then until a frame that has not had its refusals
     };
 
     // The uploads that found no room, by fetch constant (`Key`), each with the
@@ -49,9 +56,9 @@ namespace vk::textures::room
         Answer Ask(const Key& key, uint64_t frame) const
         {
             const auto waiting = m_waits.find(key);
-            if (waiting != m_waits.end() && frame < waiting->second.at) return Answer::Wait;
-            if (Spent(frame)) return Answer::Wait;
-            return waiting != m_waits.end() ? Answer::Again : Answer::New;
+            if (waiting == m_waits.end()) return Answer::New;
+            if (frame < waiting->second.at || Spent(frame)) return Answer::Wait;
+            return Answer::Again;
         }
 
         // The upload of `key` made in `frame` found no room.

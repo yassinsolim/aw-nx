@@ -456,11 +456,12 @@ namespace
         // A fetch constant whose texture found no room -- no memory, or no
         // id -- is not answered with that for good, as other failures are
         // (Upload): it samples the stand-in until it is made again, later
-        // each time it is refused, and a frame makes only so many that are
-        // (texture_room.h). `refusedForRoom` is set by the failure
-        // (FailForRoom) and cleared before each upload.
+        // each time it is refused, and a frame makes only so many again that
+        // are (texture_room.h). `refusedForRoom` is set by the failure
+        // (FailForRoom) and cleared before each upload, `refusalSaid` with
+        // it once the log has the refusal (SayRefused).
         vk::textures::room::Waits<std::array<uint32_t, 6>, WordsHash> waits;
-        bool refusedForRoom = false;
+        bool refusedForRoom = false, refusalSaid = false;
         // Uploads refused for room, the binds answered with the stand-in while
         // one waited, the uploads made again and how many of those were had.
         uint64_t roomRefusals = 0, roomWaitBinds = 0, roomRetries = 0, roomRetriesHad = 0;
@@ -542,6 +543,7 @@ namespace
     void SayRefused(const Image& image, const VkMemoryRequirements& needs, const char* asked,
                     const vk::imagememory::Refusal& refusal)
     {
+        g.refusalSaid = true;
         static std::chrono::steady_clock::time_point last{};
         static uint64_t unsaid = 0;
         const auto now = std::chrono::steady_clock::now();
@@ -571,6 +573,30 @@ namespace
              (unsigned long long)held.alone, (unsigned long long)(held.aloneBytes >> 20), g.doomed.size(),
              (unsigned long long)(g.doomedBytes >> 20), g.lingering.size(),
              (unsigned long long)(g.lingeringBytes >> 20), heap, g.failures, (unsigned long long)unsaid);
+        unsaid = 0;
+    }
+
+    // A refusal that is not the driver's -- no bytes of the heap to read the
+    // texture into, to decode it or to list its copy, no staging, no id --
+    // said as it happens too, with what it was for want of: once a second at
+    // most.
+    void SayNoRoom()
+    {
+        static std::chrono::steady_clock::time_point last{};
+        static uint64_t unsaid = 0;
+        const auto now = std::chrono::steady_clock::now();
+        if (last != std::chrono::steady_clock::time_point{} && now - last < std::chrono::seconds(1))
+        {
+            unsaid++;
+            return;
+        }
+        last = now;
+        char heap[240];
+        SayHeap(heap, sizeof heap);
+        LOGW("textures: an upload found no room (%s), frame %llu%s; %llu refused so far, %zu waiting, %llu unsaid"
+             " since the last line",
+             g.lastError.c_str(), (unsigned long long)g.frame, heap, (unsigned long long)g.roomRefusals,
+             g.waits.Waiting(), (unsigned long long)unsaid);
         unsaid = 0;
     }
 
@@ -3065,6 +3091,7 @@ namespace
     {
         g.waits.Refused(key, g.frame);
         g.roomRefusals++;
+        if (!g.refusalSaid) SayNoRoom();
         g.pressureLookDue = true;
         return vk::textures::kNone;
     }
@@ -3119,9 +3146,10 @@ uint64_t vk::textures::Upload(const gpu::TextureFetch& fetch, const char** error
     }
 
     // A texture that found no room before (FailForRoom) samples the stand-in
-    // until its wait is up, and is then made again. So does any texture that
-    // would be read in a frame that has had its refusals: each of those read
-    // its texture before it was refused (texture_room.h).
+    // until its wait is up, and is then made again -- in a frame that has not
+    // had its refusals yet: each of those read its texture before it was
+    // refused. One never refused is made whatever the frame has had
+    // (texture_room.h).
     const room::Answer asked = g.waits.Ask(key, g.frame);
     if (asked == room::Answer::Wait)
     {
@@ -3141,7 +3169,7 @@ uint64_t vk::textures::Upload(const gpu::TextureFetch& fetch, const char** error
     // Watched before it is read, so a write after the read shows.
     const uint64_t watchStamp = TrackSource(extents.baseAddress, base ? extents.baseBytes : 0,
                                             extents.mipAddress, mips ? extents.mipBytes : 0);
-    g.refusedForRoom = false;
+    g.refusedForRoom = g.refusalSaid = false;
     gpu::TextureData data;
     try
     {
@@ -3212,7 +3240,7 @@ uint64_t vk::textures::Upload(const gpu::TextureFetch& fetch, const char** error
         replacement.reset();
         skin = 0;
         frame = gpu::replace::kStill;
-        g.refusedForRoom = false;
+        g.refusedForRoom = g.refusalSaid = false;
         id = make(nullptr);
     }
     // No room is not kept as the answer: the texture is made again later.

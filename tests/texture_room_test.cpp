@@ -5,10 +5,11 @@
 //
 //   * A refused upload waits 30 frames, then twice as long after each refusal,
 //     960 at most; made, or failed for another reason, it waits no more.
-//   * A frame makes two uploads that are refused. After them every upload that
-//     would read a texture waits for the next frame -- one never refused as
-//     much as one whose wait is up -- so three hundred waits that end together
-//     are two reads a frame, not three hundred in one.
+//   * A frame makes two uploads that are refused. After them an upload whose
+//     wait is up waits for the next frame, so three hundred waits that end
+//     together are two reads a frame, not three hundred in one.
+//   * A texture never refused is never held back by them: it is made in the
+//     frame that binds it, in every frame the waiting ones take their turns in.
 //   * Past 4096 waiting, those not bound since their wait was up are forgotten
 //     first, and the rest only if that made no room.
 //   * The heap is short under 128 MB free or with no piece for a block, very
@@ -99,9 +100,8 @@ namespace
         Check(made == room::kRefusalsAFrame && waited == 200 - room::kRefusalsAFrame,
               "a frame reads two textures that are refused, and the rest wait for the next");
         Check(waits.Spent(1130) && !waits.Spent(1131), "the frame has had its refusals; the next has not");
-        Check(waits.Ask(5000, 1130) == Answer::Wait, "a texture never refused waits out such a frame too");
-        Check(waits.Ask(5000, 1131) == Answer::New && waits.Waiting() == 200,
-              "and is made in the next, having left nothing behind");
+        Check(waits.Ask(5000, 1130) == Answer::New && waits.Waiting() == 200,
+              "a texture never refused is made in such a frame all the same");
 
         // The frames after it work through the rest, two a frame. The ones
         // refused again first are due again first, 60 frames on, and are
@@ -110,7 +110,7 @@ namespace
         // hundred is made again 160 frames in, not 100.
         std::vector<bool> tried(200, false);
         tried[0] = tried[1] = true;
-        uint32_t left = 200 - room::kRefusalsAFrame, most = 0;
+        uint32_t left = 200 - room::kRefusalsAFrame, most = 0, newOnes = 0, newMade = 0;
         uint64_t frame = 1131;
         for (; left && frame < 1131 + 1000; frame++)
         {
@@ -127,10 +127,18 @@ namespace
                 }
             }
             most = std::max(most, now);
+            // What the title binds for the first time in that frame, after
+            // them in the frame's draws: made, though the frame has had its
+            // refusals -- and one that is had leaves nothing behind.
+            const uint32_t fresh = 100000 + uint32_t(frame);
+            newOnes++;
+            newMade += waits.Ask(fresh, frame) == Answer::New;
         }
         Check(left == 0 && most == room::kRefusalsAFrame,
               "every one of them is made again, and never more than two are refused in a frame");
         Check(frame - 1130 == 160, "the last of them 160 frames after their waits were up together");
+        Check(newOnes == 159 && newMade == newOnes && waits.Waiting() == 200,
+              "and in every one of those frames a texture never refused was made");
 
         // Uploads that are had do not count: a frame makes as many as it has.
         Waits roomy;
@@ -140,14 +148,19 @@ namespace
             if (roomy.Ask(key, 2000) == Answer::Again) { roomy.Settled(key); had++; }
         Check(had == 50 && roomy.Waiting() == 0, "a frame with room makes every upload whose wait is up");
 
-        // One refusal is not the frame's last.
+        // One refusal is not the frame's last, and the count is a frame's.
         Waits one;
-        one.Refused(1, 10);
-        Check(!one.Spent(10) && one.Ask(2, 10) == Answer::New, "one refusal leaves the frame an upload to try");
-        one.Refused(2, 10);
-        Check(one.Spent(10) && one.Ask(3, 10) == Answer::Wait, "the second ends it");
-        one.Refused(3, 11);
-        Check(!one.Spent(11), "refusals are counted a frame at a time");
+        one.Refused(5, 0);
+        one.Refused(6, 0);
+        one.Refused(1, 40);
+        Check(!one.Spent(40) && one.Ask(5, 40) == Answer::Again,
+              "one refusal leaves the frame an upload to make again");
+        one.Refused(5, 40);
+        Check(one.Spent(40) && one.Ask(6, 40) == Answer::Wait, "the second ends it for one whose wait is up");
+        Check(one.Ask(7, 40) == Answer::New, "and not for one never refused");
+        one.Refused(7, 40);
+        Check(one.Ask(8, 40) == Answer::New, "however many of those the frame has refused");
+        Check(!one.Spent(41) && one.Ask(6, 41) == Answer::Again, "refusals are counted a frame at a time");
     }
 
     void Capacity()

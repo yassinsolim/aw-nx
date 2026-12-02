@@ -264,9 +264,10 @@ describes, uploading it the first time it is seen.
   `MW2_TEXTURE_RETIRE=0` keeps the range until the image is destroyed.
 - **No room.** A texture the driver has no memory for, or the heap no bytes to
   read it into, samples the stand-in and is made again later: after 30 frames,
-  then twice as long after each refusal up to 960, and no more than two refused
-  uploads in a frame, since each has read its texture first
-  (`texture_room.h`). Other failures stay cached. On the Switch, where the
+  then twice as long after each refusal up to 960. A frame that has had two
+  uploads refused makes no more of them again until the next, since each read
+  its texture first; a texture never refused is made in the frame that binds
+  it all the same (`texture_room.h`). Other failures stay cached. On the Switch, where the
   driver's memory, the guest's and the runtime's are one heap, the cache looks
   at that heap every 64 frames and soon after a refusal: under 128 MB free, or
   with no piece of it left for a 16 MB block, it gives back its empty blocks
