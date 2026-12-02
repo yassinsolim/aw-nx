@@ -1424,7 +1424,15 @@ void vk::renderer::Draw(const gpu::RegisterFile& r, const DrawCall& call)
     // copy, a texture's bytes -- is skipped rather than ending the game: on
     // the Switch the heap is the guest's, the driver's and this runtime's at
     // once, and an uncaught std::bad_alloc on this thread was a match's end
-    // (2 Dec). The commands recorded before it stay whole.
+    // (2 Dec). The commands recorded before it stay whole. What the draw had
+    // part-made when it stopped is not relied on: the state it may have
+    // noted as set without the command that sets it is set again by the
+    // next draw, as after a segment's boundary (CloseSegment), and the
+    // slot's kept vertex ranges -- two lists, which an insert into one and
+    // not the other leaves a range apart (KeptWindow) -- are none from here
+    // on and all go at the slot's next frame, as when a draw finds no room
+    // beside them. The texture cache keeps its own house: an upload is
+    // stored whole or not at all (UploadOne).
     for (;;)
     {
         const bool first = !g.recording || !g.arenaUsed;
@@ -1439,6 +1447,11 @@ void vk::renderer::Draw(const gpu::RegisterFile& r, const DrawCall& call)
             if (skipped++ % 1000 == 0)
                 LOGW("renderer: a draw found no memory and is skipped (%llu so far)",
                      (unsigned long long)skipped);
+            g.bound = State::Bound{};
+            State::Slot& slot = g.slots[g.slot];
+            slot.keptStarts.clear();
+            slot.kept.clear();
+            slot.keptLet = State::Slot::Let::All;
             Skip("no memory (std::bad_alloc)");
             return;
         }

@@ -120,6 +120,16 @@ endif()
 target_compile_definitions(image-memory-test PRIVATE MW2_HAVE_VULKAN=1)
 add_test(NAME image-memory COMMAND image-memory-test)
 
+# ---- a texture that found no room, and the Switch's heap -------------------
+# When the texture cache makes a texture again that found no memory, how many
+# such uploads a frame makes, and when it takes the heap to be short and asks
+# how much of it is free (runtime/gpu/vulkan/texture_room.h): the frame a
+# console has no memory in cannot be asked for, so the rules are checked here.
+add_executable(texture-room-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/texture_room_test.cpp")
+target_include_directories(texture-room-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME texture-room COMMAND texture-room-test)
+
 # ---- release tag order -----------------------------------------------------
 # launcher/version.h decides whether a release is newer than the running build
 # (launcher/update.cpp). A tag it cannot read means the launcher never offers
@@ -196,6 +206,7 @@ if(WIN32)
     target_link_options(bc-test PRIVATE -static)
     target_link_options(volume-test PRIVATE -static)
     target_link_options(image-memory-test PRIVATE -static)
+    target_link_options(texture-room-test PRIVATE -static)
     target_link_options(version-test PRIVATE -static)
     target_link_options(demonware-test PRIVATE -static)
     target_link_options(demonware-aw17-test PRIVATE -static)

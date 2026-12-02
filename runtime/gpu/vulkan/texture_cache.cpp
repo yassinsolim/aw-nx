@@ -86,6 +86,7 @@ void vk::textures::BeginUploads(uint32_t) {}
 #include <vulkan/vulkan.h>
 #include "util.h"
 #include "image_memory.h"
+#include "texture_room.h"
 
 #if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
 #include <malloc.h>
@@ -95,6 +96,8 @@ extern std::atomic<uint64_t> g_nvkTag;   // switch/nvk_log_switch.cpp
 
 namespace
 {
+    namespace room = vk::textures::room;
+
     // MW2_FLASH_HUNT=1 (tools/flash_hunt.sh): every texture that reaches the
     // screen with nothing in it gets its line, not only the first few, so each
     // can be matched with a flash somebody saw.
@@ -421,9 +424,9 @@ namespace
         // Doomed images whose views are destroyed, each with the frame that was
         // in, until the GPU has finished the frames after it (DestroyDoomed).
         // A range of a block went back with the view (imagememory::Retire);
-        // those with memory of their own hold it until then, and go first:
-        // that memory, its most, and how many went early to keep it under
-        // kLingerBytes.
+        // those that hold memory until then -- memory of their own, or their
+        // range under MW2_TEXTURE_RETIRE=0 -- go first: that memory, its
+        // most, and how many went early to keep it under kLingerBytes.
         std::deque<Doomed> lingering, lingeringAlone;
         uint64_t lingeringBytes = 0, lingeringMostBytes = 0, lingerCut = 0;
         // The images destroyed out of those, and the time that took.
@@ -452,28 +455,28 @@ namespace
 
         // A fetch constant whose texture found no room -- no memory, or no
         // id -- is not answered with that for good, as other failures are
-        // (Upload): it samples the stand-in until `at`, when it is made
-        // again, and the wait doubles each time it is refused. Set by the
-        // failure (FailForRoom), cleared before each upload.
-        struct Retry
-        {
-            uint64_t at = 0;
-            uint32_t wait = 0;
-        };
-        std::unordered_map<std::array<uint32_t, 6>, Retry, WordsHash> retries;
+        // (Upload): it samples the stand-in until it is made again, later
+        // each time it is refused, and a frame makes only so many that are
+        // (texture_room.h). `refusedForRoom` is set by the failure
+        // (FailForRoom) and cleared before each upload.
+        vk::textures::room::Waits<std::array<uint32_t, 6>, WordsHash> waits;
         bool refusedForRoom = false;
         // Uploads refused for room, the binds answered with the stand-in while
         // one waited, the uploads made again and how many of those were had.
         uint64_t roomRefusals = 0, roomWaitBinds = 0, roomRetries = 0, roomRetriesHad = 0;
         // The heap, looked at every kSweepFrames frames and after a refusal
         // (Switch): how short it was at the last look, how many images went
-        // for it, what the driver's cache gave back and the empty blocks.
+        // for it, what the driver's cache gave back and the empty blocks;
+        // what was free in all when that was last asked, in which frame and
+        // how often (room::AsksTotal), and what the looks took.
         uint32_t pressure = 0;
         bool pressureLookDue = false;
         uint64_t lastLook = 0, pressureSaid = 0;   // frames
         uint64_t pressureLooks = 0, pressurePasses = 0, pressureEvicted = 0, pressureEvictedBytes = 0;
         uint64_t driverCacheTrimmed = 0, blocksGivenBack = 0;
         uint64_t heapLeast = ~0ull, pieceLeast = ~0ull;   // the least seen at a look
+        uint64_t heapSeen = 0, heapSeenAt = 0, heapTotals = 0;
+        uint64_t lookNanos = 0, lookMostNanos = 0;
     };
     State g;
 
@@ -842,15 +845,18 @@ namespace
 
     // The copy and the barriers either side of it. The image's earlier
     // contents are not kept, but its earlier readers -- a submission still
-    // running, or the draws of this one before it -- are waited for.
+    // running, or the draws of this one before it -- are waited for. The
+    // regions are listed before anything is recorded: a list that finds no
+    // memory (std::bad_alloc) leaves no command naming the image, which its
+    // maker then destroys (UploadOne).
     void RecordCopy(VkCommandBuffer cmd, Image& image, VkBuffer source, VkDeviceSize offset)
     {
         constexpr VkPipelineStageFlags kShaders =
             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        const std::vector<VkBufferImageCopy> regions = Regions(image, offset);
         vk::util::Barrier(cmd, image.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
                           kShaders, VK_PIPELINE_STAGE_TRANSFER_BIT);
-        const std::vector<VkBufferImageCopy> regions = Regions(image, offset);
         vkCmdCopyBufferToImage(cmd, source, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                uint32_t(regions.size()), regions.data());
         vk::util::Barrier(cmd, image.image, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -931,16 +937,15 @@ namespace
 
     // The boxes of a texture read in parts, over what the image holds: its
     // other texels stay, so the layout it is read in is the one it comes from.
+    // The regions are listed first, as RecordCopy lists them: a list that
+    // finds no memory leaves the image in the layout its draws read it in,
+    // not between the two barriers.
     void RecordBoxCopies(VkCommandBuffer cmd, Image& image, VkBuffer source, VkDeviceSize offset,
                          const std::vector<gpu::TextureBox>& boxes,
                          const std::vector<size_t>& offsets)
     {
         constexpr VkPipelineStageFlags kShaders =
             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-        vk::util::Barrier(cmd, image.image, VK_IMAGE_ASPECT_COLOR_BIT,
-                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
-                          VK_ACCESS_TRANSFER_WRITE_BIT, kShaders, VK_PIPELINE_STAGE_TRANSFER_BIT);
         std::vector<VkBufferImageCopy> regions(boxes.size());
         for (size_t i = 0; i < boxes.size(); i++)
         {
@@ -953,6 +958,10 @@ namespace
             region.imageOffset = { int32_t(box.x), int32_t(box.y), int32_t(box.z) };
             region.imageExtent = { box.w, box.h, box.d };
         }
+        vk::util::Barrier(cmd, image.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+                          VK_ACCESS_TRANSFER_WRITE_BIT, kShaders, VK_PIPELINE_STAGE_TRANSFER_BIT);
         vkCmdCopyBufferToImage(cmd, source, image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                uint32_t(regions.size()), regions.data());
         vk::util::Barrier(cmd, image.image, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -1219,13 +1228,16 @@ namespace
             return id;
         }
         // An id also places the image in the bindless set, which has room
-        // for so many.
+        // for so many. Room to take the id back first, so that giving one
+        // back never asks the heap for any (UploadOne).
         if (ElementOf(g.images.size() + 1) >= vk::bindings::kImageCount) return 0;
+        g.freeIds.reserve(g.images.size() + 1);
         g.images.emplace_back();
         return uint64_t(g.images.size());
     }
 
-    // `id` from NewSlot.
+    // `id` from NewSlot. The image is moved, not copied: nothing here asks
+    // the heap for memory, so an image whose upload is recorded is stored.
     void Store(uint64_t id, Image& image)
     {
         image.lastBound = g.frame;
@@ -1235,7 +1247,7 @@ namespace
         g.liveBytes += image.bytes;
         g.memoryBytes += image.memory.size;
         Image& stored = g.images[size_t(id - 1)];
-        stored = image;
+        stored = std::move(image);
         WriteImage(ElementOf(id), stored);
     }
 
@@ -1451,8 +1463,23 @@ namespace
             FailForRoom("no room in the bindless set", error);
             return vk::textures::kNone;
         }
-        if (!MakeImage(image, error) ||
-            !StageInto(image, pData->bytes.data(), pData->bytes.size(), error))
+        // Made and staged, or destroyed here with the id given back: an
+        // image's upload is recorded whole or not at all (RecordCopy), so one
+        // that found no memory part of the way -- the driver's, or the
+        // heap's for a list of its own -- has no command naming it. Left to
+        // the caller's catch it was an image, its memory and an id lost for
+        // the rest of the run at every such upload, and its block with them.
+        bool made = false;
+        try
+        {
+            made = MakeImage(image, error) &&
+                   StageInto(image, pData->bytes.data(), pData->bytes.size(), error);
+        }
+        catch (const std::bad_alloc&)
+        {
+            FailForRoom("no memory to make it", error);
+        }
+        if (!made)
         {
             DestroyImage(image);
             g.freeIds.push_back(id);
@@ -1613,7 +1640,7 @@ void vk::textures::Shutdown()
     g.lingering.clear();
     g.lingeringAlone.clear();
     g.lingeringBytes = 0;
-    g.retries.clear();
+    g.waits.Clear();
     for (Image& image : g.images) DestroyImage(image);
     g.images.clear();
     g.freeIds.clear();
@@ -2540,6 +2567,16 @@ namespace
     constexpr uint64_t kLingerMinFrames = 4;
     constexpr uint64_t kLingerBytes = 24ull << 20;   // of their own: past this the oldest go early (lingerCut)
 
+    // MW2_TEXTURE_RETIRE=0 keeps a let-go image's range of its block until
+    // the image itself is destroyed, as it was before 2 Dec: what giving it
+    // back with the view saves, and the run to make should a driver ever not
+    // take two images over the same memory.
+    bool RetiresRanges()
+    {
+        static const bool retires = !env::Text("MW2_TEXTURE_RETIRE") || env::Flag("MW2_TEXTURE_RETIRE");
+        return retires;
+    }
+
     void DestroyDoomed()
     {
         // Views and ranges are bookkeeping, a few microseconds each: every
@@ -2564,7 +2601,7 @@ namespace
                 doomed.image.view = VK_NULL_HANDLE;
             }
             g.doomedBytes -= doomed.image.memory.size;
-            vk::imagememory::Retire(doomed.image.memory);
+            if (RetiresRanges()) vk::imagememory::Retire(doomed.image.memory);
             if (doomed.image.memory)
             {
                 g.lingeringBytes += doomed.image.memory.size;
@@ -2670,11 +2707,14 @@ namespace
     // The images unbound for `graceFrames` or more, bound longest ago first,
     // let go until what is charged is down to `target`: how many, and their
     // bytes added to `bytes`. What is on its way out already stays charged
-    // until it is given back, so the images let go here count as gone.
+    // until it is given back, so the images let go here count as gone. The
+    // same list every time: the pass a short heap asks for does not ask the
+    // heap for a new one.
     uint64_t EvictOldest(uint64_t graceFrames, uint64_t target, uint64_t& bytes)
     {
         const uint64_t leaving = Charged() - Live();
-        std::vector<std::pair<uint64_t, uint64_t>> candidates;
+        static std::vector<std::pair<uint64_t, uint64_t>> candidates;
+        candidates.clear();
         for (size_t i = 0; i < g.images.size(); i++)
         {
             const Image& img = g.images[i];
@@ -2719,11 +2759,13 @@ namespace
     }
 
 #if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
-    // Whether malloc has `bytes` in one piece now: what a block of the
-    // driver's memory needs (NVK's memalign), however much is free in all.
+    // Whether malloc has `bytes` in one piece now, at the alignment the
+    // driver gives its memory (64 KB: Mesa's NOUVEAU_HORIZON_BIND_ALIGN_B):
+    // what a block of the driver's memory needs (NVK's memalign), however
+    // much is free in all.
     bool HasPiece(size_t bytes)
     {
-        void* piece = memalign(0x1000, bytes);
+        void* piece = memalign(0x10000, bytes);
         free(piece);
         return piece != nullptr;
     }
@@ -2739,19 +2781,38 @@ namespace
     // (which keeps up to 128 MB of it), and a quarter of what it holds, the
     // images idle longest -- unbound for kUnusedFrames, or, very short, for
     // kEmergencyFrames. A let-go image is made again at its next bind.
-    constexpr uint64_t kHeapLow = 128ull << 20, kHeapShort = 64ull << 20;
-
     void LookAtTheHeap()
     {
+        // What a look takes: it is on the thread that makes the frame.
+        struct Timed
+        {
+            const std::chrono::steady_clock::time_point from = std::chrono::steady_clock::now();
+            ~Timed()
+            {
+                const uint64_t nanos = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                    std::chrono::steady_clock::now() - from).count());
+                g.lookNanos += nanos;
+                g.lookMostNanos = std::max(g.lookMostNanos, nanos);
+            }
+        } timed;
+        const bool refused = g.pressureLookDue;
         g.pressureLookDue = false;
         g.lastLook = g.frame;
         g.pressureLooks++;
-        const uint64_t heap = horizon::HeapFree();
         const bool block = HasPiece(size_t(vk::imagememory::kBlockBytes));
         const bool small = block || HasPiece(size_t(vk::imagememory::kSmallBlockBytes));
+        // How much is free in all is asked only when it can matter
+        // (room::AsksTotal): between those looks the heap is as it was.
+        if (room::AsksTotal(g.pressure, block, refused, g.heapSeen, g.frame - g.heapSeenAt))
+        {
+            g.heapSeen = horizon::HeapFree();
+            g.heapSeenAt = g.frame;
+            g.heapTotals++;
+        }
+        const uint64_t heap = g.heapSeen;
         g.heapLeast = std::min(g.heapLeast, heap);
         const uint32_t was = g.pressure;
-        g.pressure = heap < kHeapShort || !small ? 2 : heap < kHeapLow || !block ? 1 : 0;
+        g.pressure = room::Pressure(heap, block, small);
         if (!g.pressure)
         {
             if (was)
@@ -2872,12 +2933,14 @@ void vk::textures::NewFrame()
                  (unsigned long long)memory.retired, (unsigned long long)g.lingerDestroyed, g.lingerNanos / 1e6,
                  (unsigned long long)g.lingerCut);
             LOGI("textures: %llu uploads found no room, %llu binds sampled the stand-in while one waited, %llu made"
-                 " again and %llu of those had, %zu waiting; the heap looked at %llu times, short at %llu (the least"
-                 " free %llu MB): %llu images let go for it (%llu MB), %llu MB of empty blocks and %llu MB of the"
-                 " driver's freed memory given back",
+                 " again and %llu of those had, %zu waiting; the heap looked at %llu times in %.1f ms (%.2f ms the"
+                 " longest; what is free in all asked %llu times), short at %llu (the least free %llu MB): %llu"
+                 " images let go for it (%llu MB), %llu MB of empty blocks and %llu MB of the driver's freed memory"
+                 " given back",
                  (unsigned long long)g.roomRefusals, (unsigned long long)g.roomWaitBinds,
-                 (unsigned long long)g.roomRetries, (unsigned long long)g.roomRetriesHad, g.retries.size(),
-                 (unsigned long long)g.pressureLooks, (unsigned long long)g.pressurePasses,
+                 (unsigned long long)g.roomRetries, (unsigned long long)g.roomRetriesHad, g.waits.Waiting(),
+                 (unsigned long long)g.pressureLooks, g.lookNanos / 1e6, g.lookMostNanos / 1e6,
+                 (unsigned long long)g.heapTotals, (unsigned long long)g.pressurePasses,
                  (unsigned long long)(g.heapLeast == ~0ull ? 0 : g.heapLeast >> 20),
                  (unsigned long long)g.pressureEvicted, (unsigned long long)(g.pressureEvictedBytes >> 20),
                  (unsigned long long)(g.blocksGivenBack >> 20), (unsigned long long)(g.driverCacheTrimmed >> 20));
@@ -2996,19 +3059,11 @@ namespace
     }
 
     // An upload that found no room (FailForRoom): nothing is kept as its
-    // answer, it waits kRoomWaitLeast frames before it is made again, twice
-    // that after each refusal up to kRoomWaitMost, and the heap is looked at
-    // soon (LookAtTheHeap). A failure kept for good was a texture black for
-    // the rest of the run: 629 of them in an evening's session (2 Dec).
-    constexpr uint32_t kRoomWaitLeast = 30, kRoomWaitMost = 960;
-    constexpr size_t kRoomWaitsMost = 4096;   // past this the waits start over
-
+    // answer, it waits before it is made again, longer after each refusal
+    // (texture_room.h), and the heap is looked at soon (LookAtTheHeap).
     uint64_t RefusedForRoom(const std::array<uint32_t, 6>& key)
     {
-        if (g.retries.size() >= kRoomWaitsMost) g.retries.clear();
-        State::Retry& retry = g.retries[key];
-        retry.wait = retry.wait ? std::min(retry.wait * 2, kRoomWaitMost) : kRoomWaitLeast;
-        retry.at = g.frame + retry.wait;
+        g.waits.Refused(key, g.frame);
         g.roomRefusals++;
         g.pressureLookDue = true;
         return vk::textures::kNone;
@@ -3064,19 +3119,18 @@ uint64_t vk::textures::Upload(const gpu::TextureFetch& fetch, const char** error
     }
 
     // A texture that found no room before (FailForRoom) samples the stand-in
-    // until its wait is up, and is then made again.
-    const auto waiting = g.retries.find(key);
-    const bool retrying = waiting != g.retries.end();
-    if (retrying)
+    // until its wait is up, and is then made again. So does any texture that
+    // would be read in a frame that has had its refusals: each of those read
+    // its texture before it was refused (texture_room.h).
+    const room::Answer asked = g.waits.Ask(key, g.frame);
+    if (asked == room::Answer::Wait)
     {
-        if (g.frame < waiting->second.at)
-        {
-            g.roomWaitBinds++;
-            if (error) *error = "waiting for room to make it again";
-            return kNone;
-        }
-        g.roomRetries++;
+        g.roomWaitBinds++;
+        if (error) *error = "waiting for room to make it again";
+        return kNone;
     }
+    const bool retrying = asked == room::Answer::Again;
+    if (retrying) g.roomRetries++;
 
     stutters::Timed timed(stutters::kNewTextures);
     report::Timed spent(report::kTextures);
@@ -3165,7 +3219,7 @@ uint64_t vk::textures::Upload(const gpu::TextureFetch& fetch, const char** error
     if (id == kNone && g.refusedForRoom) return RefusedForRoom(key);
     if (retrying)
     {
-        g.retries.erase(key);
+        g.waits.Settled(key);
         if (id != kNone) g.roomRetriesHad++;
     }
     const uint32_t minLevel = skin ? 0 : data.minLevel;
@@ -3545,14 +3599,16 @@ void vk::textures::Report()
          " (%llu MB) in %llu passes", (unsigned long long)(g.liveBytes >> 20),
          (unsigned long long)(g.budget >> 20), (unsigned long long)g.evicted,
          (unsigned long long)(g.evictedBytes >> 20), (unsigned long long)g.evictionPasses);
-    if (g.roomRefusals || g.pressurePasses)
+    if (g.roomRefusals || g.pressureLooks)
         LOGI("textures: %llu uploads found no room (%llu binds sampled the stand-in while one waited; %llu made again,"
-             " %llu of them had; %zu still waiting); the heap was short at %llu of %llu looks, the least free %llu MB"
-             " and the least piece %llu MB: %llu images let go for it (%llu MB), %llu MB of empty blocks and %llu MB"
-             " of the driver's freed memory given back",
+             " %llu of them had; %zu still waiting); the heap was short at %llu of %llu looks (%.1f ms in all, %.2f ms"
+             " the longest; what is free in all asked %llu times), the least free %llu MB and the least piece %llu MB:"
+             " %llu images let go for it (%llu MB), %llu MB of empty blocks and %llu MB of the driver's freed memory"
+             " given back",
              (unsigned long long)g.roomRefusals, (unsigned long long)g.roomWaitBinds,
-             (unsigned long long)g.roomRetries, (unsigned long long)g.roomRetriesHad, g.retries.size(),
-             (unsigned long long)g.pressurePasses, (unsigned long long)g.pressureLooks,
+             (unsigned long long)g.roomRetries, (unsigned long long)g.roomRetriesHad, g.waits.Waiting(),
+             (unsigned long long)g.pressurePasses, (unsigned long long)g.pressureLooks, g.lookNanos / 1e6,
+             g.lookMostNanos / 1e6, (unsigned long long)g.heapTotals,
              (unsigned long long)(g.heapLeast == ~0ull ? 0 : g.heapLeast >> 20),
              (unsigned long long)(g.pieceLeast == ~0ull ? 0 : g.pieceLeast >> 20),
              (unsigned long long)g.pressureEvicted, (unsigned long long)(g.pressureEvictedBytes >> 20),

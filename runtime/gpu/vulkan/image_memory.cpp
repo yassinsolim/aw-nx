@@ -137,9 +137,12 @@ Range vk::imagememory::Allocate(VkDevice device, const VkMemoryRequirements& nee
 
     // A new block; where the driver cannot have a whole one, a quarter of
     // one (which still holds anything that is not given memory of its own),
-    // and then memory of the range's own.
+    // and then memory of the range's own. A block the range would not fit
+    // on is not asked for: an alignment past a quarter of a block rounds a
+    // range past a small one.
     for (const VkDeviceSize bytes : { kBlockBytes, kSmallBlockBytes })
     {
+        if (range.size > bytes) continue;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkMemoryAllocateInfo allocate{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
         allocate.allocationSize = bytes;
