@@ -87,6 +87,7 @@ void vk::textures::BeginUploads(uint32_t) {}
 #include "image_memory.h"
 
 #if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
+#include "../../switch/horizon.h"
 extern std::atomic<uint64_t> g_nvkTag;   // switch/nvk_log_switch.cpp
 #endif
 
@@ -465,6 +466,56 @@ namespace
         return false;
     }
 
+    // A texture whose memory could not be had samples the black stand-in, and
+    // its failure is kept (Upload), so it is said as it happens: the texture,
+    // what the driver was asked for and answered, and what holds the memory
+    // then. Once a second at most, with how many went unsaid in between.
+    void SayRefused(const Image& image, const VkMemoryRequirements& needs, const char* asked,
+                    const vk::imagememory::Refusal& refusal)
+    {
+        static std::chrono::steady_clock::time_point last{};
+        static uint64_t unsaid = 0;
+        const auto now = std::chrono::steady_clock::now();
+        if (last != std::chrono::steady_clock::time_point{} && now - last < std::chrono::seconds(1))
+        {
+            unsaid++;
+            return;
+        }
+        last = now;
+        uint64_t doomedBytes = 0;
+        for (const State::Doomed& doomed : g.doomed) doomedBytes += doomed.image.memory.size;
+        const vk::imagememory::Totals held = vk::imagememory::Held();
+        char heap[200] = "";
+#if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
+        uint64_t driverMost = 0;
+        const uint64_t driver = horizon::DriverMemory(&driverMost);
+        std::snprintf(heap, sizeof heap,
+                      "; the driver holds %llu MB of device memory (%llu at most); the heap has %llu MB free,"
+                      " the largest piece %llu MB",
+                      (unsigned long long)(driver >> 20), (unsigned long long)(driverMost >> 20),
+                      (unsigned long long)(horizon::HeapFree() >> 20),
+                      (unsigned long long)(horizon::LargestPiece() >> 20));
+#endif
+        char shape[24] = "";
+        if (image.volume) std::snprintf(shape, sizeof shape, "x%u", image.layers);
+        else if (image.layers > 1) std::snprintf(shape, sizeof shape, ", %u layers", image.layers);
+        LOGW("textures: no memory for a %ux%u%s texture (fmt %u, VkFormat %d, %zu levels, %llu KB at %llu KB"
+             " alignment), frame %llu: %s of %llu KB said \"%s\" (%d); the cache holds %llu MB of images in %llu MB of"
+             " memory against %llu MB; %llu blocks (%llu MB, %llu MB in use), %llu alone (%llu MB); %zu doomed"
+             " (%llu MB), %zu lingering (%llu MB)%s; %u failures, %llu unsaid since the last line",
+             image.width, image.height, shape, image.xenosFormat, int(image.format), image.levels.size(),
+             (unsigned long long)(needs.size >> 10), (unsigned long long)(needs.alignment >> 10),
+             (unsigned long long)g.frame, asked, (unsigned long long)(refusal.asked >> 10), Explain(refusal.result),
+             int(refusal.result),
+             (unsigned long long)(g.liveBytes >> 20), (unsigned long long)(g.memoryBytes >> 20),
+             (unsigned long long)(g.budget >> 20), (unsigned long long)held.blocks,
+             (unsigned long long)(held.blockBytes >> 20), (unsigned long long)(held.usedBytes >> 20),
+             (unsigned long long)held.alone, (unsigned long long)(held.aloneBytes >> 20), g.doomed.size(),
+             (unsigned long long)(doomedBytes >> 20), g.lingering.size(),
+             (unsigned long long)(g.lingeringBytes >> 20), heap, g.failures, (unsigned long long)unsaid);
+        unsaid = 0;
+    }
+
     // An upload outside a submission's segments, and a read-back: each records,
     // submits and waits on its own.
     VkCommandBuffer BeginCommands()
@@ -594,17 +645,22 @@ namespace
             return Fail("no device-local memory", error);
         }
 
-        out.memory = vk::imagememory::Allocate(g.device, needs, type);
+        vk::imagememory::Refusal refusal;
+        out.memory = vk::imagememory::Allocate(g.device, needs, type, &refusal);
         if (!out.memory)
         {
+            Fail(Explain(refusal.result), error);
+            SayRefused(out, needs, refusal.alone ? "memory of its own" : "a new block", refusal);
             DestroyImage(out);
-            return Fail(Explain(VK_ERROR_OUT_OF_DEVICE_MEMORY), error);
+            return false;
         }
         r = vkBindImageMemory(g.device, out.image, out.memory.memory, out.memory.offset);
         if (r != VK_SUCCESS)
         {
+            Fail(Explain(r), error);
+            SayRefused(out, needs, "binding its memory", { r, out.memory.size, out.memory.block == UINT32_MAX });
             DestroyImage(out);
-            return Fail(Explain(r), error);
+            return false;
         }
 
         VkImageViewCreateInfo view{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
@@ -1298,6 +1354,7 @@ namespace
         image.swizzle =
             vk::formats::ComposeSwizzle(swizzle, vk::formats::HostSwizzleFor(xenosFormat));
         image.format = VkFormat(format);
+        image.xenosFormat = xenosFormat;   // Upload sets it again; SayRefused names it
         image.width = pData->width;
         image.height = pData->height;
         image.blocksWide = pData->blocksWide;
@@ -2592,13 +2649,26 @@ void vk::textures::NewFrame()
                 if (g.frame - image.lastBound < kUnusedFrames) { recent++; recentBytes += image.bytes; }
             }
             const vk::imagememory::Totals memory = vk::imagememory::Held();
+            char heap[160] = "";
+#if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
+            // A block is one piece of the heap (NVK's memalign): what is free
+            // in all does not say whether the next one can be had.
+            uint64_t driverMost = 0;
+            const uint64_t driver = horizon::DriverMemory(&driverMost);
+            std::snprintf(heap, sizeof heap,
+                          "; the driver holds %llu MB (%llu at most); heap %llu MB free, the largest piece %llu MB",
+                          (unsigned long long)(driver >> 20), (unsigned long long)(driverMost >> 20),
+                          (unsigned long long)(horizon::HeapFree() >> 20),
+                          (unsigned long long)(horizon::LargestPiece() >> 20));
+#endif
             LOGI("textures: %llu held (%llu MB, %llu MB of memory), %llu of them bound in the last 600 frames"
-                 " (%llu MB); %llu blocks of memory (%llu MB, %llu MB in use), %zu ids",
+                 " (%llu MB); %llu blocks of memory (%llu MB, %llu MB in use), %llu alone (%llu MB), %zu ids%s",
                  (unsigned long long)held, (unsigned long long)(g.liveBytes >> 20),
                  (unsigned long long)(g.memoryBytes >> 20),
                  (unsigned long long)recent, (unsigned long long)(recentBytes >> 20),
                  (unsigned long long)memory.blocks, (unsigned long long)(memory.blockBytes >> 20),
-                 (unsigned long long)(memory.usedBytes >> 20), g.images.size());
+                 (unsigned long long)(memory.usedBytes >> 20), (unsigned long long)memory.alone,
+                 (unsigned long long)(memory.aloneBytes >> 20), g.images.size(), heap);
             LOGI("textures: let-go ids asked for %llu times, %llu slots of another kind; %llu doomed destroyed,"
                  " after %.1f frames on average, %llu at most; %zu waiting; %zu without views lingering"
                  " (%llu MB, %llu MB at most), %llu cut short",

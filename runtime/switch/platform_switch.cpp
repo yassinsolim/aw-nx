@@ -381,22 +381,25 @@ bool platform::StartThread(void (*body)(void*), void* argument, size_t stackByte
     return true;
 }
 
+uint64_t horizon::LargestPiece()
+{
+    for (size_t size = size_t(64) << 20; size >= (size_t(1) << 20); size >>= 1)
+        if (void* piece = memalign(0x1000, size))
+        {
+            free(piece);
+            return size;
+        }
+    return 0;
+}
+
 void horizon::LogThreads(const char* why)
 {
 #ifndef MW2_SWITCH2
     // What a thread's start needs (libnx threadCreate, which newlib's
     // pthread_create calls and answers ENOMEM for whatever of it fails): its
     // stack in one piece from malloc, room for it in the stack region, and a
-    // thread under the system's limit. The largest piece malloc gives, in
-    // halvings from 64 MB to 1 MB.
-    size_t largest = 0;
-    for (size_t size = size_t(64) << 20; size >= (size_t(1) << 20); size >>= 1)
-        if (void* piece = memalign(0x1000, size))
-        {
-            free(piece);
-            largest = size;
-            break;
-        }
+    // thread under the system's limit.
+    const size_t largest = size_t(LargestPiece());
     virtmemLock();
     const bool stackRoom = virtmemFindStack((size_t(8) << 20) + 0x10000, 0x4000) != nullptr;
     virtmemUnlock();

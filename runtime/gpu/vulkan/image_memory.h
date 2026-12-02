@@ -32,9 +32,19 @@ namespace vk::imagememory
         explicit operator bool() const { return memory != VK_NULL_HANDLE; }
     };
 
+    // What the driver was asked for when a range could not be had, and what
+    // it answered: a new block, or memory of the range's own.
+    struct Refusal
+    {
+        VkResult result = VK_SUCCESS;
+        VkDeviceSize asked = 0;
+        bool alone = false;
+    };
+
     // A range that meets `needs` in memory of type `type`; empty when the
-    // device has none left.
-    Range Allocate(VkDevice device, const VkMemoryRequirements& needs, uint32_t type);
+    // device has none left, and then `refusal`, if given, says why.
+    Range Allocate(VkDevice device, const VkMemoryRequirements& needs, uint32_t type,
+                   Refusal* refusal = nullptr);
     void Free(VkDevice device, Range& range);
     // Every block, with the device idle and every image on them destroyed.
     void Shutdown(VkDevice device);

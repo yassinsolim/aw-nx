@@ -12,10 +12,15 @@
 // thread and the renderer's step at the time, and a lost channel's report is
 // followed by what the ring knows of the faulting address: what was mapped
 // there, and when and by whom it was unmapped.
+//
+// And what device memory the driver holds (nouveau_horizon_device_account_
+// alloc / _free, around every memory of its own out of the heap): the texture
+// cache says it when a texture's memory cannot be had (horizon::DriverMemory).
 #if !defined(__SWITCH2__)
 #include "../crash.h"
 #include "../hang_marks.h"
 #include "../log.h"
+#include "horizon.h"
 
 #include <switch.h>
 
@@ -36,6 +41,8 @@ extern "C"
                                        uint64_t memoryOffset, uint64_t range);
     int __real_nouveau_horizon_va_unbind(nouveau_horizon_va* va, uint64_t vaOffset, uint64_t range);
     void __real_nouveau_horizon_va_put(nouveau_horizon_va* va);
+    void __real_nouveau_horizon_device_account_alloc(void* device, uint64_t size);
+    void __real_nouveau_horizon_device_account_free(void* device, uint64_t size);
     uint64_t nouveau_horizon_va_get_addr(nouveau_horizon_va* va);
     uint64_t nouveau_horizon_va_get_size(nouveau_horizon_va* va);
 }
@@ -47,6 +54,31 @@ extern "C" char __end__[];
 // What the texture cache is doing to the driver's address space, when it is
 // (texture_cache.cpp, NvkTag): zero otherwise.
 std::atomic<uint64_t> g_nvkTag{ 0 };
+
+namespace
+{
+    std::atomic<uint64_t> g_driverBytes{ 0 }, g_driverMost{ 0 };
+}
+
+uint64_t horizon::DriverMemory(uint64_t* most)
+{
+    if (most) *most = g_driverMost.load(std::memory_order_relaxed);
+    return g_driverBytes.load(std::memory_order_relaxed);
+}
+
+extern "C" void __wrap_nouveau_horizon_device_account_alloc(void* device, uint64_t size)
+{
+    const uint64_t now = g_driverBytes.fetch_add(size, std::memory_order_relaxed) + size;
+    uint64_t most = g_driverMost.load(std::memory_order_relaxed);
+    while (now > most && !g_driverMost.compare_exchange_weak(most, now, std::memory_order_relaxed)) {}
+    __real_nouveau_horizon_device_account_alloc(device, size);
+}
+
+extern "C" void __wrap_nouveau_horizon_device_account_free(void* device, uint64_t size)
+{
+    g_driverBytes.fetch_sub(size, std::memory_order_relaxed);
+    __real_nouveau_horizon_device_account_free(device, size);
+}
 
 namespace
 {

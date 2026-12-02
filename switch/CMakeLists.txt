@@ -249,11 +249,14 @@ target_link_options(aw_nx PRIVATE -pthread
     "LINKER:-Map=${CMAKE_BINARY_DIR}/${AW_NX_TITLE}.map")
 set_property(TARGET aw_nx APPEND PROPERTY LINK_DEPENDS "${AW_NX_PPC_LIBRARY}")
 if(NOT NINTENDO_SWITCH2)
-    # Why NVK lost a channel, into the log (runtime/switch/nvk_log_switch.cpp).
+    # Why NVK lost a channel, and the device memory it holds, into the log
+    # (runtime/switch/nvk_log_switch.cpp).
     target_link_options(aw_nx PRIVATE "LINKER:--wrap=nouveau_horizon_log"
         "LINKER:--wrap=nouveau_horizon_device_mark_lost"
         "LINKER:--wrap=nouveau_horizon_va_bind" "LINKER:--wrap=nouveau_horizon_va_unbind"
-        "LINKER:--wrap=nouveau_horizon_va_put")
+        "LINKER:--wrap=nouveau_horizon_va_put"
+        "LINKER:--wrap=nouveau_horizon_device_account_alloc"
+        "LINKER:--wrap=nouveau_horizon_device_account_free")
 endif()
 
 # ---- the homebrew ------------------------------------------------------------

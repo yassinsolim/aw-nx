@@ -44,7 +44,8 @@ namespace
     }
 }
 
-Range vk::imagememory::Allocate(VkDevice device, const VkMemoryRequirements& needs, uint32_t type)
+Range vk::imagememory::Allocate(VkDevice device, const VkMemoryRequirements& needs, uint32_t type,
+                                Refusal* refusal)
 {
     Range range;
     range.size = needs.size;
@@ -54,8 +55,12 @@ Range vk::imagememory::Allocate(VkDevice device, const VkMemoryRequirements& nee
         VkMemoryAllocateInfo allocate{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
         allocate.allocationSize = needs.size;
         allocate.memoryTypeIndex = type;
-        if (vkAllocateMemory(device, &allocate, nullptr, &range.memory) != VK_SUCCESS)
+        const VkResult result = vkAllocateMemory(device, &allocate, nullptr, &range.memory);
+        if (result != VK_SUCCESS)
+        {
+            if (refusal) *refusal = { result, needs.size, true };
             return Range{};
+        }
         g_totals.alone++;
         g_totals.aloneBytes += needs.size;
         return range;
@@ -85,9 +90,11 @@ Range vk::imagememory::Allocate(VkDevice device, const VkMemoryRequirements& nee
     VkMemoryAllocateInfo allocate{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
     allocate.allocationSize = kBlockBytes;
     allocate.memoryTypeIndex = type;
-    if (vkAllocateMemory(device, &allocate, nullptr, &block.memory) != VK_SUCCESS)
+    const VkResult result = vkAllocateMemory(device, &allocate, nullptr, &block.memory);
+    if (result != VK_SUCCESS)
     {
         block = Block{};
+        if (refusal) *refusal = { result, kBlockBytes, false };
         return Range{};
     }
     block.type = type;
