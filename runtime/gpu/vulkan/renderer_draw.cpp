@@ -1370,6 +1370,16 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         PassTimesNoteDraw(lateZ, lateZ && !alphaTestOn && !control.AlphaToMask() && !program.kills &&
                                      !program.writesDepth && !program.writesMemory);
     }
+    // MW2_DRAW_REFUSE=<n>, a test in a diagnostics build: one draw in n finds
+    // no memory here, with its state noted as set and its command not yet
+    // queued, which is as part-made as a draw gets. vk::renderer::Draw skips
+    // it, and the draws after it are to come out as they do without.
+    if constexpr (diag::kOn)
+    {
+        static const uint64_t every = diag::Number("MW2_DRAW_REFUSE", 0);
+        static uint64_t made = 0;
+        if (every && ++made % every == 0) throw std::bad_alloc();
+    }
     gpu::detail::SetCurrentDrawStage("Draw_Record");
     vk::record::Joining(op);
     colourTarget->draws++;

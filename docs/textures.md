@@ -271,9 +271,10 @@ describes, uploading it the first time it is seen.
   driver's memory, the guest's and the runtime's are one heap, the cache looks
   at that heap every 64 frames and soon after a refusal: under 128 MB free, or
   with no piece of it left for a 16 MB block, it gives back its empty blocks
-  and the driver's cache of freed memory, and lets go of a quarter of what it
-  holds, the images idle longest (unbound for 32 frames rather than 600 when
-  under 64 MB, or with no piece for a 4 MB block either).
+  and the driver's cache of freed memory (up to 128 MB that the heap does not
+  count as free). If the heap is still short with those back, it lets go of a
+  quarter of what it holds, the images idle longest (unbound for 32 frames
+  rather than 600 when under 64 MB, or with no piece for a 4 MB block either).
 
 ## Keeping images in step with guest memory
 

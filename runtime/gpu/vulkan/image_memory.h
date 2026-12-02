@@ -78,10 +78,11 @@ namespace vk::imagememory
     struct Totals
     {
         uint64_t blocks = 0, blockBytes = 0, usedBytes = 0, alone = 0, aloneBytes = 0;
-        // Ranges given back by Retire whose image still exists; and, all
-        // told, the blocks of kSmallBlockBytes and the memory of a range's
-        // own asked for because a whole block could not be had.
-        uint64_t retired = 0, smallBlocks = 0, aloneForWant = 0;
+        // Ranges given back by Retire whose image still exists, and how many
+        // Retire has given back all told; and, all told, the blocks of
+        // kSmallBlockBytes and the memory of a range's own asked for because
+        // a whole block could not be had.
+        uint64_t retired = 0, retiredInAll = 0, smallBlocks = 0, aloneForWant = 0;
     };
     Totals Held();
 }

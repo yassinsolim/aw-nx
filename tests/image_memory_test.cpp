@@ -137,7 +137,8 @@ namespace
         Check(Held().blocks == 1, "a block an image is still bound to stays");
         Check(GiveBackEmpty(Device()) == 0, "and is not given back while it is");
         Free(Device(), old);   // the lingering image destroyed
-        Check(Held().retired == 0, "a retired range is counted until its image goes");
+        Check(Held().retired == 0 && Held().retiredInAll == 1,
+              "a retired range is counted until its image goes, and for good among those given back");
         Check(GiveBackEmpty(Device()) == kBlockBytes && Held().blocks == 0,
               "then the empty block goes back, all of it");
         Check(g_driver.live.empty(), "the driver holds nothing");
@@ -211,7 +212,8 @@ namespace
         const uint32_t block = old.block;
         Retire(old);
         Retire(old);
-        Check(Held().retired == 1 && Held().usedBytes == 0, "a range is retired once, however often it is asked");
+        Check(Held().retired == 1 && Held().retiredInAll == 1 && Held().usedBytes == 0,
+              "a range is retired once, however often it is asked");
         Range taker = Allocate(Device(), Needs(2 * kUnit), 0);
         Check(taker.block == block && taker.offset == 0 && Held().usedBytes == 2 * kUnit,
               "the taker has the retired range's bytes, counted once");

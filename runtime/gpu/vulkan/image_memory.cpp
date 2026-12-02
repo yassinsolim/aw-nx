@@ -181,6 +181,7 @@ void vk::imagememory::Retire(Range& range)
     range.memory = VK_NULL_HANDLE;
     range.offset = range.size = 0;
     g_totals.retired++;
+    g_totals.retiredInAll++;
 }
 
 void vk::imagememory::Free(VkDevice device, Range& range)
