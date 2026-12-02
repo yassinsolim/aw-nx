@@ -413,6 +413,11 @@ namespace
         };
         std::deque<Doomed> doomed;
         uint64_t unfinishedFrame = 0;
+        // Doomed images whose views are destroyed, each with the frame that was
+        // in, until kLingerFrames later (DestroyDoomed); their memory, its most,
+        // and how many went early to keep it under kLingerBytes.
+        std::deque<Doomed> lingering;
+        uint64_t lingeringBytes = 0, lingeringMostBytes = 0, lingerCut = 0;
         Image fallback;
         Image fallbackCube, fallback3D;   // for slots declared as a cube map, a volume
         uint64_t kindMismatches = 0;
@@ -526,7 +531,9 @@ namespace
         return true;
     }
 
-    void DestroyImage(Image& image);
+    // `viewGone`: the frames since the view was destroyed on its own, zero
+    // when it goes with the image.
+    void DestroyImage(Image& image, uint64_t viewGone = 0);
 
     bool MakeImage(Image& out, const char** error)
     {
@@ -641,26 +648,28 @@ namespace
 #if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
     // What the driver's maps and unmaps are for while one of these is set
     // (switch/nvk_log_switch.cpp): the texture's size, how many frames it has
-    // gone unbound, and whether it was orphaned.
+    // gone unbound, whether it was orphaned, and how many frames ago its view
+    // was destroyed when it went before the image (DestroyDoomed).
     struct NvkTag
     {
-        explicit NvkTag(const Image& image)
+        NvkTag(const Image& image, uint64_t viewGone)
         {
-            const uint64_t unbound = std::min<uint64_t>(g.frame - image.lastBound, 0xFFFFFF);
-            g_nvkTag.store(uint64_t(1) << 60 | uint64_t(image.orphaned) << 56 | unbound << 32 |
+            const uint64_t unbound = std::min<uint64_t>(g.frame - image.lastBound, 0xFFFF);
+            g_nvkTag.store(uint64_t(1) << 60 | uint64_t(image.orphaned) << 56 |
+                               std::min<uint64_t>(viewGone, 0xFF) << 48 | unbound << 32 |
                                uint64_t(image.width & 0xFFFF) << 16 | (image.height & 0xFFFF),
                            std::memory_order_relaxed);
         }
         ~NvkTag() { g_nvkTag.store(0, std::memory_order_relaxed); }
     };
 #else
-    struct NvkTag { explicit NvkTag(const Image&) {} };
+    struct NvkTag { NvkTag(const Image&, uint64_t) {} };
 #endif
 
-    void DestroyImage(Image& image)
+    void DestroyImage(Image& image, uint64_t viewGone)
     {
         if (image.borrowed) { image = Image{}; return; }
-        const NvkTag tag(image);
+        const NvkTag tag(image, viewGone);
         if (image.view) vkDestroyImageView(g.device, image.view, nullptr);
         if (image.image) vkDestroyImage(g.device, image.image, nullptr);
         vk::imagememory::Free(g.device, image.memory);
@@ -1470,6 +1479,9 @@ void vk::textures::Shutdown()
     vkDeviceWaitIdle(g.device);
     for (State::Doomed& doomed : g.doomed) DestroyImage(doomed.image);
     g.doomed.clear();
+    for (State::Doomed& lingering : g.lingering) DestroyImage(lingering.image);
+    g.lingering.clear();
+    g.lingeringBytes = 0;
     for (Image& image : g.images) DestroyImage(image);
     g.images.clear();
     g.freeIds.clear();
@@ -2370,22 +2382,55 @@ namespace
     // fault, and the device lost (dl5, 1 Dec). Now a draw queued before an
     // image was let go is finished before it goes, however it named the image,
     // and one queued after can name only the stand-in (Release).
+    //
+    // That was not enough either (fx, 1 Dec): no draw asked for a let-go id,
+    // every destroyed image waited for its frame, and the texture unit still
+    // read one's address within a frame of its destruction, 963 frames after
+    // its last bind. What still names the image then is its view's texture
+    // header, whose slot in the driver's table the next view made takes. So the
+    // view goes first, and the image -- its address, its memory -- only
+    // kLingerFrames later: a header read late reads memory still mapped, and an
+    // image read for good after its view is gone shows in the driver's log
+    // (NvkTag, "view destroyed N frames before").
+    constexpr uint64_t kLingerFrames = 90;
+    constexpr uint64_t kLingerBytes = 64ull << 20;   // past this the oldest go early
+
     void DestroyDoomed()
     {
         constexpr auto kLongest = std::chrono::microseconds(500);
         const auto from = std::chrono::steady_clock::now();
+        const auto spent = [&] { return std::chrono::steady_clock::now() - from >= kLongest; };
+        while (!g.lingering.empty())
+        {
+            State::Doomed& last = g.lingering.front();
+            const bool due = last.frame + kLingerFrames <= g.frame && last.frame < g.unfinishedFrame;
+            if (!due && g.lingeringBytes <= kLingerBytes) break;
+            if (!due) g.lingerCut++;
+            g.lingeringBytes -= last.image.memory.size;
+            DestroyImage(last.image, g.frame - last.frame);
+            g.lingering.pop_front();
+            if (spent()) return;
+        }
         while (!g.doomed.empty() && g.doomed.front().frame < g.unfinishedFrame)
         {
+            State::Doomed& doomed = g.doomed.front();
             if constexpr (diag::kOn)
             {
-                const uint64_t waited = g.frame - g.doomed.front().frame;
+                const uint64_t waited = g.frame - doomed.frame;
                 g.doomedDestroyed++;
                 g.doomedWaitSum += waited;
                 g.doomedWaitMost = std::max(g.doomedWaitMost, waited);
             }
-            DestroyImage(g.doomed.front().image);
+            if (doomed.image.view && !doomed.image.borrowed)
+            {
+                vkDestroyImageView(g.device, doomed.image.view, nullptr);
+                doomed.image.view = VK_NULL_HANDLE;
+            }
+            g.lingeringBytes += doomed.image.memory.size;
+            g.lingeringMostBytes = std::max(g.lingeringMostBytes, g.lingeringBytes);
+            g.lingering.push_back({ std::move(doomed.image), g.frame });
             g.doomed.pop_front();
-            if (std::chrono::steady_clock::now() - from >= kLongest) break;
+            if (spent()) break;
         }
     }
 
@@ -2548,11 +2593,14 @@ void vk::textures::NewFrame()
                  (unsigned long long)memory.blocks, (unsigned long long)(memory.blockBytes >> 20),
                  (unsigned long long)(memory.usedBytes >> 20), g.images.size());
             LOGI("textures: let-go ids asked for %llu times, %llu slots of another kind; %llu doomed destroyed,"
-                 " after %.1f frames on average, %llu at most; %zu waiting",
+                 " after %.1f frames on average, %llu at most; %zu waiting; %zu without views lingering"
+                 " (%llu MB, %llu MB at most), %llu cut short",
                  (unsigned long long)g.letGoAskedTotal, (unsigned long long)g.kindMismatches,
                  (unsigned long long)g.doomedDestroyed,
                  g.doomedDestroyed ? double(g.doomedWaitSum) / double(g.doomedDestroyed) : 0.0,
-                 (unsigned long long)g.doomedWaitMost, g.doomed.size());
+                 (unsigned long long)g.doomedWaitMost, g.doomed.size(), g.lingering.size(),
+                 (unsigned long long)(g.lingeringBytes >> 20), (unsigned long long)(g.lingeringMostBytes >> 20),
+                 (unsigned long long)g.lingerCut);
         }
     if (g.frame % kSweepFrames == 0 && Charged() > g.budget) Evict();
     SweepImages();

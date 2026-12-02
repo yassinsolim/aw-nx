@@ -122,10 +122,13 @@ namespace
                                 (unsigned long)(offset ? offset : m.callers[i]));
         }
         frames[at] = 0;
-        char tag[64] = "";
+        char tag[112] = "", gone[40] = "";
+        if (m.tag >> 48 & 0xFF)
+            std::snprintf(gone, sizeof gone, ", view destroyed %u frames before", unsigned(m.tag >> 48 & 0xFF));
         if (m.tag)
-            std::snprintf(tag, sizeof tag, " [texture %ux%u, %u frames unbound%s]", unsigned(m.tag >> 16 & 0xFFFF),
-                          unsigned(m.tag & 0xFFFF), unsigned(m.tag >> 32 & 0xFFFFFF), (m.tag >> 56 & 1) ? ", orphaned" : "");
+            std::snprintf(tag, sizeof tag, " [texture %ux%u, %u frames unbound%s%s]", unsigned(m.tag >> 16 & 0xFFFF),
+                          unsigned(m.tag & 0xFFFF), unsigned(m.tag >> 32 & 0xFFFF), (m.tag >> 56 & 1) ? ", orphaned" : "",
+                          gone);
         LOGE("nvk:   %s %s %016" PRIX64 "+%" PRIX64 " %.3f s ago on \"%s\" (consumer at \"%s\")%s, from%s", what,
              m.kind == 1 ? "mapped" : m.kind == 2 ? "let go" : "unmapped", m.address, m.size, double(now - m.when) / 1e9,
              m.thread ? m.thread : "?", m.consumerAt ? m.consumerAt : "-", tag, frames);
