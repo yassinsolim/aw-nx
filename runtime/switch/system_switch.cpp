@@ -756,16 +756,30 @@ namespace
 {
     [[noreturn]] void EndProcess()
     {
-        // The process is a game's, taken over (hbloader on the Switch, kaiHEN
-        // on the Switch 2). Ended without asking the system to close the
-        // application, it was a crash to the HOME menu -- "The software was
-        // closed because an error occurred." at every close from there,
-        // after the game had exited cleanly (bo2-switch-port met the same).
-        // ISelfController's Exit asks, as libnx's own exit does for a program
-        // that is the application, and the system ends the process meanwhile.
-        appletUnlockExit();
-        if (R_SUCCEEDED(serviceDispatch(appletGetServiceSession_SelfController(), 0)))
-            svcSleepThread(20'000'000'000ll);
+        // The process is another program's, taken over (hbloader on the
+        // Switch, kaiHEN on the Switch 2). Ended without telling the system,
+        // it was a crash to the HOME menu -- "The software was closed because
+        // an error occurred." at every close from there, after the game had
+        // exited cleanly (bo2-switch-port met the same). It is told as libnx's
+        // own exit tells it (_appletCleanup): the application by
+        // ISelfController's Exit, a library applet (the album's Homebrew
+        // Menu) by ILibraryAppletSelfAccessor's ExitProcessAndReturn. The
+        // system then ends the process.
+        bool asked = false;
+        switch (appletGetAppletType())
+        {
+        case AppletType_Application:
+        case AppletType_SystemApplication:
+            appletUnlockExit();
+            asked = R_SUCCEEDED(serviceDispatch(appletGetServiceSession_SelfController(), 0));
+            break;
+        case AppletType_LibraryApplet:
+            asked = R_SUCCEEDED(serviceDispatch(appletGetServiceSession_LibraryAppletSelfAccessor(), 10));
+            break;
+        default:
+            break;
+        }
+        if (asked) svcSleepThread(20'000'000'000ll);
         svcExitProcess();
         __builtin_unreachable();
     }
