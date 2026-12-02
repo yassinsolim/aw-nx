@@ -122,19 +122,25 @@ namespace vk::textures::room
     }
 
     // Whether a look at the heap asks how much of it is free in all. Whether
-    // malloc has a piece is one allocation tried and given back, 50 us on
-    // the Switch; how much is free is every free piece of the heap walked
-    // under malloc's lock (newlib's mallinfo), which no other thread
-    // allocates through meanwhile: 6 ms early in a match and 12 to 16 ms ten
-    // minutes in (2 Dec). Asked at every look once the last sum was within
-    // 256 MB, that held a frame up for 12 ms every 64 for the five minutes
-    // the heap stood at 205 MB. So the sum is asked for at every look only
-    // while it matters: the heap was short at the last look, there is no
-    // piece for a block, or an upload has been refused. Otherwise a sum is
-    // good for as long as the heap needs to fall from it to kHeapLow at the
-    // fastest it has been seen to (kFallMost a second: a level's load), and
-    // for kTotalMillis at most; the looks between take the heap to be as it
-    // was.
+    // malloc has a piece is one allocation tried and given back, under 100 us
+    // a look on the Switch; how much is free is every free piece of the heap
+    // walked under malloc's lock (newlib's mallinfo), which no other thread
+    // allocates through meanwhile: 6 ms at the menu, 12 ms on average and up
+    // to 19 ms in a match (2 Dec). Asked at every look once the last sum was
+    // within 256 MB, that held a frame up for 12 ms every 64 for the five
+    // minutes the heap stood at 205 MB. So the sum is asked for at every
+    // look only while it matters: the heap was short at the last look, there
+    // is no piece for a block, or an upload has been refused. Otherwise a
+    // sum is good for as long as the heap needs to fall from it to kHeapLow
+    // at the rate a level's load takes it (kFallMost a second), and for
+    // kTotalMillis at most; the looks between take the heap to be as it was.
+    //
+    // That is not the fastest the heap moves. The campaign's first level
+    // takes 150 MB for a few seconds, 93 s in, and gives it back (283 MB
+    // free, 130 at one heartbeat, 283 again; main did the same at 512). A
+    // fall like that between two sums is not this rule's to see: what is
+    // asked at every look -- whether a block's piece can be had -- and an
+    // upload's refusal are what bring the pass on when it is needed.
     constexpr uint64_t kFallMost = 4608ull << 10;   // bytes a second: 4.5 MB
     constexpr uint64_t kTotalMillis = 13000;
 
