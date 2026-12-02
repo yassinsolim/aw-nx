@@ -841,6 +841,21 @@ namespace
 int main(int argc, char** argv)
 {
     std::set_terminate(&Terminate);
+    // From the album the Homebrew Menu is a library applet with about 0.4 GB,
+    // and the game needs a game's memory (the launcher refuses it there too,
+    // at the same 1.5 GB). Started there all the same, the game says so and
+    // leaves as an applet leaves, rather than failing half-way through its start.
+    if (u64 total = 0; R_SUCCEEDED(svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0)) &&
+                       total < (1536ull << 20))
+    {
+        ErrorApplicationConfig config;
+        if (R_SUCCEEDED(errorApplicationCreate(&config, "Advanced Warfare needs a game's memory.",
+                                               "The Homebrew Menu was opened from the album, which leaves too little "
+                                               "memory for the game. Hold R while starting any game and choose "
+                                               "Advanced Warfare in the Homebrew Menu it opens.")))
+            errorApplicationShow(&config);
+        EndProcess();
+    }
     horizon::Initialise(argc, argv);
     chdir(Home());
 
