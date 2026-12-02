@@ -72,6 +72,9 @@ namespace
         {
             // The host thread owns this reference and drops it on the way out.
             auto* held = new std::shared_ptr<GuestThread>(thread);
+            char label[48];
+            std::snprintf(label, sizeof label, "guest thread %u (routine %08X)", thread->threadId,
+                          thread->startAddress);
             const bool started = platform::StartThread(
                 [](void* raw)
                 {
@@ -79,7 +82,7 @@ namespace
                         static_cast<std::shared_ptr<GuestThread>*>(raw));
                     (*owner)->Body();
                 },
-                held, kHostStackSize, "guest thread");
+                held, kHostStackSize, label);
             if (!started)
             {
                 delete held;

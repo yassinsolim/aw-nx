@@ -51,6 +51,11 @@ namespace horizon
     // the guest's memory, the driver's and the runtime's all come out of it.
     uint64_t HeapFree();
 
+    // The threads platform::StartThread has running, their stacks, and what a
+    // start needs that may run out: malloc's largest piece, room in the stack
+    // region, the system's thread limit. Logged with `why`.
+    void LogThreads(const char* why);
+
     // Has the system end this application and start it again, when it is
     // installed as a title of its own; otherwise it returns.
     void RestartProgram();

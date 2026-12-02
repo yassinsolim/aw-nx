@@ -10,6 +10,10 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <malloc.h>
+#include <mutex>
+#include <vector>
 
 extern "C" char _start[];   // the first byte of the program, from libnx's crt0
 
@@ -249,27 +253,100 @@ platform::Memory platform::MemoryState()
 
 namespace
 {
-    struct ThreadStart { void (*body)(void*); void* argument; };
+    struct ThreadStart
+    {
+        void (*body)(void*);
+        void* argument;
+        size_t stack;
+        char name[48];
+    };
+
+    // The threads StartThread started that have not returned, their stacks,
+    // and how many were started and refused (horizon::LogThreads); the
+    // starts and ends logged one by one, a few thousand at most.
+    std::atomic<int64_t> g_threadsLive{ 0 };
+    std::atomic<uint64_t> g_threadStacks{ 0 }, g_threadsStarted{ 0 }, g_threadsRefused{ 0 };
+    std::atomic<uint32_t> g_threadLines{ 0 };
+    constexpr uint32_t kThreadLines = 3000;
+
+    // The guest threads' 8 MB stacks are kept when a thread ends, for the next
+    // one (StartThread), rather than handed back to malloc: a match starts a
+    // thread of the title's, and malloc's pieces of 8 MB were gone after 8 to
+    // 15 matches of textures and buffers coming and going, with 194 MB still
+    // free in smaller ones -- the start failed and the title froze waiting for
+    // its thread (fx4, fx5; 1 Dec). libnx carves the thread's TLS and reent out
+    // of the top of a stack it is given, hence the extra.
+    constexpr size_t kPooledStack = size_t(8) << 20;
+    constexpr size_t kPooledExtra = 0x40000;
+    std::mutex g_stackLock;
+    std::vector<void*> g_stackPool;   // free, each kPooledStack + kPooledExtra
+    std::atomic<uint64_t> g_stacksMade{ 0 }, g_stacksReused{ 0 };
+
+    void* TakeStack()
+    {
+        {
+            std::lock_guard held(g_stackLock);
+            if (!g_stackPool.empty())
+            {
+                void* stack = g_stackPool.back();
+                g_stackPool.pop_back();
+                g_stacksReused.fetch_add(1, std::memory_order_relaxed);
+                return stack;
+            }
+        }
+        void* stack = memalign(0x1000, kPooledStack + kPooledExtra);
+        if (stack) g_stacksMade.fetch_add(1, std::memory_order_relaxed);
+        return stack;
+    }
 
     void* RunThread(void* raw)
     {
         ThreadStart start = *static_cast<ThreadStart*>(raw);
         delete static_cast<ThreadStart*>(raw);
         start.body(start.argument);
+        const uint64_t stacks = g_threadStacks.fetch_sub(start.stack, std::memory_order_relaxed) - start.stack;
+        const int64_t live = g_threadsLive.fetch_sub(1, std::memory_order_relaxed) - 1;
+        if (g_threadLines.fetch_add(1, std::memory_order_relaxed) < kThreadLines)
+            LOGI("threads: - %s (%zu KB stack); %lld running, %llu MB of stacks", start.name, start.stack >> 10,
+                 (long long)live, (unsigned long long)(stacks >> 20));
         return nullptr;
     }
 }
 
-extern "C" void horizon_CollectThreads(void);   // posix_switch.c
+extern "C" void horizon_CollectThreads(void);     // posix_switch.c
+extern "C" size_t horizon_DetachedThreads(void);  // posix_switch.c
 
-bool platform::StartThread(void (*body)(void*), void* argument, size_t stackBytes, const char*)
+// posix_switch.c, once a thread that was given `stack` has ended and been closed.
+extern "C" void horizon_StackFinished(void* stack)
+{
+    std::lock_guard held(g_stackLock);
+    g_stackPool.push_back(stack);
+}
+
+bool platform::StartThread(void (*body)(void*), void* argument, size_t stackBytes, const char* name)
 {
     pthread_attr_t attributes;
     if (pthread_attr_init(&attributes) != 0) return false;
     // libnx takes a stack in whole pages. Newlib passes on only the stack from
     // the attributes, never the detach state; the thread is detached below.
-    if (stackBytes) pthread_attr_setstacksize(&attributes, (stackBytes + 0xFFF) & ~size_t(0xFFF));
-    auto* start = new ThreadStart{ body, argument };
+    const size_t stack = (stackBytes + 0xFFF) & ~size_t(0xFFF);
+    if (stackBytes) pthread_attr_setstacksize(&attributes, stack);
+    auto* start = new ThreadStart{ body, argument, stack, {} };
+    std::snprintf(start->name, sizeof start->name, "%s", name ? name : "a thread");
+    char label[sizeof start->name];
+    std::memcpy(label, start->name, sizeof label);
+    // Counted before it can end.
+    const uint64_t stacks = g_threadStacks.fetch_add(stack, std::memory_order_relaxed) + stack;
+    const int64_t live = g_threadsLive.fetch_add(1, std::memory_order_relaxed) + 1;
+    void* pooled = nullptr;
+#ifndef MW2_SWITCH2
+    if (stack == kPooledStack)
+    {
+        horizon_CollectThreads();   // the stacks of the threads that have ended back in the pool first
+        pooled = TakeStack();
+        if (pooled) pthread_attr_setstack(&attributes, pooled, kPooledStack + kPooledExtra);
+    }
+#endif
     pthread_t thread{};
     // The stacks of the threads that have ended go back first: a title that
     // ends a thread and starts the next (Bink, for each movie) otherwise asks
@@ -287,12 +364,67 @@ bool platform::StartThread(void (*body)(void*), void* argument, size_t stackByte
     pthread_attr_destroy(&attributes);
     if (made != 0)
     {
+        if (pooled) horizon_StackFinished(pooled);
         delete start;
-        LOGE("platform: a thread of %zu KB could not be started (%d)", stackBytes / 1024, made);
+        g_threadStacks.fetch_sub(stack, std::memory_order_relaxed);
+        g_threadsLive.fetch_sub(1, std::memory_order_relaxed);
+        g_threadsRefused.fetch_add(1, std::memory_order_relaxed);
+        LOGE("platform: a thread of %zu KB (%s) could not be started (%d)", stackBytes / 1024, label, made);
+        horizon::LogThreads("a thread could not be started");
         return false;
     }
+    g_threadsStarted.fetch_add(1, std::memory_order_relaxed);
+    if (g_threadLines.fetch_add(1, std::memory_order_relaxed) < kThreadLines)
+        LOGI("threads: + %s (%zu KB stack); %lld running, %llu MB of stacks", label, stack >> 10, (long long)live,
+             (unsigned long long)(stacks >> 20));
     pthread_detach(thread);
     return true;
+}
+
+void horizon::LogThreads(const char* why)
+{
+#ifndef MW2_SWITCH2
+    // What a thread's start needs (libnx threadCreate, which newlib's
+    // pthread_create calls and answers ENOMEM for whatever of it fails): its
+    // stack in one piece from malloc, room for it in the stack region, and a
+    // thread under the system's limit. The largest piece malloc gives, in
+    // halvings from 64 MB to 1 MB.
+    size_t largest = 0;
+    for (size_t size = size_t(64) << 20; size >= (size_t(1) << 20); size >>= 1)
+        if (void* piece = memalign(0x1000, size))
+        {
+            free(piece);
+            largest = size;
+            break;
+        }
+    virtmemLock();
+    const bool stackRoom = virtmemFindStack((size_t(8) << 20) + 0x10000, 0x4000) != nullptr;
+    virtmemUnlock();
+    s64 threads = -1, threadLimit = -1;
+    u64 limit = 0;
+    if (R_SUCCEEDED(svcGetInfo(&limit, InfoType_ResourceLimit, INVALID_HANDLE, 0)) && limit)
+    {
+        svcGetResourceLimitCurrentValue(&threads, Handle(limit), LimitableResource_Threads);
+        svcGetResourceLimitLimitValue(&threadLimit, Handle(limit), LimitableResource_Threads);
+        svcCloseHandle(Handle(limit));
+    }
+    size_t pooled = 0;
+    {
+        std::lock_guard held(g_stackLock);
+        pooled = g_stackPool.size();
+    }
+    LOGI("threads (%s): %lld running that StartThread started (%llu MB of stacks), %zu detached and not yet"
+         " collected, %llu started, %llu refused; 8 MB stacks: %zu kept free, %llu made, %llu reused; the system's"
+         " threads %lld of %lld; malloc's largest piece %s%zu MB of %llu MB free; room for an 8 MB stack: %s",
+         why, (long long)g_threadsLive.load(), (unsigned long long)(g_threadStacks.load() >> 20),
+         horizon_DetachedThreads(), (unsigned long long)g_threadsStarted.load(),
+         (unsigned long long)g_threadsRefused.load(), pooled, (unsigned long long)g_stacksMade.load(),
+         (unsigned long long)g_stacksReused.load(), (long long)threads, (long long)threadLimit,
+         largest == (size_t(64) << 20) ? ">= " : "", largest >> 20, (unsigned long long)(HeapFree() >> 20),
+         stackRoom ? "yes" : "no");
+#else
+    (void)why;
+#endif
 }
 
 void* platform::OpenLibrary(const char*) { return nullptr; }

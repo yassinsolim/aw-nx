@@ -7,6 +7,14 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **AW no longer freezes after many matches in one session.** After 8 to 16
+  matches the game stopped in the lobby: each match starts a thread of the
+  title's whose 8 MB stack has to come from malloc in one piece, and by then
+  the heap was in pieces too small for it, with a few hundred MB still free. An
+  ended thread's stack is now kept and given to the next one
+  (`runtime/switch/platform_switch.cpp`); 20 matches in a row in one session
+  without the freeze.
+
 - **Multiplayer on the Switch no longer ends in "The software was closed
   because an error occurred" at a match's load or its after-action report.**
   The graphics chip lost its channel there every few loads (1 in 4 to 5 in
