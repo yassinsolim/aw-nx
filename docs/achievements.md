@@ -52,8 +52,8 @@ so it is part of the picture and takes no input. Its text is made on the CPU
 (`runtime/switch/shared_font.h`: libnx's `pl` service) through stb_truetype
 (`third_party/stb`): the standard font for the Latin, Greek, Cyrillic and
 Japanese letters, with the Chinese and Korean fonts after it (the one of the
-run's `MW2_LANGUAGE` first). All eight languages of AW's SPA are in the standard
-font's letters. A letter no font has is drawn as `?`; the console has no Arabic
+run's `MW2_LANGUAGE` first). The standard font is what the popup was seen drawn with on a Switch
+(English); its coverage of the other seven languages' letters is not yet seen there. A letter no font has is drawn as `?`; the console has no Arabic
 face and no text shaping, which AW does not need. The header ("Achievement
 unlocked") is in the run's language (`MW2_LANGUAGE`, English by default) and the
 line under it is the achievement's name there.
@@ -68,6 +68,18 @@ into the run: the runtime sends XAM the message the title sends
 the same handler, files, log line and popup run, without playing to one. It is
 the runtime's own console line; the title never sees it, so the title's own
 call (`XUserWriteAchievements`, read in its code) is not what runs.
+
+## Seen on a Switch
+
+With `MW2_CONSOLE="40:set ui_autoContinue 1;42:devmap seoul;100:achievement 194;130:achievement 195"`
+in the campaign's Induction: `names.toml` and the 50 pictures were written to
+`sdmc:/aw-nx/achievements/` at the start (and "as it was" at the next start),
+the log has `achievement: 194 Welcome to Atlas 25G unlocked`, `toast: the console's
+shared font 0 is read` and `a popup of 318x60 is shown`, the screen showed the
+popup ("Achievement unlocked", "10G - Deadeye") over the game's picture, and
+`41560914.toml` held `[unlocked.192]`, `[unlocked.194]` and `[unlocked.195]`,
+with the previous file kept as `41560914.toml.bak`. The title's own call was not
+the one that ran.
 
 ## Tests
 
