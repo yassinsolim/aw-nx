@@ -205,6 +205,8 @@ captures/
 *.mp4
 *.jpg
 !docs/**/*.jpg
+# The Homebrew Menu icon of every NRO (tools/nro_icon.py), our own art.
+!switch/icon.jpg
 switch/dev/ref/*.png
 !switch/dev/ref/hbmenu_*.png
 __pycache__/

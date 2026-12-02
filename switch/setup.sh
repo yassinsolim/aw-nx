@@ -186,6 +186,7 @@ done
 say "the launcher"
 cmake -S switch/launcher -B out/switch-launcher -G Ninja -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" > /dev/null
 ninja -C out/switch-launcher
+python3 tools/nro_icon.py --nro out/switch-launcher/aw-nx.nro
 
 # ---- the SD card -----------------------------------------------------------
 if [ -n "$SD" ]; then
