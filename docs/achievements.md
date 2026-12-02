@@ -63,9 +63,11 @@ The desktop build draws the same popup with the system's own fonts.
 ## Trying it
 
 `MW2_CONSOLE="60:achievement 192"` records achievement 192 (Seoul Mates) 60 seconds
-into the run as if the title had earned it: the same files, log line and popup,
-without playing to one. It is the runtime's own console line; the title never
-sees it, so it does not test the title's own call.
+into the run: the runtime sends XAM the message the title sends
+(`XMsgStartIORequest`, app 0xFB, `0x000B0008`, `{ 1, list }`, `{ 0, 192 }`), so
+the same handler, files, log line and popup run, without playing to one. It is
+the runtime's own console line; the title never sees it, so the title's own
+call (`XUserWriteAchievements`, read in its code) is not what runs.
 
 ## Tests
 

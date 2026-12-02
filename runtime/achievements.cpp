@@ -209,14 +209,12 @@ void achievements::Earned(uint32_t user, uint32_t id)
     Announce(id, known);
 }
 
-bool achievements::ConsoleLine(const char* line)
+bool achievements::ConsoleLine(const char* line, uint32_t& id)
 {
     constexpr char kCommand[] = "achievement ";
     if (std::strncmp(line, kCommand, sizeof kCommand - 1) != 0) return false;
     char* end = nullptr;
-    const unsigned long id = std::strtoul(line + sizeof kCommand - 1, &end, 10);
-    if (end == line + sizeof kCommand - 1) { LOGW("console: achievement wants an id (achievement 192)"); return true; }
-    LOGI("console: achievement %lu, as if the title had earned it", id);
-    Earned(0, uint32_t(id));
+    id = uint32_t(std::strtoul(line + sizeof kCommand - 1, &end, 10));
+    if (end == line + sizeof kCommand - 1) id = 0;
     return true;
 }
