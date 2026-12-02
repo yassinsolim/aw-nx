@@ -756,15 +756,16 @@ namespace
 {
     [[noreturn]] void EndProcess()
     {
-#if defined(__SWITCH2__)
-        // Under kaiHEN the process is a game's, taken over: ended without
-        // asking the system to close the application, it was a crash at the
-        // HOME menu (bo2-switch-port met the same). ISelfController's Exit
-        // asks, and the system ends the process meanwhile.
+        // The process is a game's, taken over (hbloader on the Switch, kaiHEN
+        // on the Switch 2). Ended without asking the system to close the
+        // application, it was a crash to the HOME menu -- "The software was
+        // closed because an error occurred." at every close from there,
+        // after the game had exited cleanly (bo2-switch-port met the same).
+        // ISelfController's Exit asks, as libnx's own exit does for a program
+        // that is the application, and the system ends the process meanwhile.
         appletUnlockExit();
         if (R_SUCCEEDED(serviceDispatch(appletGetServiceSession_SelfController(), 0)))
             svcSleepThread(20'000'000'000ll);
-#endif
         svcExitProcess();
         __builtin_unreachable();
     }
