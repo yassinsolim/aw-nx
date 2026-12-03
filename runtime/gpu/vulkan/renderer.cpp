@@ -43,6 +43,9 @@ void vk::renderer::PipelineWork(uint32_t& asked, uint32_t& built, uint64_t& long
 #include "../../log.h"
 #include "../../report.h"
 #include "../../render_size.h"
+#ifdef MW2_SWITCH
+#include "../../switch/horizon.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -800,11 +803,28 @@ vk::renderer::Stopped vk::renderer::StopForClose()
     stopped.shaderListMs = since(list);
     // For the report, which Shutdown's destroys otherwise come before.
     SummariseTargets();
-    // The consumer and the recorder wrote the arena and the GPU read it:
-    // all three are done.
-    stopped.arena = g.arenaMapped;
-    stopped.arenaBytes = g.arenaMapped ? g.arenaBytes : 0;
     return stopped;
+}
+
+void vk::renderer::FreeArenaAtClose()
+{
+    if (!g.device || !g.arenaMemory) return;
+    // The consumer and the recorder wrote the arena and the GPU read it: all
+    // three are done (StopForClose). The Switch keeps no shadow of guest
+    // memory behind it (memory_watch.cpp), so nothing else writes there.
+    for (State::Slot& slot : g.slots)
+        for (VkBufferView* view : { &slot.arenaTexels, &slot.arenaTexelWords })
+        {
+            if (*view) vkDestroyBufferView(g.device, *view, nullptr);
+            *view = VK_NULL_HANDLE;
+        }
+    if (g.arenaMapped) vkUnmapMemory(g.device, g.arenaMemory);
+    g.arenaMapped = nullptr;
+    if (g.arena) vkDestroyBuffer(g.device, g.arena, nullptr);
+    g.arena = VK_NULL_HANDLE;
+    vkFreeMemory(g.device, g.arenaMemory, nullptr);
+    g.arenaMemory = VK_NULL_HANDLE;
+    horizon::TrimDriverCache();
 }
 #endif
 

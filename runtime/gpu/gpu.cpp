@@ -417,7 +417,7 @@ gpu::CloseTimes gpu::StopForClose(uint32_t closeAskedMsAgo)
     took.shaderList = renderer.shaderListMs;
     from = Clock::now();
     vk::pipeline::SaveCacheAtEnd(closeAskedMsAgo + uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(
-        from - began).count()), renderer.arena, renderer.arenaBytes);
+        from - began).count()), vk::renderer::FreeArenaAtClose);
     took.pipelineCache = step();
     // Not vk::textures::Shutdown, vk::pipeline::Shutdown or vk::Stop: they
     // write nothing but the cache above, and what they destroy the system
