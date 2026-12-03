@@ -29,6 +29,17 @@ port's changes, which this fork shares its runtime with, are in
   closed at once. `runtime/main.cpp` (`crash::RequestClose`),
   `runtime/gpu/gpu.cpp` (`gpu::StopForClose`). Not yet run on a console.
 
+- **A session of several levels no longer ends when the shader list cannot be
+  saved for want of memory.** On 2 Dec the third level of one launch
+  (Retreat, Sideshow, then Ascend; six bots, four-minute matches, the
+  console's own clocks, a 151 MB pipeline cache) had 116 MB of the heap free
+  in no piece over 1 MB, and the ten-second save of the shader list, which is
+  put together as one piece of 1.2 MB, threw `std::bad_alloc` on the saver's
+  thread: "The software was closed because an error occurred." A save with no
+  room now leaves the file as it is, says so in the log and is made again ten
+  seconds later (`WriteShaderCache`,
+  `runtime/gpu/vulkan/renderer_pipelines.cpp`). Not yet run on a console.
+
 - **When the Switch's memory runs short in a long match, textures are no longer
   black for the rest of the session and the game no longer ends on it.** In a
   ten-minute match (Retreat, six bots, the console's own clocks) the heap, which
