@@ -14,15 +14,18 @@ port's changes, which this fork shares its runtime with, are in
   of SPIR-V, ours and the driver's copy in the module, with the driver's cache
   entries for it allocated between; the 3,946 the menu's zones hand over and no
   level draws with were let go of at the first load and left 254 MB free in
-  45,960 pieces of 0.4 MB at most. Three changes. The SPIR-V goes once the
+  45,960 pieces of 0.4 MB at most. Two changes. The SPIR-V goes once the
   module is made, and on the Switch the module once the shader's library is
-  compiled (`shader_build.cpp`). Pieces of 1 MB or more -- the driver's device
-  memory, stacks, the guest's chunks -- come from a zone of their own at the
-  heap's end, in whole 64 KB granules, so nothing small can stand between them
+  compiled (`shader_build.cpp`): a shader waiting for a draw is 8 KB, not 70.
+  Pieces of 1 MB or more -- the driver's device memory, stacks, the guest's
+  chunks -- come from a zone of their own at the heap's end, in whole 64 KB
+  granules, so nothing small can stand between them
   (`runtime/switch/heap_zone.h`, `heap_switch.cpp`; `MW2_HEAP_ZONE=0` is the
-  heap as it was). And the shaders compiled at earlier loads and never drawn
-  with are let go of as the next level loads by default on the Switch
-  (`MW2_RELEASE_PREPARED`). Five maps from a warm cache, before and after: the
+  heap as it was). `MW2_RELEASE_PREPARED` stays off: with the shaders at 8 KB
+  letting go of the undrawn ones as each level loads buys 61 MB by the seventh
+  map (533 MB free at its load against 472) and costs 2.6 times the draws
+  skipped while a shader is compiled after all (521,142 against 200,617).
+  Five maps from a warm cache, before and after: the
   heap 654 and 941 MB free as the first level loads; the shaders' own 159 to
   258 MB and 74 to 132; 217 to 254 MB of malloc's part free in small pieces
   and 59 to 81; 402 MB or more between malloc's part and the zone throughout,

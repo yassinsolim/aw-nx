@@ -1236,10 +1236,12 @@ On the console a shader is ready as soon as it is loaded. With
   hand over and no level draws with
   ([runtime.md](runtime.md#the-switchs-heap)). A device without libraries
   keeps its modules: it builds whole pipelines from them.
-- On the Switch the shaders handed over at earlier loads and never drawn with
-  are destroyed as the next level loads (`LevelLoading`,
-  `MW2_RELEASE_PREPARED`). Their hashes stay known, so one drawn with after
-  all is compiled when its draw asks.
+- `MW2_RELEASE_PREPARED=1` destroys the shaders handed over at earlier loads
+  and never drawn with as the next level loads (`LevelLoading`). Their hashes
+  stay known, so one drawn with after all is compiled when its draw asks. Off
+  by default: at 8 KB a shader it gives back 71 MB over seven maps and more
+  than doubles the draws skipped for a shader not yet compiled
+  ([switches.md](switches.md)).
 
 Without pipeline libraries, or under `MW2_NO_PIPELINE_LIBRARIES=1`, whole
 pipelines are built at their first draw.
