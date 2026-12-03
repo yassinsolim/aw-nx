@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <deque>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <thread>
 #include <unordered_set>
@@ -1149,45 +1150,62 @@ namespace vk::renderer::detail
         const char* path = ShaderCachePath();
         if (!path) return;
         std::vector<Recorded> recorded;
-        {
-            std::lock_guard lock(g_recordedMutex);
-            recorded = g.recorded;
-        }
-        if (recorded.empty()) return;
         std::vector<std::pair<uint64_t, const Shader*>> shaders;
-        {
-            std::lock_guard lock(g_shadersMutex);
-            shaders.reserve(g.shaders.size());
-            for (const auto& [hash, shader] : g.shaders) shaders.emplace_back(hash, &shader);
-        }
-        // Put together first and written at once: through stdio's small buffer
-        // its couple of megabytes were thousands of writes, which on the
-        // Switch's SD card took eight seconds -- under the textures streamed
-        // from the same card, every time something new had been recorded.
-        const auto began = std::chrono::steady_clock::now();
         std::vector<uint8_t> blob;
-        auto put = [&blob](const void* data, size_t size) {
-            const auto* bytes = static_cast<const uint8_t*>(data);
-            blob.insert(blob.end(), bytes, bytes + size);
-        };
-        size_t total = 4 * sizeof(uint32_t) + recorded.size() * sizeof(Recorded);
-        for (const auto& [hash, shader] : shaders)
-            total += sizeof hash + 2 * sizeof(uint32_t) + shader->code.size() * sizeof(uint32_t);
-        blob.reserve(total);
-        const uint32_t header[4] = { kCacheMagic, kCacheVersion,
-                                     uint32_t(shaders.size()), uint32_t(recorded.size()) };
-        put(header, sizeof header);
-        for (const auto& [hash, shader] : shaders)
+        std::string tmpPath;
+        std::chrono::steady_clock::time_point began;
+        // The copies are a megabyte each, in one piece. On the Switch a heap
+        // with 116 MB free had no piece over 1 MB in a session's third level,
+        // and std::bad_alloc from here, on the saver's thread, ended the game:
+        // the file stays as it is and the list is written at the saver's next
+        // turn.
+        try
         {
-            const std::vector<uint32_t>& code = shader->code;
-            const uint32_t entry[2] = { uint32_t(shader->type == shader::Type::Pixel), uint32_t(code.size()) };
-            put(&hash, sizeof hash);
-            put(entry, sizeof entry);
-            put(code.data(), code.size() * sizeof(uint32_t));
+            {
+                std::lock_guard lock(g_recordedMutex);
+                recorded = g.recorded;
+            }
+            if (recorded.empty()) return;
+            {
+                std::lock_guard lock(g_shadersMutex);
+                shaders.reserve(g.shaders.size());
+                for (const auto& [hash, shader] : g.shaders) shaders.emplace_back(hash, &shader);
+            }
+            // Put together first and written at once: through stdio's small
+            // buffer its couple of megabytes were thousands of writes, which
+            // on the Switch's SD card took eight seconds -- under the textures
+            // streamed from the same card, every time something new had been
+            // recorded.
+            began = std::chrono::steady_clock::now();
+            auto put = [&blob](const void* data, size_t size) {
+                const auto* bytes = static_cast<const uint8_t*>(data);
+                blob.insert(blob.end(), bytes, bytes + size);
+            };
+            size_t total = 4 * sizeof(uint32_t) + recorded.size() * sizeof(Recorded);
+            for (const auto& [hash, shader] : shaders)
+                total += sizeof hash + 2 * sizeof(uint32_t) + shader->code.size() * sizeof(uint32_t);
+            blob.reserve(total);
+            const uint32_t header[4] = { kCacheMagic, kCacheVersion,
+                                         uint32_t(shaders.size()), uint32_t(recorded.size()) };
+            put(header, sizeof header);
+            for (const auto& [hash, shader] : shaders)
+            {
+                const std::vector<uint32_t>& code = shader->code;
+                const uint32_t entry[2] = { uint32_t(shader->type == shader::Type::Pixel), uint32_t(code.size()) };
+                put(&hash, sizeof hash);
+                put(entry, sizeof entry);
+                put(code.data(), code.size() * sizeof(uint32_t));
+            }
+            put(recorded.data(), recorded.size() * sizeof(Recorded));
+            tmpPath = std::string(path) + ".tmp";
         }
-        put(recorded.data(), recorded.size() * sizeof(Recorded));
+        catch (const std::bad_alloc&)
+        {
+            LOGW("renderer: no room to put the shader list together; it is saved later");
+            saver::g_unsaved.store(true, std::memory_order_release);
+            return;
+        }
 
-        const std::string tmpPath = std::string(path) + ".tmp";
         std::FILE* file = std::fopen(tmpPath.c_str(), "wb");
         if (!file) return;
         bool writeOk = std::fwrite(blob.data(), 1, blob.size(), file) == blob.size();

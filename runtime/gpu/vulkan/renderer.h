@@ -19,6 +19,24 @@ namespace vk::renderer
 {
     bool Initialise();
     void Shutdown();
+#ifdef MW2_SWITCH
+    // Shutdown's first half and no more (gpu::StopForClose): the recorder,
+    // the pipeline threads and the cache saver stopped, the GPU's last work
+    // waited for, the run's own lines logged, the shader list written. The
+    // shader workers are told to stop and not waited for; no object goes
+    // but the two timers' query pools. What comes back: the milliseconds
+    // the threads and the list took.
+    struct Stopped
+    {
+        uint32_t threadsMs = 0, shaderListMs = 0;
+    };
+    Stopped StopForClose();
+    // After StopForClose, when the heap has no piece for the pipeline cache's
+    // copy (vk::pipeline::SaveCacheAtEnd): the frame arena, which nothing
+    // reads or writes any more, goes back to the heap -- its views, its
+    // buffer, its memory, and what the driver keeps of freed memory.
+    void FreeArenaAtClose();
+#endif
     bool Ready();
 
     // A player's start draws only with every shader of the game compiled

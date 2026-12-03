@@ -1645,7 +1645,23 @@ namespace
         return size_t(kilobytes) << 10;
     }
 
-    void SaveCache(bool last = false)
+    // The Switch's close from the HOME menu: when the system asked, for a
+    // write that has to be done in what is left of its 15 s, and a way to
+    // make room for the cache's copy. The copy is as large as the cache and
+    // malloc has to have it in one piece: at the close of a session of three
+    // matches (2 Dec 2026) the heap had 140 MB free in pieces of 32 MB for a
+    // cache of 137, and the cache was written only because the teardown
+    // before it had given the textures and the frame arena back -- the
+    // teardown such a close no longer makes. Not copied into the arena
+    // itself: read back from that memory the card got 0.7 MB a second
+    // (3 Dec, 10 MB of 148 written when the system's 15 s were over).
+    struct Closing
+    {
+        std::chrono::steady_clock::time_point asked;
+        void (*makeRoom)() = nullptr;
+    };
+
+    void SaveCache(bool last = false, const Closing* closing = nullptr)
     {
         // A Mali under a driver older than r38 keeps it within the run only
         // (CreateCache).
@@ -1681,14 +1697,38 @@ namespace
             const bool due = last || closes || (now - written >= CacheWriteEvery() && grown);
             if (size != g.cacheSavedBytes && due)
             {
+                if (closing)
+                {
+                    const uint64_t gone = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - closing->asked).count());
+                    if (!cache_rules::WriteFitsTheClose(size, gone))
+                    {
+                        LOGW("pipeline: %zu KB of pipeline cache are not written: %llu ms of the close's 15 s are"
+                             " gone and the card would not be done in time; what was compiled since its file was"
+                             " written (%zu KB) is built again at the next start",
+                             size / 1024, (unsigned long long)gone,
+                             (size > g.cacheSavedBytes ? size - g.cacheSavedBytes : 0) / 1024);
+                        return;
+                    }
+                }
                 got = size;
                 // The copy is as large as the cache, 48 MB a level in on the
                 // Switch; with no room for it the save waits for the next one
                 // instead of ending the game.
                 data.reset(new (std::nothrow) uint8_t[size]);
+                if (!data && closing && closing->makeRoom)
+                {
+                    closing->makeRoom();
+                    data.reset(new (std::nothrow) uint8_t[size]);
+                    LOGI("pipeline: no room for a %zu KB copy of the pipeline cache; the frame arena given back, %s",
+                         size / 1024, data ? "and there is" : "and still none");
+                }
                 if (!data)
                 {
-                    LOGW("pipeline: no room for a %zu KB copy of the pipeline cache; it is saved later", size / 1024);
+                    LOGW("pipeline: no room for a %zu KB copy of the pipeline cache; it is %s", size / 1024,
+                         closing ? "not written: what was compiled since its file was written is built again at"
+                                   " the next start"
+                                 : "saved later");
                     return;
                 }
                 if (vkGetPipelineCacheData(g.device, g.cache, &got, data.get()) != VK_SUCCESS) return;
@@ -2054,6 +2094,13 @@ std::mutex& vk::pipeline::QueueMutex() { static std::mutex m; return m; }
 void*    vk::pipeline::SetLayout(uint32_t set) { return set < 3 ? g.sets[set] : nullptr; }
 void*    vk::pipeline::Layout() { return g.layout; }
 void     vk::pipeline::SaveCache() { ::SaveCache(); }
+#ifdef MW2_SWITCH
+void     vk::pipeline::SaveCacheAtEnd(uint32_t closeAskedMsAgo, void (*makeRoom)())
+{
+    const Closing closing{ std::chrono::steady_clock::now() - std::chrono::milliseconds(closeAskedMsAgo), makeRoom };
+    ::SaveCache(true, &closing);
+}
+#endif
 bool     vk::pipeline::OneCreation() { return g.oneCreation; }
 
 int vk::pipeline::CreateGraphicsPipeline(const void* createInfo, void* pipeline, int* fromCache)

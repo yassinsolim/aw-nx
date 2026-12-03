@@ -231,4 +231,22 @@ namespace vk::pipeline::cache_rules
         out.whole = i == count;
         return out;
     }
+
+    // The Switch's close from the HOME menu. The system ends the process 15
+    // seconds after it asked, and a cache half written by then is no cache
+    // (its `.partial` stays, the file is as it was) and takes the end
+    // reports and the clean exit with it: the HOME menu then reports an
+    // error. So the cache is written only if that leaves the rest of the
+    // close its time: `bytes` begun `elapsedMs` after the request. The card
+    // took 2.0 s for 105 MB and 3.1 s for 178 MB (2 Dec 2026, 52 to 57 MB a
+    // second); a write is counted at 32. What is not written is what was
+    // compiled since the file last was, which the next start builds again
+    // from the list in shaders.bin.
+    constexpr uint64_t kCloseAllowedMs = 15000;
+    constexpr uint64_t kCloseKeptMs = 3000;          // the end reports, exit.txt, the exit itself
+    constexpr uint64_t kCardBytesAMs = 32 * 1024;    // 32 MB a second
+    constexpr bool WriteFitsTheClose(uint64_t bytes, uint64_t elapsedMs)
+    {
+        return elapsedMs + bytes / kCardBytesAMs + kCloseKeptMs <= kCloseAllowedMs;
+    }
 }

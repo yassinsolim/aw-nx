@@ -1825,13 +1825,16 @@ namespace
             // The one screen is always there.
             g.shown = true;
             // The applet's messages. The HOME menu's close is an exit request,
-            // the exit being held for it (horizon::Initialise).
+            // the exit being held for it (horizon::Initialise), and the system
+            // ends the process 15 seconds on whatever it is doing: the Switch
+            // writes its caches and reports and leaves the rest
+            // (crash::RequestClose).
             if (!horizon::Pump())
             {
 #if defined(MW2_SWITCH2)
                 horizon::CloseNow("the system asked the game to close");
 #else
-                crash::RequestExit("the system asked the game to close");
+                crash::RequestClose("the system asked the game to close");
 #endif
             }
             // In the HOME menu's background a present waits for a screen the

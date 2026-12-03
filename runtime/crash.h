@@ -26,6 +26,16 @@ namespace crash
     // The guest never returns, so nothing else can end the process tidily.
     // Safe to call from any thread, including one the shutdown will join.
     void RequestExit(const char* why);
+#ifdef MW2_SWITCH
+    // The HOME menu's Close Software on the Switch: as RequestExit, less
+    // everything the system does itself when a process ends. The threads
+    // that draw stop, the caches and the end reports are written, and the
+    // process ends with its Vulkan objects, device and instance as they
+    // are. Destroying them took 4 to 9 of the 15 seconds the system allows
+    // (2 Dec 2026: closes of 7.6 to 14.0 s, and one of eleven that ran over,
+    // which the HOME menu reports as an error).
+    void RequestClose(const char* why);
+#endif
 
     // Dumps the backtrace of the calling thread and signals all other registered
     // threads to dump their backtraces.

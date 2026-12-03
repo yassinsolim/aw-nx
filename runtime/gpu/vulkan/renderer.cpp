@@ -43,6 +43,9 @@ void vk::renderer::PipelineWork(uint32_t& asked, uint32_t& built, uint64_t& long
 #include "../../log.h"
 #include "../../report.h"
 #include "../../render_size.h"
+#ifdef MW2_SWITCH
+#include "../../switch/horizon.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -768,6 +771,62 @@ void vk::renderer::Shutdown()
     g.device = VK_NULL_HANDLE;
     steps.Done("destroying the rest");
 }
+
+#ifdef MW2_SWITCH
+vk::renderer::Stopped vk::renderer::StopForClose()
+{
+    Stopped stopped;
+    if (!g.device) return stopped;
+    using Clock = std::chrono::steady_clock;
+    const auto since = [](Clock::time_point from) {
+        return uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count());
+    };
+    const Clock::time_point began = Clock::now();
+    g.ready = false;
+    // Shutdown's order, up to the first thing it destroys. The shader workers
+    // and the optimiser run under every other thread's priority, and waiting
+    // for them to be given a core was 0.4 to 1.7 s of a close: they hand
+    // their work over under a lock (renderer_libraries.cpp) and write no
+    // file, so they are told to stop and left.
+    LeavePreparing();
+    vk::record::Stop();
+    StopWarmupScheduler();
+    vkDeviceWaitIdle(g.device);
+    vk::gpu_time::Stop();
+    StopPassTimes();
+    SceneReport();
+    stopped.threadsMs = since(began);
+    // The saver's thread has stopped (StopWarmupScheduler): the list is
+    // written here, whole, as SaveCachesAtEnd writes it.
+    const Clock::time_point list = Clock::now();
+    WriteShaderCache();
+    stopped.shaderListMs = since(list);
+    // For the report, which Shutdown's destroys otherwise come before.
+    SummariseTargets();
+    return stopped;
+}
+
+void vk::renderer::FreeArenaAtClose()
+{
+    if (!g.device || !g.arenaMemory) return;
+    // The consumer and the recorder wrote the arena and the GPU read it: all
+    // three are done (StopForClose). The Switch keeps no shadow of guest
+    // memory behind it (memory_watch.cpp), so nothing else writes there.
+    for (State::Slot& slot : g.slots)
+        for (VkBufferView* view : { &slot.arenaTexels, &slot.arenaTexelWords })
+        {
+            if (*view) vkDestroyBufferView(g.device, *view, nullptr);
+            *view = VK_NULL_HANDLE;
+        }
+    if (g.arenaMapped) vkUnmapMemory(g.device, g.arenaMemory);
+    g.arenaMapped = nullptr;
+    if (g.arena) vkDestroyBuffer(g.device, g.arena, nullptr);
+    g.arena = VK_NULL_HANDLE;
+    vkFreeMemory(g.device, g.arenaMemory, nullptr);
+    g.arenaMemory = VK_NULL_HANDLE;
+    horizon::TrimDriverCache();
+}
+#endif
 
 bool vk::renderer::Ready() { return g.ready; }
 

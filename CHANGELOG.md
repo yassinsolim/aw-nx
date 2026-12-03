@@ -7,6 +7,48 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **Closing AW from the HOME menu takes a few seconds, not most of the 15 the
+  system allows.** The game holds the close to write its caches and its end
+  reports, and the system ends the process 15 seconds after it asked. On
+  2 Dec eleven closes after a match took 7.6 to 14.0 s, and one ran over: no
+  end reports, no exit.txt, and the HOME menu's "The software was closed
+  because an error occurred." 3.3 to 7.4 s of each went on destroying the
+  renderer's objects, the texture cache, the Vulkan device and the instance,
+  which the system takes back by itself when a process ends, and that came
+  before the reports. A close from the HOME menu now stops the threads that
+  draw, writes the shader list and the pipeline cache, prints the end reports,
+  writes exit.txt and ends the process with everything else as it stands, and
+  the log says what each step took (`closing: N ms after the system asked:
+  ...`). The pipeline cache is still written only when it holds more than its
+  file, and no longer when the card could not be done in what the system
+  leaves (a cache over about 375 MB; `pipeline_cache_rules.h`). Its copy is as
+  large as the cache, and after three matches in one session the heap had
+  140 MB free in pieces of 32 MB for a cache of 137: with no piece for it the
+  frame arena, which nothing uses by then, is given back to the heap first.
+  The game's own exit, the PC and Android are as they were; the Switch 2
+  already closed at once. `runtime/main.cpp` (`crash::RequestClose`),
+  `runtime/gpu/gpu.cpp` (`gpu::StopForClose`). On the console (3 Dec): seventeen
+  closes from the HOME menu across the campaign, the multiplayer and the
+  updated multiplayer, at the menus, right after a level's load, in matches
+  and after seven levels in one launch, took 0.2 to 4.6 s, 2.6 to 4.0 s of it
+  the pipeline cache's 144 to 214 MB; none showed the error, and the next
+  launch loaded the cache and the shader list whole every time.
+
+- **The save of the shader list no longer ends the game when memory is
+  short.** On 2 Dec the third level of one launch
+  (Retreat, Sideshow, then Ascend; six bots, four-minute matches, the
+  console's own clocks, a 151 MB pipeline cache) had 116 MB of the heap free
+  in no piece over 1 MB, and the ten-second save of the shader list, which is
+  put together as one piece of 1.2 MB, threw `std::bad_alloc` on the saver's
+  thread: "The software was closed because an error occurred." A save with no
+  room now leaves the file as it is, says so in the log and is made again ten
+  seconds later (`WriteShaderCache`,
+  `runtime/gpu/vulkan/renderer_pipelines.cpp`). That session still ends in its
+  third level (3 Dec): with 110 MB free in pieces of 2 MB the graphics
+  driver's shader compiler writes through an allocation it was refused. What
+  keeps such a session going is `MW2_RELEASE_PREPARED=1`, off by default:
+  seven levels in one launch with it, 374 MB free at the least.
+
 - **When the Switch's memory runs short in a long match, textures are no longer
   black for the rest of the session and the game no longer ends on it.** In a
   ten-minute match (Retreat, six bots, the console's own clocks) the heap, which

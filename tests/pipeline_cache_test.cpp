@@ -13,6 +13,10 @@
 //   * A Mesa blob streamed in pieces (StreamMesaBlob) gives pieces that each
 //     load as Mesa loads a blob, holding every object as it was; a blob cut
 //     short or naming a size past its end gives the objects before that.
+//   * At the Switch's close from the HOME menu the cache is written when the
+//     card can be done with 3 s of the system's 15 left (WriteFitsTheClose):
+//     the caches the console has shown fit from any close seen, one of 400 MB
+//     does not, and a close that is already late writes nothing.
 #include "gpu/vulkan/pipeline_cache_rules.h"
 
 #include <algorithm>
@@ -312,6 +316,35 @@ namespace
                           std::to_string(most) + " a call give every object");
             }
     }
+
+    void CloseRule()
+    {
+        constexpr uint64_t kMB = 1u << 20;
+        // The closes of 2 Dec 2026 came to the write 2.4 to 4.5 s after the
+        // request (the teardown that is gone since is not in that), with 105
+        // to 178 MB to write.
+        for (const uint64_t megabytes : { 105u, 120u, 157u, 178u })
+            for (const uint64_t elapsed : { 0u, 600u, 2400u, 4500u })
+                Check(rules::WriteFitsTheClose(megabytes * kMB, elapsed),
+                      std::to_string(megabytes) + " MB, " + std::to_string(elapsed) + " ms after the request, is written");
+        // 178 MB counts as 5.7 s at 32 MB a second: with 3 s kept, it has to
+        // begin within 6.3 s.
+        Check(rules::WriteFitsTheClose(178 * kMB, 6300), "178 MB begun 6.3 s after the request is written");
+        Check(!rules::WriteFitsTheClose(178 * kMB, 6400), "178 MB begun 6.4 s after the request is not");
+        Check(!rules::WriteFitsTheClose(400 * kMB, 0), "400 MB is not written at a close");
+        Check(rules::WriteFitsTheClose(375 * kMB, 0) && !rules::WriteFitsTheClose(376 * kMB, 0),
+              "the most a close writes at once is 375 MB");
+        Check(rules::WriteFitsTheClose(0, 12000) && !rules::WriteFitsTheClose(0, 12001),
+              "nothing is begun in the close's last 3 s");
+        // Later or larger never fits where sooner or smaller did not.
+        bool ordered = true;
+        for (uint64_t megabytes = 0; megabytes <= 512; megabytes += 16)
+            for (uint64_t elapsed = 0; elapsed <= 15000; elapsed += 500)
+                if (!rules::WriteFitsTheClose(megabytes * kMB, elapsed))
+                    ordered = ordered && !rules::WriteFitsTheClose((megabytes + 16) * kMB, elapsed) &&
+                              !rules::WriteFitsTheClose(megabytes * kMB, elapsed + 500);
+        Check(ordered, "a write that does not fit does not fit later or larger");
+    }
 }
 
 int main()
@@ -319,6 +352,7 @@ int main()
     KeepRule();
     DriverHeader();
     MesaStream();
+    CloseRule();
     std::printf("pipeline cache: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

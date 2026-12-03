@@ -452,6 +452,23 @@ namespace vk::renderer::detail
         p.ready.clear();
     }
 
+#ifdef MW2_SWITCH
+    void LeavePreparing()
+    {
+        {
+            std::lock_guard lock(p.lock);
+            p.running = false;
+            p.stopped = true;
+            p.jobs.clear();
+            p.work.notify_all();
+        }
+        std::lock_guard lock(o.lock);
+        o.running = false;
+        o.jobs.clear();
+        o.work.notify_all();
+    }
+#endif
+
     void ReportPreparing()
     {
         std::lock_guard lock(p.lock);

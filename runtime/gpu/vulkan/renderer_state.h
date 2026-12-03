@@ -1250,6 +1250,12 @@ namespace vk::renderer::detail
     extern std::mutex g_pipelinesMutex;
     void StartPreparing();
     void StopPreparing();
+#ifdef MW2_SWITCH
+    // The workers and the optimiser told to stop, their queues emptied, and
+    // neither waited for: one that is in the driver's compiler goes on until
+    // the process ends (vk::renderer::StopForClose).
+    void LeavePreparing();
+#endif
     void ReportPreparing();
     // The shaders handed over at load, those compiled and waiting for a draw,
     // and those let go of undrawn (vk::renderer::LevelLoading).
