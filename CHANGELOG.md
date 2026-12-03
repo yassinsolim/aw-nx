@@ -25,13 +25,17 @@ port's changes, which this fork shares its runtime with, are in
   large as the cache, and after three matches in one session the heap had
   140 MB free in pieces of 32 MB for a cache of 137: with no piece for it the
   frame arena, which nothing uses by then, is given back to the heap first.
-  Quit from the
-  game's own menu, the PC and Android are as they were; the Switch 2 already
-  closed at once. `runtime/main.cpp` (`crash::RequestClose`),
-  `runtime/gpu/gpu.cpp` (`gpu::StopForClose`). Not yet run on a console.
+  The game's own exit, the PC and Android are as they were; the Switch 2
+  already closed at once. `runtime/main.cpp` (`crash::RequestClose`),
+  `runtime/gpu/gpu.cpp` (`gpu::StopForClose`). On the console (3 Dec): seventeen
+  closes from the HOME menu across the campaign, the multiplayer and the
+  updated multiplayer, at the menus, right after a level's load, in matches
+  and after seven levels in one launch, took 0.2 to 4.6 s, 2.6 to 4.0 s of it
+  the pipeline cache's 144 to 214 MB; none showed the error, and the next
+  launch loaded the cache and the shader list whole every time.
 
-- **A session of several levels no longer ends when the shader list cannot be
-  saved for want of memory.** On 2 Dec the third level of one launch
+- **The save of the shader list no longer ends the game when memory is
+  short.** On 2 Dec the third level of one launch
   (Retreat, Sideshow, then Ascend; six bots, four-minute matches, the
   console's own clocks, a 151 MB pipeline cache) had 116 MB of the heap free
   in no piece over 1 MB, and the ten-second save of the shader list, which is
@@ -39,7 +43,11 @@ port's changes, which this fork shares its runtime with, are in
   thread: "The software was closed because an error occurred." A save with no
   room now leaves the file as it is, says so in the log and is made again ten
   seconds later (`WriteShaderCache`,
-  `runtime/gpu/vulkan/renderer_pipelines.cpp`). Not yet run on a console.
+  `runtime/gpu/vulkan/renderer_pipelines.cpp`). That session still ends in its
+  third level (3 Dec): with 110 MB free in pieces of 2 MB the graphics
+  driver's shader compiler writes through an allocation it was refused. What
+  keeps such a session going is `MW2_RELEASE_PREPARED=1`, off by default:
+  seven levels in one launch with it, 374 MB free at the least.
 
 - **When the Switch's memory runs short in a long match, textures are no longer
   black for the rest of the session and the game no longer ends on it.** In a
