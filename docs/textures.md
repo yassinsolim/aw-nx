@@ -250,7 +250,13 @@ describes, uploading it the first time it is seen.
   - A descriptor set not handed out for `kUnusedFrames` is freed back to its pool.
     A set is used no later than its images are bound, so an idle image has no
     set left.
-  - Released images are destroyed a few a frame (half a millisecond's worth).
+  - Released images are destroyed for as long a frame as the queue asks: half
+    a millisecond, and 8 us more for each image waiting, up to an eighth of
+    the frame before and never past 8 ms (`room::DestroyMicroseconds` in
+    `texture_room.h`). Half a millisecond alone was one image a frame on the
+    Switch, where destroying one takes 1.3 to 1.9 ms: at 16 frames a second
+    with 1,850 let go a minute 11,414 came to wait, and with that many alive
+    in the driver the frame's texture work took twice as long.
   Nothing here waits for the device.
 - **A let-go image's memory.** The image's entry in set 1 is the stand-in at
   once. Its view goes once the GPU has finished the frame it was let go in, and

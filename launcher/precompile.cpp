@@ -291,7 +291,7 @@ precompile::Result precompile::Run(const std::string& asked, bool always, Progre
                     std::lock_guard guard(lock);
                     result.reasons[built.translation.error]++;
                 }
-                else if (!built.module || !built.library) refused++;
+                else if (!built.library) refused++;
                 else if (built.fromCache == 1) fromCache++;
                 vk::shaders::Destroy(built);
                 progress.compiled++;

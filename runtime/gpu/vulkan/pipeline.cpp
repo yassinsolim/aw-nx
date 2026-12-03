@@ -99,6 +99,7 @@ void vk::pipeline::OnDeviceLost(void (*)(const char*)) {}
 
 #include <vulkan/vulkan.h>
 #include "loader.h"
+#include "../../heap_owner.h"
 
 #if defined(MW2_VULKAN_DYNAMIC)
 namespace { bool OpenVulkan() { std::string error; return vk::loader::Open(error); } }
@@ -1522,6 +1523,7 @@ namespace
 
     void CreateCache()
     {
+        const heap::Owned owned(heap::kPipelineCache);
         std::unique_lock lock(c.lock);
         if (env::Flag("MW2_NO_PIPELINE_CACHE"))
         {
@@ -1663,6 +1665,7 @@ namespace
 
     void SaveCache(bool last = false, const Closing* closing = nullptr)
     {
+        const heap::Owned owned(heap::kPipelineCache);
         // A Mali under a driver older than r38 keeps it within the run only
         // (CreateCache).
         if (!g.cacheKept) return;

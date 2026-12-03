@@ -493,3 +493,88 @@ thread ids, names and priorities, backtraces, and loading shared libraries. It
 also supplies `roundevenf`, which the UCRT lacks. The other platform
 differences are in the places that cannot go through it: guest memory, the
 fault handler, sockets (`net.cpp`, `online/`) and the Steam client's ABI.
+
+### The Switch's heap
+
+On the Switch everything is one heap: the guest's memory, the driver's device
+memory, the frame arena, thread stacks and every small allocation come from
+newlib's malloc over the 3.2 GB the process is given at its start. One malloc
+for both the large pieces and the small ones is what an evening of maps wore
+out. A census of it (`MW2_HEAP_CENSUS=1`, which records every live allocation
+with its owner and walks malloc's chunks 75 s into each level) showed, five
+maps into one launch from a warm cache with the old heap (3 Dec 2026):
+
+- 217 to 254 MB free at every level, in 46,000 to 64,000 pieces, the largest
+  0.4, 0.7, 1.3, 16 and 16 MB. Every 64 MB piece the texture cache was shown
+  came from the top of the heap malloc had never reached, and that went from
+  454 MB to 261 over the five levels; the session of the night before had none
+  left at its fourth level, and 99 texture uploads found no room with 400 MB
+  free.
+- In the 4 MB windows that were half free or more, what stood in use was the
+  shaders' (41 to 57 MB in 18,000 to 23,000 pieces), then textures' records
+  (16 to 20 MB) and the title's (3 to 7 MB). The first load of a level let go
+  of 3,946 shaders compiled at the menu and never drawn with and the heap went
+  from 654 to 930 MB free: 70 KB each, our SPIR-V and the driver's copy of it
+  in the module, with what stays of every shader -- the driver's entries for
+  it in the pipeline cache -- allocated between them.
+
+Two changes follow from it.
+
+**Large pieces have a zone of their own** (`runtime/switch/heap_zone.h`,
+`heap_switch.cpp`). newlib's `_malloc_r` family is wrapped at the link. A piece
+of 1 MB or more -- the driver's device memory, a thread's stack, the guest's
+2 MB chunks, a texture read into memory, the copy the pipeline cache is saved
+from -- comes from the heap's end downwards, in whole 64 KB granules with
+nothing of the allocator's inside them. The smallest free run that fits takes
+it, a run given back is one with its free neighbours at once, and the lowest
+free granules go back to the gap. Everything smaller comes from malloc as
+before, which ends where the zone begins (`fake_heap_end`, which newlib's sbrk
+asks at every call). So a small allocation can never stand between two large
+ones, and a 16 MB block's hole is the next block's place; malloc's memalign,
+which asks for the size and the alignment together, could not even reuse that
+hole. When the zone has no room a large piece is malloc's after all, and when
+malloc has none a small one takes a granule of the zone; the half-minute
+`heap: the zone of large pieces ...` line counts both. With the zone and
+nothing else changed, the same five maps: malloc's part 509 to 546 MB (2,767
+to 2,960 before, the large pieces in it), 354 to 503 MB between the two at
+every census, at most 59 MB free inside the zone, a 64 MB piece to be had
+throughout. `MW2_HEAP_ZONE=0` is the heap as it was. The rules run on a PC
+(`tests/heap_zone_test.cpp`); the Switch 2 has libounce's malloc and is left
+alone.
+
+Two things read the heap without knowing of the zone. `horizon::HeapFree` adds
+what is free inside it. Mesa's `os_get_available_system_memory` (newlib's
+`fake_heap_start`, `fake_heap_end` and `mallinfo`) gives malloc's free pieces
+and the gap, without what is free inside the zone: only
+`VK_EXT_memory_budget` and the device's memory info ask it, no allocation is
+decided by it, and the runtime never asks.
+
+**A shader waiting for a draw no longer holds its module**
+([rendering.md](rendering.md)): `vk::shaders::Build` gives the SPIR-V back
+once the module is made, and on the Switch destroys the module once the
+stage's library is compiled, since a pipeline is linked from libraries and
+nothing reads the module again. The same five maps with both changes: the
+heap had 941 MB free when the first level began to load, not 654; letting go
+of the menu's 3,466 undrawn shaders gave back 24 MB, not 276 (7 KB each
+against 70), so there is no hole to leave; the shaders' own held 74 to 132 MB
+across the five levels against 159 to 258; malloc's part was 329 to 379 MB
+with 59 to 81 MB of it free and no 4 MB window of it half empty at the first
+two levels (58 and 56 before); 529 to 668 MB lay between it and the zone at
+every census.
+
+Open, and as they were before the zone (3 Dec 2026):
+
+- A shader whose library the driver could not compile for want of memory
+  stays unusable until the game is started again, and so does every pipeline
+  made of it; no line says a library failed. A session that ran out before
+  these changes had 94 pipelines refused that way and none rescued by
+  compiling the pair whole. The Switch's other shaders are now libraries
+  alone, so `BuildPipeline` refuses such a pair without asking the driver.
+- The campaign started from a multiplayer session's 105 MB pipeline cache
+  took 106 s to its first frame, 100 of them in the warm-up with one read of
+  the SD card a library; from its own cache it takes 10. Seen on the build
+  before as well (72 s).
+- The desktop `launcher` target does not build: `pipeline.cpp` includes
+  `bc_decoder.h`, whose `gpu/texture.h` is not on that target's include path.
+  Its objects that this work touched (`launcher/precompile.cpp`,
+  `shader_build.cpp`) compile.

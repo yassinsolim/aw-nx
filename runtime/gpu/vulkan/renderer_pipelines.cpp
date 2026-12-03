@@ -88,7 +88,7 @@ namespace vk::renderer::detail
             auto found = g.shaders.find(hash);
             if (found != g.shaders.end())
             {
-                if (!found->second.module) return nullptr;
+                if (!found->second.Usable()) return nullptr;
                 last = { hash, &found->second };
                 return &found->second;
             }
@@ -121,7 +121,7 @@ namespace vk::renderer::detail
             report::Add(report::kShader, took);
             g.shadersBuiltAtDraw++;
         }
-        const bool ok = entry.module != VK_NULL_HANDLE;
+        const bool ok = entry.Usable();
         if (!ok)
             LOGW("renderer: %s shader %016llX not usable: %s",
                  type == shader::Type::Vertex ? "vertex" : "pixel",
@@ -343,6 +343,9 @@ namespace vk::renderer::detail
     // device without pipeline libraries gets.
     VkPipeline BuildPipeline(const PipelineKey& key, const Shader& vertex, const Shader& pixel)
     {
+        // One of the two has a library and no module, the other no library:
+        // the driver refused it, and would refuse the pair.
+        if (!vertex.module || !pixel.module) return VK_NULL_HANDLE;
         VkPipelineShaderStageCreateInfo stages[2]{};
         stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -713,8 +716,8 @@ namespace vk::renderer::detail
                     std::lock_guard lock(g_shadersMutex);
                     auto vIt = g.shaders.find(key.vertexShader);
                     auto pIt = g.shaders.find(key.pixelShader);
-                    if (vIt != g.shaders.end() && vIt->second.module &&
-                        pIt != g.shaders.end() && pIt->second.module)
+                    if (vIt != g.shaders.end() && vIt->second.Usable() &&
+                        pIt != g.shaders.end() && pIt->second.Usable())
                     {
                         vertex = &vIt->second;
                         pixel = &pIt->second;
@@ -1330,7 +1333,7 @@ namespace vk::renderer::detail
         const auto shadersOf = [](const Recorded& want, const Shader*& vertex, const Shader*& pixel) {
             const auto v = g.shaders.find(want.vertexShader);
             const auto p = g.shaders.find(want.pixelShader);
-            if (v == g.shaders.end() || p == g.shaders.end() || !v->second.module || !p->second.module)
+            if (v == g.shaders.end() || p == g.shaders.end() || !v->second.Usable() || !p->second.Usable())
                 return false;
             vertex = &v->second;
             pixel = &p->second;

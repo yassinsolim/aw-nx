@@ -1227,6 +1227,21 @@ On the console a shader is ready as soon as it is loaded. With
   under 500 ms ago. A world frame has at least 8 colour draws into a
   multisampled target, or 200 into any target. Shaders not seen at load are
   compiled at their first draw.
+- A shader compiled and not yet drawn with holds its library and the driver's
+  entries for it in the pipeline cache. The SPIR-V goes once the module
+  is made of it (the module has its own copy), and on the Switch the module
+  goes once the library is compiled: a pipeline is linked from libraries, and
+  a module may be destroyed while pipelines made from it are in use. Kept,
+  the two copies were 70 KB a shader, 276 MB for the 3,946 the menu's zones
+  hand over and no level draws with
+  ([runtime.md](runtime.md#the-switchs-heap)). A device without libraries
+  keeps its modules: it builds whole pipelines from them.
+- `MW2_RELEASE_PREPARED=1` destroys the shaders handed over at earlier loads
+  and never drawn with as the next level loads (`LevelLoading`). Their hashes
+  stay known, so one drawn with after all is compiled when its draw asks. Off
+  by default: at 8 KB a shader it gives back 71 MB over seven maps and more
+  than doubles the draws skipped for a shader not yet compiled
+  ([switches.md](switches.md)).
 
 Without pipeline libraries, or under `MW2_NO_PIPELINE_LIBRARIES=1`, whole
 pipelines are built at their first draw.

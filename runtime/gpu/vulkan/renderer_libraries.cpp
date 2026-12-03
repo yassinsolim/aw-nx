@@ -32,6 +32,7 @@
 
 #include "../../platform.h"
 #include "../../report.h"
+#include "../../heap_owner.h"
 #ifdef MW2_SWITCH
 #include "../../switch/horizon.h"
 #endif
@@ -89,6 +90,7 @@ namespace
 
     VkPipeline Link(const PipelineKey& key, const VkPipeline (&libraries)[4], bool optimise)
     {
+        const heap::Owned owned(heap::kPipelines);
         VkPipelineLibraryCreateInfoKHR linked{ VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR };
         linked.libraryCount = 4;
         linked.pLibraries = libraries;
@@ -523,7 +525,16 @@ void vk::renderer::PrepareShader(bool pixel, const uint32_t* code, size_t words)
 void vk::renderer::LevelLoading()
 {
     // MW2_RELEASE_PREPARED=1: the shaders compiled at earlier loads and not
-    // drawn with since are let go of as the next level loads.
+    // drawn with since are let go of as the next level loads. Off everywhere.
+    // While such a shader held its module and its SPIR-V it was 70 KB, and
+    // letting go of them was what kept a session of several levels on the
+    // Switch alive (2 Dec 2026). It is 8 KB now (vk::shaders::Build), and
+    // seven maps in one launch from a warm cache (3 Dec) had 939 to 472 MB
+    // free as each level began to load with them kept against 957 to 533
+    // without, 257 MB at the least in play against 328, a 64 MB piece to be
+    // had throughout either way. One let go of and drawn with after all is
+    // compiled when a draw asks, and its draws are skipped meanwhile: 1,226
+    // such shaders and 521,142 draws with it on against 668 and 200,617.
     static const bool release = env::Number("MW2_RELEASE_PREPARED", 0) != 0;
     if (!release) return;
     // One level's load opens its _load fastfile more than once.

@@ -87,6 +87,7 @@ void vk::textures::BeginUploads(uint32_t) {}
 #include "util.h"
 #include "image_memory.h"
 #include "texture_room.h"
+#include "../../heap_owner.h"
 
 #if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
 #include <malloc.h>
@@ -2655,10 +2656,14 @@ namespace
     {
         // Views and ranges are bookkeeping, a few microseconds each: every
         // doomed image the GPU is done with goes on the frame it can. Then the
-        // images, a few a frame.
+        // images, for as long as the queue asks and the frame allows
+        // (room::DestroyMicroseconds).
         constexpr auto kViewsLongest = std::chrono::milliseconds(1);
-        constexpr auto kLongest = std::chrono::microseconds(500);
         const auto from = std::chrono::steady_clock::now();
+        static auto frameBefore = from;
+        const uint64_t frameMicroseconds = uint64_t(
+            std::chrono::duration_cast<std::chrono::microseconds>(from - frameBefore).count());
+        frameBefore = from;
         while (!g.doomed.empty() && g.doomed.front().frame < g.unfinishedFrame)
         {
             State::Doomed& doomed = g.doomed.front();
@@ -2703,7 +2708,13 @@ namespace
             g.lingerDestroyed++;
             return true;
         };
-        while (std::chrono::steady_clock::now() - images < kLongest &&
+        // MW2_TEXTURE_DESTROY_FIXED=1: half a millisecond whatever waits, as
+        // before, for the run that shows what following the queue is worth.
+        static const bool fixed = env::Flag("MW2_TEXTURE_DESTROY_FIXED");
+        const auto longest = std::chrono::microseconds(
+            fixed ? room::kDestroyLeast
+                  : room::DestroyMicroseconds(g.lingering.size() + g.lingeringAlone.size(), frameMicroseconds));
+        while (std::chrono::steady_clock::now() - images < longest &&
                (destroyOne(g.lingeringAlone, true) || destroyOne(g.lingering, false)))
         {
         }
@@ -2947,6 +2958,7 @@ namespace
                  (unsigned long long)(g.heapSeen >> 20), (unsigned long long)(piece >> 20));
             return;
         }
+        horizon::HeapShort();
         LOGI("textures: the heap is %s at frame %llu (%llu MB free, %s): %llu MB of empty blocks and %llu MB of"
              " the driver's freed memory given back, %llu images unbound for %llu frames or more let go"
              " (%llu MB) of %llu MB charged; the largest piece is now %llu MB",
@@ -2961,6 +2973,7 @@ namespace
 
 void vk::textures::NewFrame()
 {
+    const heap::Owned owned(heap::kTextures);
     // The frame ending is the one after the late reads of the frame before:
     // bound in it, or not.
     size_t kept = 0;
@@ -3066,6 +3079,7 @@ void vk::textures::NewFrame()
 
 void vk::textures::BeginUploads(uint32_t index)
 {
+    const heap::Owned owned(heap::kTextures);
     if (!g.device || index >= kUploadSlots) return;
     UploadSlot& slot = g.uploadSlots[index];
     // The GPU is done with everything the slot held, and so with everything
@@ -3183,6 +3197,7 @@ namespace
 
 uint64_t vk::textures::Upload(const gpu::TextureFetch& fetch, const char** error)
 {
+    const heap::Owned owned(heap::kTextures);
     if (!g.device && !Initialise()) { if (error) *error = "no device"; return kNone; }
 
     std::array<uint32_t, 6> key{};
@@ -3501,6 +3516,7 @@ bool vk::textures::BoundInThisSegment(uint32_t physical, uint32_t size)
 
 void* vk::textures::EndSegment()
 {
+    const heap::Owned owned(heap::kTextures);
     const bool last = g.endingSubmission;
     {
         stutters::Timed timed(stutters::kRefreshedTextures);
@@ -3556,6 +3572,7 @@ uint64_t vk::textures::NoteDrawnInWorld(uint64_t id)
 uint64_t vk::textures::UploadData(const gpu::TextureData& data, uint32_t xenosFormat,
                                   const char** error)
 {
+    const heap::Owned owned(heap::kTextures);
     if (!g.device && !Initialise()) { if (error) *error = "no device"; return kNone; }
     return UploadOne(data, xenosFormat, 0, 0x688, false, error);
 }

@@ -257,6 +257,11 @@ if(NOT NINTENDO_SWITCH2)
         "LINKER:--wrap=nouveau_horizon_va_put"
         "LINKER:--wrap=nouveau_horizon_device_account_alloc"
         "LINKER:--wrap=nouveau_horizon_device_account_free")
+    # newlib's malloc, with the large pieces taken out of it and a census of
+    # who holds what (runtime/switch/heap_switch.cpp).
+    target_link_options(aw_nx PRIVATE "LINKER:--wrap=_malloc_r" "LINKER:--wrap=_free_r"
+        "LINKER:--wrap=_realloc_r" "LINKER:--wrap=_calloc_r" "LINKER:--wrap=_memalign_r"
+        "LINKER:--wrap=_malloc_usable_size_r")
 endif()
 
 # ---- the homebrew ------------------------------------------------------------

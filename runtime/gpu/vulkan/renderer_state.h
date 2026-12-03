@@ -196,6 +196,7 @@ namespace vk::renderer::detail
     struct Shader
     {
         shader::Translation translation;
+        // Null where the library stands for it (vk::shaders::Build).
         VkShaderModule module = VK_NULL_HANDLE;
         // The shader compiled on its own, as a pipeline library for its stage
         // (renderer_libraries.cpp); null on a device without them.
@@ -205,6 +206,9 @@ namespace vk::renderer::detail
         VkPipeline noAlphaTestLibrary = VK_NULL_HANDLE;
         shader::Type type = shader::Type::Vertex;
         std::vector<uint32_t> code;     // kept so the shader cache can be written
+
+        // Whether a pipeline can be made with it.
+        bool Usable() const { return module != VK_NULL_HANDLE || library != VK_NULL_HANDLE; }
     };
 
     // What a pipeline's output stage is built from: the blend, the write mask,

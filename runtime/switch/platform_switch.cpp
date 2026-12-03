@@ -2,6 +2,7 @@
 // the kernel's; there are no shared libraries to load.
 #include "../platform.h"
 #include "../log.h"
+#include "../heap_owner.h"
 #include "horizon.h"
 #include <switch.h>
 #include <pthread.h>
@@ -115,6 +116,7 @@ extern "C" Result __wrap_threadCreate(Thread* t, ThreadFunc entry, void* arg, vo
     constexpr size_t kLeast = 1u << 20;
     if (prio == 0x3B) prio = kNormalPriority;
     if (!stack_mem && stack_sz < kLeast) stack_sz = kLeast;
+    const heap::Owned owned(heap::kThreads);
     return __real_threadCreate(t, entry, arg, stack_mem, stack_sz, prio, cpuid);
 }
 

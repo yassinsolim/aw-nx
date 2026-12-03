@@ -1,5 +1,6 @@
 // See image_memory.h.
 #include "image_memory.h"
+#include "../../heap_owner.h"
 
 #ifdef MW2_HAVE_VULKAN
 
@@ -114,6 +115,7 @@ namespace
 Range vk::imagememory::Allocate(VkDevice device, const VkMemoryRequirements& needs, uint32_t type,
                                 Refusal* refusal)
 {
+    const heap::Owned owned(heap::kTextureMemory);
     if (needs.size > kBlockBytes / 4) return Alone(device, needs.size, type, refusal, false);
     const VkDeviceSize alignment = needs.alignment ? needs.alignment : 1;
     // A range takes whole units of its alignment: the gap after one fits
