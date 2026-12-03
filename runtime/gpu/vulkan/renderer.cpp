@@ -770,10 +770,10 @@ void vk::renderer::Shutdown()
 }
 
 #ifdef MW2_SWITCH
-void vk::renderer::StopForClose(uint32_t& threadsMs, uint32_t& shaderListMs)
+vk::renderer::Stopped vk::renderer::StopForClose()
 {
-    threadsMs = shaderListMs = 0;
-    if (!g.device) return;
+    Stopped stopped;
+    if (!g.device) return stopped;
     using Clock = std::chrono::steady_clock;
     const auto since = [](Clock::time_point from) {
         return uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - from).count());
@@ -792,14 +792,19 @@ void vk::renderer::StopForClose(uint32_t& threadsMs, uint32_t& shaderListMs)
     vk::gpu_time::Stop();
     StopPassTimes();
     SceneReport();
-    threadsMs = since(began);
+    stopped.threadsMs = since(began);
     // The saver's thread has stopped (StopWarmupScheduler): the list is
     // written here, whole, as SaveCachesAtEnd writes it.
     const Clock::time_point list = Clock::now();
     WriteShaderCache();
-    shaderListMs = since(list);
+    stopped.shaderListMs = since(list);
     // For the report, which Shutdown's destroys otherwise come before.
     SummariseTargets();
+    // The consumer and the recorder wrote the arena and the GPU read it:
+    // all three are done.
+    stopped.arena = g.arenaMapped;
+    stopped.arenaBytes = g.arenaMapped ? g.arenaBytes : 0;
+    return stopped;
 }
 #endif
 

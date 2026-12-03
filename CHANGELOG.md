@@ -21,7 +21,10 @@ port's changes, which this fork shares its runtime with, are in
   the log says what each step took (`closing: N ms after the system asked:
   ...`). The pipeline cache is still written only when it holds more than its
   file, and no longer when the card could not be done in what the system
-  leaves (a cache over about 375 MB; `pipeline_cache_rules.h`). Quit from the
+  leaves (a cache over about 375 MB; `pipeline_cache_rules.h`). It is copied
+  into the frame arena, which nothing uses by then: the copy is as large as
+  the cache, and after three matches in one session the heap had 140 MB free
+  in pieces of 32 MB for a cache of 137. Quit from the
   game's own menu, the PC and Android are as they were; the Switch 2 already
   closed at once. `runtime/main.cpp` (`crash::RequestClose`),
   `runtime/gpu/gpu.cpp` (`gpu::StopForClose`). Not yet run on a console.

@@ -206,8 +206,11 @@ namespace vk::pipeline
     // waits say (it is still only written when it holds more than its file),
     // with the index and the log's line, as Shutdown writes it before it
     // destroys -- unless the card could not be done in what the system
-    // leaves (pipeline_cache_rules.h, WriteFitsTheClose).
-    void SaveCacheAtEnd(uint32_t closeAskedMsAgo);
+    // leaves (pipeline_cache_rules.h, WriteFitsTheClose). `room`, of
+    // `roomBytes`, is memory the caller has no more use for: the cache is
+    // copied there when it fits, instead of into a piece of the heap as
+    // large as the cache, which a long session no longer has.
+    void SaveCacheAtEnd(uint32_t closeAskedMsAgo, void* room, size_t roomBytes);
 #endif
     // Whether the driver is given one creation at a time (a phone's, unless
     // it is Turnip): threads compiling side by side then only wait in turn.

@@ -24,9 +24,17 @@ namespace vk::renderer
     // the pipeline threads and the cache saver stopped, the GPU's last work
     // waited for, the run's own lines logged, the shader list written. The
     // shader workers are told to stop and not waited for; no object goes
-    // but the two timers' query pools. The milliseconds the threads and the
-    // list took come back.
-    void StopForClose(uint32_t& threadsMs, uint32_t& shaderListMs);
+    // but the two timers' query pools. What comes back: the milliseconds
+    // the threads and the list took, and the frame arena's memory, which
+    // nothing reads or writes from here on and stays mapped to the end --
+    // room for the pipeline cache's copy (vk::pipeline::SaveCacheAtEnd).
+    struct Stopped
+    {
+        uint32_t threadsMs = 0, shaderListMs = 0;
+        void* arena = nullptr;
+        size_t arenaBytes = 0;
+    };
+    Stopped StopForClose();
 #endif
     bool Ready();
 
