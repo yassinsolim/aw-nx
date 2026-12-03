@@ -132,13 +132,17 @@ namespace
     void* Large(struct _reent* reent, size_t bytes, size_t alignment)
     {
         if (bytes < kLarge || !g_zoneOn.load(std::memory_order_relaxed)) return nullptr;
-        void* piece = ZoneAllocate(reent, bytes, alignment);
-        if (!piece)
-        {
-            g_refused.fetch_add(1, std::memory_order_relaxed);
-            g_refusedBytes.fetch_add(bytes, std::memory_order_relaxed);
-        }
-        return piece;
+        return ZoneAllocate(reent, bytes, alignment);
+    }
+
+    // A large piece the zone had no room for and malloc had: counted. One
+    // neither had is not: the texture cache asks for pieces it gives straight
+    // back to learn how large a piece can be had (horizon::LargestPiece).
+    void MallocsAfterAll(size_t bytes, const void* piece)
+    {
+        if (!piece || bytes < kLarge || !g_zoneOn.load(std::memory_order_relaxed)) return;
+        g_refused.fetch_add(1, std::memory_order_relaxed);
+        g_refusedBytes.fetch_add(bytes, std::memory_order_relaxed);
     }
 
     // A small piece malloc had no room for: a granule of the zone.
@@ -359,6 +363,13 @@ namespace
 
     void Say(const char* why)
     {
+        // One more entry of a line: what does not fit is left out, and the
+        // length never passes the line (snprintf answers what it would have
+        // written).
+        const auto add = [](char* line, size_t size, int& length, const char* format, auto... values) {
+            const int wrote = std::snprintf(line + length, size - size_t(length), format, values...);
+            if (wrote > 0) length = int(std::min(size - 1, size_t(length) + size_t(wrote)));
+        };
         static std::atomic<bool> busy{ false };
         if (busy.exchange(true)) return;
         Census& s = g_seen;
@@ -379,7 +390,7 @@ namespace
         char line[512];
         int length = 0;
         for (int c = 0; c < kClasses; c++)
-            length += std::snprintf(line + length, sizeof line - size_t(length), " up to %s: %llu (%.1f MB);",
+            add(line, sizeof line, length, " up to %s: %llu (%.1f MB);",
                                     kClassName[c], (unsigned long long)s.free.pieces[c], mb(s.free.bytes[c]));
         LOGI("heap census: free pieces of malloc's part by size:%s", line);
         for (int who = 0; who < kWho; who++)
@@ -391,7 +402,7 @@ namespace
                 pieces += s.used[who].pieces[c];
                 bytes += s.used[who].bytes[c];
                 if (s.used[who].pieces[c])
-                    length += std::snprintf(line + length, sizeof line - size_t(length), " up to %s: %llu (%.1f MB);",
+                    add(line, sizeof line, length, " up to %s: %llu (%.1f MB);",
                                             kClassName[c], (unsigned long long)s.used[who].pieces[c],
                                             mb(s.used[who].bytes[c]));
             }
@@ -418,7 +429,7 @@ namespace
             length = 0;
             for (int who = 0; who < kWho; who++)
                 if (usedIn[who])
-                    length += std::snprintf(line + length, sizeof line - size_t(length), " %s %.1f MB (%llu pieces begin"
+                    add(line, sizeof line, length, " %s %.1f MB (%llu pieces begin"
                                             " there);", Who(who), mb(usedIn[who]), (unsigned long long)piecesIn[who]);
             LOGI("heap census: %llu windows of 4 MB are %s free or more, %.0f MB free in them; in use in them:%s",
                  (unsigned long long)windows, least == kWindow / 2 ? "half" : "nine tenths", mb(freeIn),
@@ -427,7 +438,7 @@ namespace
         length = 0;
         for (int who = 0; who < kWho; who++)
             if (s.wallPieces[who])
-                length += std::snprintf(line + length, sizeof line - size_t(length), " %s %llu pieces (%.2f MB);",
+                add(line, sizeof line, length, " %s %llu pieces (%.2f MB);",
                                         Who(who), (unsigned long long)s.wallPieces[who], mb(s.wallBytes[who]));
         LOGI("heap census: %llu times less than 1 MB in use lies between two free pieces of 1 MB or more; what"
              " lies there:%s", (unsigned long long)s.walls, length ? line : " nothing");
@@ -496,10 +507,11 @@ void horizon::LogHeap()
     LOGI("heap: the zone of large pieces holds %zu MB in %zu pieces and has %zu MB free inside it, the largest"
          " %zu MB; %zu MB lie between it and malloc's part (%zu MB, %zu MB of it free); %llu large pieces found no"
          " room in the zone (%llu MB) and were malloc's, %llu small ones found none in malloc's and took a granule"
-         " of the zone",
+         " of the zone; %llu frees of an address in the zone that is no piece of it",
          used >> 20, pieces, free >> 20, largest >> 20, between >> 20, size_t(info.arena) >> 20,
          size_t(info.fordblks) >> 20, (unsigned long long)g_refused.load(),
-         (unsigned long long)(g_refusedBytes.load() >> 20), (unsigned long long)g_spilled.load());
+         (unsigned long long)(g_refusedBytes.load() >> 20), (unsigned long long)g_spilled.load(),
+         (unsigned long long)g_strayFrees.load());
 }
 
 void horizon::HeapLevelChanged()
@@ -535,6 +547,7 @@ extern "C" void* __wrap__malloc_r(struct _reent* reent, size_t bytes)
             Inside inside;
             piece = __real__malloc_r(reent, bytes);
         }
+        MallocsAfterAll(bytes, piece);
         if (!piece) piece = Spill(reent, bytes, 16);
     }
     if (piece && g_census.load(std::memory_order_relaxed)) Note(reent, piece, bytes);
@@ -572,6 +585,7 @@ extern "C" void* __wrap__calloc_r(struct _reent* reent, size_t count, size_t siz
             Inside inside;
             piece = __real__calloc_r(reent, count, size);
         }
+        if (whole) MallocsAfterAll(bytes, piece);
         if (!piece && whole && (piece = Spill(reent, bytes, 16))) std::memset(piece, 0, bytes);
     }
     if (piece && g_census.load(std::memory_order_relaxed)) Note(reent, piece, bytes);
@@ -588,6 +602,7 @@ extern "C" void* __wrap__memalign_r(struct _reent* reent, size_t alignment, size
             Inside inside;
             piece = __real__memalign_r(reent, alignment, bytes);
         }
+        MallocsAfterAll(bytes, piece);
         if (!piece) piece = Spill(reent, bytes, alignment);
     }
     if (piece && g_census.load(std::memory_order_relaxed)) Note(reent, piece, bytes);
@@ -626,6 +641,7 @@ extern "C" void* __wrap__realloc_r(struct _reent* reent, void* piece, size_t byt
         Inside inside;
         moved = __real__realloc_r(reent, piece, bytes);
     }
+    MallocsAfterAll(bytes, moved);
     if (!moved)
     {
         moved = Spill(reent, bytes, 16);

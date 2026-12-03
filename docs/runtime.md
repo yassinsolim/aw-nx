@@ -542,6 +542,13 @@ throughout. `MW2_HEAP_ZONE=0` is the heap as it was. The rules run on a PC
 (`tests/heap_zone_test.cpp`); the Switch 2 has libounce's malloc and is left
 alone.
 
+Two things read the heap without knowing of the zone. `horizon::HeapFree` adds
+what is free inside it. Mesa's `os_get_available_system_memory` (newlib's
+`fake_heap_start`, `fake_heap_end` and `mallinfo`) gives malloc's free pieces
+and the gap, without what is free inside the zone: only
+`VK_EXT_memory_budget` and the device's memory info ask it, no allocation is
+decided by it, and the runtime never asks.
+
 **A shader waiting for a draw no longer holds its module**
 ([rendering.md](rendering.md)): `vk::shaders::Build` gives the SPIR-V back
 once the module is made, and on the Switch destroys the module once the

@@ -22,6 +22,10 @@
 //
 // The rules alone: no memory is touched and no lock is taken (the caller
 // holds malloc's). tests/heap_zone_test.cpp runs them on a PC.
+//
+// A piece never grows where it lies, and one made smaller keeps all its
+// granules while it still uses more than half of them (heap_switch.cpp's
+// realloc): a piece that grows is moved, as malloc's large ones mostly were.
 #include <cstddef>
 #include <cstdint>
 

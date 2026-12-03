@@ -83,14 +83,24 @@ namespace vk::renderer::detail
         if (!code || !words) return nullptr;
         auto& last = g.lastShader[type == shader::Type::Pixel][hash % State::kRecentShaders];
         if (last.shader && last.hash == hash) return last.shader;
+        const auto nowMs = [] {
+            return int64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+        };
         {
             std::lock_guard lock(g_shadersMutex);
             auto found = g.shaders.find(hash);
             if (found != g.shaders.end())
             {
-                if (!found->second.Usable()) return nullptr;
-                last = { hash, &found->second };
-                return &found->second;
+                if (found->second.Usable())
+                {
+                    last = { hash, &found->second };
+                    return &found->second;
+                }
+                // One the driver had no memory to compile is made again
+                // (below) once its time has come; no draw was given it.
+                if (!found->second.retryAt || nowMs() < found->second.retryAt) return nullptr;
+                g.shaders.erase(found);
             }
         }
 
@@ -121,8 +131,27 @@ namespace vk::renderer::detail
             report::Add(report::kShader, took);
             g.shadersBuiltAtDraw++;
         }
+#if defined(MW2_SWITCH)
+        // The module compiled and its library did not: the driver had no
+        // memory. On the Switch every other shader is its library alone
+        // (vk::shaders::Build), so no whole pipeline can be compiled with
+        // this one's module; it is made again in two seconds, when there may
+        // be room, instead of leaving what it draws undrawn for the session.
+        if (entry.module && !entry.library && vk::pipeline::PipelineLibraries())
+        {
+            vkDestroyShaderModule(g.device, entry.module, nullptr);
+            entry.module = VK_NULL_HANDLE;
+            entry.retryAt = nowMs() + 2000;
+            static std::atomic<uint32_t> said{ 0 };
+            const uint32_t count = said.fetch_add(1, std::memory_order_relaxed) + 1;
+            if ((count & (count - 1)) == 0)
+                LOGW("renderer: the driver compiled no library for %s shader %016llX (%u so far); its draws are"
+                     " skipped and it is made again in 2 s",
+                     type == shader::Type::Vertex ? "vertex" : "pixel", (unsigned long long)hash, count);
+        }
+#endif
         const bool ok = entry.Usable();
-        if (!ok)
+        if (!ok && !entry.retryAt)
             LOGW("renderer: %s shader %016llX not usable: %s",
                  type == shader::Type::Vertex ? "vertex" : "pixel",
                  (unsigned long long)hash,
