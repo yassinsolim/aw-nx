@@ -206,9 +206,6 @@ namespace vk::renderer::detail
         VkPipeline noAlphaTestLibrary = VK_NULL_HANDLE;
         shader::Type type = shader::Type::Vertex;
         std::vector<uint32_t> code;     // kept so the shader cache can be written
-        // When one the driver compiled no library for is made again
-        // (ShaderFor), in the steady clock's milliseconds; 0 for every other.
-        int64_t retryAt = 0;
 
         // Whether a pipeline can be made with it.
         bool Usable() const { return module != VK_NULL_HANDLE || library != VK_NULL_HANDLE; }

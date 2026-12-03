@@ -561,3 +561,20 @@ across the five levels against 159 to 258; malloc's part was 329 to 379 MB
 with 59 to 81 MB of it free and no 4 MB window of it half empty at the first
 two levels (58 and 56 before); 529 to 668 MB lay between it and the zone at
 every census.
+
+Open, and as they were before the zone (3 Dec 2026):
+
+- A shader whose library the driver could not compile for want of memory
+  stays unusable until the game is started again, and so does every pipeline
+  made of it; no line says a library failed. A session that ran out before
+  these changes had 94 pipelines refused that way and none rescued by
+  compiling the pair whole. The Switch's other shaders are now libraries
+  alone, so `BuildPipeline` refuses such a pair without asking the driver.
+- The campaign started from a multiplayer session's 105 MB pipeline cache
+  took 106 s to its first frame, 100 of them in the warm-up with one read of
+  the SD card a library; from its own cache it takes 10. Seen on the build
+  before as well (72 s).
+- The desktop `launcher` target does not build: `pipeline.cpp` includes
+  `bc_decoder.h`, whose `gpu/texture.h` is not on that target's include path.
+  Its objects that this work touched (`launcher/precompile.cpp`,
+  `shader_build.cpp`) compile.
