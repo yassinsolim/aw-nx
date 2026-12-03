@@ -2708,8 +2708,12 @@ namespace
             g.lingerDestroyed++;
             return true;
         };
+        // MW2_TEXTURE_DESTROY_FIXED=1: half a millisecond whatever waits, as
+        // before, for the run that shows what following the queue is worth.
+        static const bool fixed = env::Flag("MW2_TEXTURE_DESTROY_FIXED");
         const auto longest = std::chrono::microseconds(
-            room::DestroyMicroseconds(g.lingering.size() + g.lingeringAlone.size(), frameMicroseconds));
+            fixed ? room::kDestroyLeast
+                  : room::DestroyMicroseconds(g.lingering.size() + g.lingeringAlone.size(), frameMicroseconds));
         while (std::chrono::steady_clock::now() - images < longest &&
                (destroyOne(g.lingeringAlone, true) || destroyOne(g.lingering, false)))
         {

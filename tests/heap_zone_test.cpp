@@ -156,6 +156,22 @@ namespace
         Check(b && At(b) == floor, "it grows down to it");
         Check(!zone->Allocate(kG, 16, floor), "and no further");
         Check(!zone->Allocate(2048 * kMB, 16, kBase), "nor past the arena's start");
+        // malloc(-1): a size whose rounding to granules wraps to none. With a
+        // free run inside and without one.
+        {
+            auto wrapped = Fresh();
+            void* first = wrapped->Allocate(16 * kMB, 16, kBase);
+            void* hole = wrapped->Allocate(4 * kMB, 16, kBase);
+            void* low = wrapped->Allocate(4 * kMB, 16, kBase);
+            for (const size_t bytes : { SIZE_MAX, SIZE_MAX - 65534, SIZE_MAX - 65535, size_t(1) << 63 })
+                Check(!wrapped->Allocate(bytes, 16, kBase) && Sound(*wrapped) && wrapped->SizeOf(low) == 4 * kMB,
+                      "a size past all memory is refused and changes nothing, with no free run inside");
+            wrapped->Free(hole);
+            for (const size_t bytes : { SIZE_MAX, SIZE_MAX - 65534, SIZE_MAX - 65535, size_t(1) << 63 })
+                Check(!wrapped->Allocate(bytes, 16, kBase) && Sound(*wrapped) && wrapped->SizeOf(first) == 16 * kMB &&
+                          wrapped->LargestFree() == 4 * kMB,
+                      "and with one");
+        }
         zone->Free(a);
         void* c = zone->Allocate(48 * kMB, 0x10000, floor);
         Check(c && At(c) > At(b), "what is free inside it is still given");

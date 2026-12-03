@@ -59,10 +59,11 @@ namespace heap
         // `floor` or below. Nothing changes when it is null.
         void* Allocate(size_t bytes, size_t alignment, uintptr_t floor)
         {
-            if (!m_count) return nullptr;
-            const uint64_t wanted = (uint64_t(bytes ? bytes : 1) + kGranule - 1) / kGranule;
-            if (wanted > m_count) return nullptr;
-            const uint32_t n = uint32_t(wanted);
+            // Before the rounding, which a size near the top of size_t would
+            // wrap to no granules at all: malloc(-1) is refused, as newlib
+            // refuses it.
+            if (!m_count || bytes > size_t(m_count) * kGranule) return nullptr;
+            const uint32_t n = uint32_t((uint64_t(bytes ? bytes : 1) + kGranule - 1) / kGranule);
             if (alignment < kGranule) alignment = kGranule;
 
             // The smallest free run it fits in, the highest of those.
