@@ -194,6 +194,16 @@ add_executable(clock-choice-test
 target_include_directories(clock-choice-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME clock-choice COMMAND clock-choice-test)
 
+# ---- the Switch's zone of large pieces --------------------------------------
+# Where the Switch's large allocations go (runtime/switch/heap_zone.h): from the
+# heap's end downwards in whole granules, a hole taking the next piece of its
+# size, the lowest free granules back to malloc at once. The zone touches no
+# memory, so its rules run here; the heap that fragmented is a console's.
+add_executable(heap-zone-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/heap_zone_test.cpp")
+target_include_directories(heap-zone-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME heap-zone COMMAND heap-zone-test)
+
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
@@ -212,4 +222,5 @@ if(WIN32)
     target_link_options(demonware-aw17-test PRIVATE -static)
     target_link_options(pipeline-cache-test PRIVATE -static)
     target_link_options(clock-choice-test PRIVATE -static)
+    target_link_options(heap-zone-test PRIVATE -static)
 endif()

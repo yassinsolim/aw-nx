@@ -21,6 +21,9 @@
 #include "../env.h"
 #include "../log.h"
 #include "../movie_trace.h"
+#if defined(MW2_SWITCH)
+#include "../switch/horizon.h"
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -403,6 +406,9 @@ namespace
         if (name == g_level) return;
         g_level = name;
         LOGI("level: %s", name.c_str());
+#if defined(MW2_SWITCH)
+        horizon::HeapLevelChanged();
+#endif
     }
 
     uint32_t OpenFileCommon(const char* operation, const std::string& guestPath,

@@ -273,6 +273,8 @@ int mw2::Run(int argc, char** argv)
     LOGI("--- MW2 recompilation runtime (%s) ---", MW2_TITLE_NAME);
     if (!kept.empty()) LOGI("settings: %s", kept.c_str());
 #if defined(MW2_SWITCH)
+    // Before the guest's memory and the device: they are the large pieces.
+    horizon::ConfigureHeap();
     horizon::ApplyDefaults();
     horizon::SetClocks();
 #endif

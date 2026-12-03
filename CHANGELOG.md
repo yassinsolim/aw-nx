@@ -7,6 +7,30 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **An evening of maps in one launch no longer runs the Switch's memory into
+  pieces.** Seven maps into one launch 400 MB of the heap were free in no piece
+  over 2 MB, and 99 texture uploads found no room (3 Dec). A census of the heap
+  (`MW2_HEAP_CENSUS=1`) showed why: every shader the title hands over was 70 KB
+  of SPIR-V, ours and the driver's copy in the module, with the driver's cache
+  entries for it allocated between; the 3,946 the menu's zones hand over and no
+  level draws with were let go of at the first load and left 254 MB free in
+  45,960 pieces of 0.4 MB at most. Three changes. The SPIR-V goes once the
+  module is made, and on the Switch the module once the shader's library is
+  compiled (`shader_build.cpp`). Pieces of 1 MB or more -- the driver's device
+  memory, stacks, the guest's chunks -- come from a zone of their own at the
+  heap's end, in whole 64 KB granules, so nothing small can stand between them
+  (`runtime/switch/heap_zone.h`, `heap_switch.cpp`; `MW2_HEAP_ZONE=0` is the
+  heap as it was). And the shaders compiled at earlier loads and never drawn
+  with are let go of as the next level loads by default on the Switch
+  (`MW2_RELEASE_PREPARED`). Five maps from a warm cache, before and after: the
+  heap 654 and 941 MB free as the first level loads; the shaders' own 159 to
+  258 MB and 74 to 132; 217 to 254 MB of malloc's part free in small pieces
+  and 59 to 81; 402 MB or more between malloc's part and the zone throughout,
+  a 64 MB piece to be had at every look, no upload refused
+  ([runtime.md](docs/runtime.md#the-switchs-heap)). A frame also spends longer
+  destroying let-go images when many wait (`room::DestroyMicroseconds`): half a
+  millisecond a frame was one image a frame, and 6,500 came to wait.
+
 - **Closing AW from the HOME menu takes a few seconds, not most of the 15 the
   system allows.** The game holds the close to write its caches and its end
   reports, and the system ends the process 15 seconds after it asked. On

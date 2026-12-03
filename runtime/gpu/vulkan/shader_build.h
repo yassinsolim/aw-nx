@@ -68,8 +68,10 @@ namespace vk::shaders
 
     struct Built
     {
-        shader::Translation translation;
-        VkShaderModule module = VK_NULL_HANDLE;   // null when it did not translate, or the driver refused it
+        shader::Translation translation;          // without its SPIR-V, which the module has
+        // Null when it did not translate or the driver refused it; and on the
+        // Switch once there is a library, which is all a pipeline is made of.
+        VkShaderModule module = VK_NULL_HANDLE;
         VkPipeline library = VK_NULL_HANDLE;      // null on a device without pipeline libraries
         // A pixel shader's library with the alpha test specialised away
         // (shader::kAlphaTestSpecId), for the draws with the test off; only

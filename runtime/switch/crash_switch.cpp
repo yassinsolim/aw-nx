@@ -16,6 +16,7 @@ extern "C" {
 #include "../gpu/vulkan/texture_cache.h"
 #include "../hang_marks.h"
 #include "../guest_memory.h"
+#include "../heap_owner.h"
 #include "../kernel/kernel.h"
 #include "../log.h"
 #include "../platform.h"
@@ -60,9 +61,13 @@ uint64_t horizon::HeapFree()
     // newlib's heap variables do not describe it.
     return heapGetFreeSize();
 #else
+    // malloc's free pieces, what lies between its end and the zone of large
+    // pieces (fake_heap_end is where that begins), and what is free inside
+    // the zone.
     const struct mallinfo heap = mallinfo();
     const size_t total = size_t(fake_heap_end - fake_heap_start);
-    return size_t(heap.fordblks) + (total > size_t(heap.arena) ? total - size_t(heap.arena) : 0);
+    return size_t(heap.fordblks) + (total > size_t(heap.arena) ? total - size_t(heap.arena) : 0) +
+           HeapZoneFree();
 #endif
 }
 
@@ -465,7 +470,12 @@ void crash::Install()
                 // Every half minute in a diagnostics build: the threads running and what a
                 // thread's start needs (horizon::LogThreads). A start that fails logs it always.
                 if constexpr (diag::kOn)
-                    if (beat % 6 == 0) horizon::LogThreads("every 30 s");
+                    if (beat % 6 == 0)
+                    {
+                        horizon::LogThreads("every 30 s");
+                        horizon::LogHeap();
+                    }
+                horizon::HeapTick();
                 if (every && std::chrono::steady_clock::now() - lastReport >= std::chrono::seconds(every))
                 {
                     lastReport = std::chrono::steady_clock::now();
@@ -572,6 +582,15 @@ void crash::RegisterThread(const char* name)
     std::lock_guard g(g_threadsLock);
     t_name = g_names.emplace_back(name).c_str();
     g_handles.push_back({ t_name, threadGetCurHandle() });
+    // Whose its allocations are, until a narrower scope says (heap_owner.h).
+    const auto named = [name](const char* part) { return std::strstr(name, part) != nullptr; };
+    heap::SetOwner(named("shader")                                ? heap::kShaders
+                   : named("pipeline")                            ? heap::kPipelines
+                   : named("texture")                             ? heap::kTextures
+                   : named("gpu") || named("recorder")            ? heap::kRenderer
+                   : named("present")                             ? heap::kPresenter
+                   : named("audio") || named("voice")             ? heap::kAudio
+                                                                  : heap::kTitle);
 }
 
 const char* crash::CurrentThreadName() { return t_name; }

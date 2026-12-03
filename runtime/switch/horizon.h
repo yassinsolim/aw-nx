@@ -56,6 +56,21 @@ namespace horizon
     // is one piece (NVK's memalign), however much is free in all.
     uint64_t LargestPiece();
 
+    // The heap in two (switch/heap_switch.cpp, heap_zone.h): pieces of 1 MB or
+    // more from a zone at its end, the rest from malloc. ConfigureHeap reads
+    // MW2_HEAP_ZONE and MW2_HEAP_CENSUS, once the settings are loaded and
+    // before the first large piece is asked for. HeapZoneFree: what is free
+    // inside the zone, which HeapFree counts. LogHeap: the zone in a line.
+    // The census, when it is on, is logged from HeapTick (the heartbeat's
+    // thread) 75 s after HeapLevelChanged and after the level's first
+    // HeapShort.
+    void ConfigureHeap();
+    uint64_t HeapZoneFree();
+    void LogHeap();
+    void HeapLevelChanged();
+    void HeapShort();
+    void HeapTick();
+
     // The device memory NVK holds for the game now and at most (its
     // allocations out of the heap, imports aside): switch/nvk_log_switch.cpp.
     // Not on the Switch 2, whose driver is not wrapped.

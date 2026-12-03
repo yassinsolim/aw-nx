@@ -2,6 +2,7 @@
 #include "pipeline.h"
 #include "../../diagnostics.h"
 #include "../../log.h"
+#include "../../heap_owner.h"
 
 #ifndef MW2_SHADER_BUILD
 #error "CMake defines MW2_SHADER_BUILD for this file"
@@ -183,6 +184,7 @@ namespace
 vk::shaders::Built vk::shaders::Build(shader::Type type, const uint32_t* code, size_t words, bool scaled,
                                       VkFormat depthFormat)
 {
+    const heap::Owned owned(heap::kShaders);
     Built built;
     built.translation = shader::Translate(type, code, words, scaled,
                                           vk::pipeline::SubgroupPixelRecords()
@@ -207,6 +209,9 @@ vk::shaders::Built vk::shaders::Build(shader::Type type, const uint32_t* code, s
         built.module = VK_NULL_HANDLE;
         return built;
     }
+    // The module holds its own copy, and nothing reads this one again: 30 KB
+    // of a shader the title may never draw with.
+    std::vector<uint32_t>().swap(built.translation.spirv);
     if (vk::pipeline::PipelineLibraries())
     {
         built.library = StageLibrary(type, built.module, depthFormat, built.fromCache);
@@ -216,6 +221,22 @@ vk::shaders::Built vk::shaders::Build(shader::Type type, const uint32_t* code, s
             built.translation.OnlyAlphaTestDiscards())
             built.noAlphaTestLibrary = StageLibrary(type, built.module, depthFormat, ignored, NoAlphaTest());
     }
+    // A library is the shader compiled, and a pipeline is linked from two of
+    // them: the module, the driver's copy of the SPIR-V, is read for nothing
+    // after it. On the Switch it goes at once. Kept, the two copies were
+    // 70 KB of each shader the title handed over at the menu, 3,946 of them
+    // never drawn with. The next level's load let go of those, and 75 s later
+    // malloc had 254 MB free in 45,960 pieces of 0.4 MB at most: what stays
+    // of a shader, the driver's cache entries, lay between them. Without
+    // them letting go gives back 7 KB a shader (3 Dec 2026, the heap census;
+    // docs/runtime.md).
+#if defined(MW2_SWITCH)
+    if (built.library)
+    {
+        vkDestroyShaderModule(Device(), built.module, nullptr);
+        built.module = VK_NULL_HANDLE;
+    }
+#endif
     return built;
 }
 

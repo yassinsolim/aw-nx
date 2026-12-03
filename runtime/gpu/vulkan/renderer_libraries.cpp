@@ -32,6 +32,7 @@
 
 #include "../../platform.h"
 #include "../../report.h"
+#include "../../heap_owner.h"
 #ifdef MW2_SWITCH
 #include "../../switch/horizon.h"
 #endif
@@ -89,6 +90,7 @@ namespace
 
     VkPipeline Link(const PipelineKey& key, const VkPipeline (&libraries)[4], bool optimise)
     {
+        const heap::Owned owned(heap::kPipelines);
         VkPipelineLibraryCreateInfoKHR linked{ VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR };
         linked.libraryCount = 4;
         linked.pLibraries = libraries;
@@ -522,9 +524,20 @@ void vk::renderer::PrepareShader(bool pixel, const uint32_t* code, size_t words)
 
 void vk::renderer::LevelLoading()
 {
-    // MW2_RELEASE_PREPARED=1: the shaders compiled at earlier loads and not
-    // drawn with since are let go of as the next level loads.
-    static const bool release = env::Number("MW2_RELEASE_PREPARED", 0) != 0;
+    // The shaders compiled at earlier loads and not drawn with since are let
+    // go of as the next level loads. On the Switch by default: kept, they
+    // took the heap down a step at every level -- 201, 125 and 127 MB free
+    // at the least over Retreat, Sideshow and Retreat against 616, 427 and
+    // 545 without them (2 Dec 2026) -- and two sessions with them ended in
+    // their third level. One of them drawn with after all is compiled when a
+    // draw asks, which is the draws it skips meanwhile: 0.6% of a first
+    // visit's against 0.14%. MW2_RELEASE_PREPARED=0 keeps them.
+#if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
+    constexpr double kRelease = 1;
+#else
+    constexpr double kRelease = 0;
+#endif
+    static const bool release = env::Number("MW2_RELEASE_PREPARED", kRelease) != 0;
     if (!release) return;
     // One level's load opens its _load fastfile more than once.
     static std::atomic<int64_t> last{ INT64_MIN / 2 };

@@ -157,4 +157,22 @@ namespace vk::textures::room
     {
         return pressure || !blockPiece || refused || millisSince >= TotalGoodFor(lastTotal);
     }
+
+    // How long a frame may spend destroying the images let go of, in
+    // microseconds. An image's destruction is two of the driver's calls into
+    // the system, 1.3 to 1.9 ms on the Switch, and half a millisecond a frame
+    // was one image a frame: at 16 frames a second with 1,850 let go a minute
+    // 11,414 came to wait (2 Dec, a match on Sideshow), and with that many
+    // alive in the driver a frame's texture work took twice as long for the
+    // rest of the session. So the time follows the queue, 8 us for each
+    // image waiting, up to an eighth of the frame before and never past 8 ms:
+    // a frame of 16.7 ms gives 2 ms, one of 62 ms 7.8, and a queue of 190
+    // already asks for the 2 ms.
+    constexpr uint64_t kDestroyLeast = 500, kDestroyMost = 8000, kDestroyAnImage = 8;   // microseconds
+    constexpr uint64_t DestroyMicroseconds(uint64_t waiting, uint64_t frameMicroseconds)
+    {
+        const uint64_t share = std::min<uint64_t>(std::max<uint64_t>(frameMicroseconds / 8, kDestroyLeast),
+                                                  kDestroyMost);
+        return std::min<uint64_t>(kDestroyLeast + waiting * kDestroyAnImage, share);
+    }
 }

@@ -233,6 +233,30 @@ namespace
                   "a sum of " + std::to_string(mb) + " MB is still above the floor when it is asked again");
         Check(room::Pressure(room::kHeapLow, true, true) == 0, "a look that does not ask finds no pressure");
     }
+
+    // How long a frame may spend destroying let-go images (room::DestroyMicroseconds).
+    void Destroying()
+    {
+        constexpr uint64_t kAFrame60 = 16667, kAFrame16 = 62500;
+        // What the console measured for one image: 1.3 to 1.9 ms.
+        constexpr uint64_t kAnImage = 1900;
+        Check(room::DestroyMicroseconds(0, kAFrame60) == 500 && room::DestroyMicroseconds(5, 1000) == 500,
+              "with nothing waiting, and in the shortest frame, it is the half millisecond it was");
+        Check(room::DestroyMicroseconds(100, kAFrame60) == 1300 && room::DestroyMicroseconds(190, kAFrame60) == 2020,
+              "8 us more for each image waiting");
+        Check(room::DestroyMicroseconds(11414, kAFrame60) == kAFrame60 / 8 &&
+                  room::DestroyMicroseconds(11414, kAFrame16) == kAFrame16 / 8,
+              "an eighth of the frame before at the most");
+        Check(room::DestroyMicroseconds(11414, 5000000) == 8000 && room::DestroyMicroseconds(1u << 30, 1u << 30) == 8000,
+              "and never past 8 ms, whatever the frame before took");
+        // The most a match let go was 2,737 a minute (21 frames a second).
+        for (const uint64_t frame : { kAFrame60, uint64_t(33333), uint64_t(47619), kAFrame16 })
+            Check(room::DestroyMicroseconds(4096, frame) / kAnImage * (60000000 / frame) > 2737,
+                  "a long queue goes down faster than a match fills it at " + std::to_string(1000000 / frame) +
+                      " frames a second");
+        Check(room::DestroyMicroseconds(64, kAFrame16) / kAnImage * (60000000 / kAFrame16) < 2737,
+              "a short one is left to the frames that follow");
+    }
 }
 
 int main()
@@ -241,6 +265,7 @@ int main()
     AFrame();
     Capacity();
     Heap();
+    Destroying();
     std::printf("texture room: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }
