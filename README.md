@@ -314,6 +314,12 @@ start (the game keeps `sdmc:/aw-nx/clocks.txt` while it holds the clocks).
 If sys-clk has a profile for this game, leave Clocks at Console's own: the
 two would both set them.
 
+On a low battery neither is used: with the battery under 30% and no charger
+that gives enough (the system's own word: a hub's or a laptop's USB port is
+"low power"), the game plays at the console's own clocks, and goes back to
+them if the battery falls that low while you play. The log's `clocks:` line
+says when.
+
 ### Overclock with Horizon-OC
 
 Everything above runs without it. With
