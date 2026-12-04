@@ -42,6 +42,7 @@ GUEST_HOOK(T_SV_RegisterDvars)
 #ifdef T_SV_TellDisconnect
 #include "aw_stale_disconnect.h"
 #include <cstring>
+#include <mutex>
 
 // "Lost connection to host" as a match loads, on the console that hosts it.
 //
@@ -70,7 +71,10 @@ namespace
 {
     namespace stale = aw::stale_disconnect;
 
-    // The title's main thread runs its server and its client: no lock.
+    // The title has a thread named "Server" beside its main one, and which
+    // of them shuts a server down was not looked at: hence the lock. It is
+    // held over the title's own comparison of two addresses (not hooked).
+    std::mutex g_staleLock;
     stale::Table g_stale;
 
     uint32_t OwnClientState(uint32_t localClient)
@@ -89,6 +93,7 @@ GUEST_HOOK(T_SV_TellDisconnect)
         {
             stale::Address remembered;
             std::memcpy(remembered.data(), address, remembered.size());
+            std::lock_guard guard(g_staleLock);
             g_stale.Remember(remembered, stale::Clock::now());
         }
     }
@@ -113,7 +118,13 @@ GUEST_HOOK(T_CL_DisconnectPacket)
         GUEST_FUNC(T_NET_CompareAdr)(compare, base);
         return compare.r3.u32 == 0;
     };
-    if (sp >= 0x1000 && g_stale.Take(same, stale::Clock::now()))
+    bool stalePacket = false;
+    if (sp >= 0x1000)
+    {
+        std::lock_guard guard(g_staleLock);
+        stalePacket = g_stale.Take(same, stale::Clock::now());
+    }
+    if (stalePacket)
     {
         LOGI("client: a lobby that was shut down while it loaded told its player to go; the packet came now (\"%s\", "
              "this player in state %u) and is not the match's: dropped",
