@@ -8,7 +8,7 @@ their own private copy of [aw-nx-builder](https://github.com/yassinsolim/aw-nx-b
 |---|---|---|
 | `tests.yml` | every push and pull request | builds `tests/` on Ubuntu 24.04 and runs its checks with `ctest` (the durable write, the log's repeat counting, the block-compressed decoder, the version, adaptive mode, DemonWare) |
 | `switch.yml` | every push and pull request, and by hand | refuses a tree with game files in it (`tools/check_no_game_files.py`), checks the scripts and workflows parse, builds the launcher (`aw-nx.nro`) in devkitPro's `devkita64` image, and runs `switch/setup.sh` with devkitPro from that image up to where it checks the disc's executables: it downloads the NVK SDK and must refuse a file that is not an XEX |
-| `release.yml` | a `v*.*.*` tag | checks the tag against `switch/VERSION`, builds the launcher and publishes it as the release's `aw-nx.nro`, with that version's section of `CHANGELOG.md` as the notes |
+| `release.yml` | a `v*.*.*` tag | checks the tag against `switch/VERSION`, builds the launcher and makes a **draft** release with it as `aw-nx.nro` and that version's section of `CHANGELOG.md` as the notes. Nothing is public, and the Discord announcement (`announce-release.yml`, which a published release triggers) is not sent, until the draft is published by hand: `gh release edit <tag> --draft=false --latest` |
 
 The NVK SDK (`aw-nx-nvk-sdk-<mesa>.tar.xz`, Mesa NVK built for Horizon by
 `switch/build_mesa.sh`) is a prerelease of its own, `nvk-sdk-<mesa>`, made by

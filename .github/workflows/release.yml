@@ -1,7 +1,10 @@
-# A tag vX.Y.Z publishes the launcher, aw-nx.nro, as that release. The launcher
-# has no game code: the programs (aw.nro, awmp.nro, awmp17.nro) are built by
-# every player from their own discs, with switch/setup.sh or the online builder
-# (switch/builder), and are never published.
+# A tag vX.Y.Z makes a DRAFT release with the launcher, aw-nx.nro: nothing is
+# public (and the Discord announcement, which a published release triggers,
+# is not sent) until the draft is published by hand, after its assets have been
+# looked at. The launcher has no game code: the programs (aw.nro, awmp.nro,
+# awmp17.nro) are built by every player from their own discs, with
+# switch/setup.sh or the online builder (switch/builder), and are never
+# published.
 name: Release
 
 on:
@@ -62,5 +65,5 @@ jobs:
           ---
           **aw-nx.nro** is the launcher: copy it to `switch/aw-nx/aw-nx.nro` on the SD card. The game's programs are built from your own discs, with `switch/setup.sh` on a PC or online with [aw-nx-builder](https://github.com/yassinsolim/aw-nx-builder): see the [README](https://github.com/yassinsolim/aw-nx#quick-start). No game files are included.
           EOF
-          gh release create "${TAG}" out/switch-launcher/aw-nx.nro --repo "${GITHUB_REPOSITORY}" \
+          gh release create "${TAG}" out/switch-launcher/aw-nx.nro --repo "${GITHUB_REPOSITORY}" --draft \
             --title "Call of Duty: Advanced Warfare for Switch ${TAG}" --notes-file "${RUNNER_TEMP}/notes.md" --verify-tag

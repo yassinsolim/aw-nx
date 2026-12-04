@@ -411,8 +411,8 @@ are in **[README-switch2.md](README-switch2.md)**; the details are in
 
 The online builder's workflow is kept in `switch/builder/` and published as
 [aw-nx-builder](https://github.com/yassinsolim/aw-nx-builder). A tag
-`vX.Y.Z` matching `switch/VERSION` publishes the launcher
-(`.github/workflows/release.yml`); the changes are in
+`vX.Y.Z` matching `switch/VERSION` makes a draft release of the launcher
+(`.github/workflows/release.yml`; publishing it is a second step); the changes are in
 [CHANGELOG.md](CHANGELOG.md).
 
 ### Runtime switches
