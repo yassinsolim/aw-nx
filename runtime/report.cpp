@@ -202,6 +202,18 @@ void report::ThreadEnded()
     t_thread = nullptr;
 }
 
+void report::ThreadNamed(const char* name)
+{
+    if (!t_thread || !name || !name[0]) return;
+    std::lock_guard lock(g_threadsLock);
+    // "Server (guest thread 18)": the name it was registered under ends at
+    // the first bracket the title's own name is put before.
+    std::string registered = t_thread->name;
+    if (const size_t at = registered.rfind(" ("); at != std::string::npos)
+        registered = registered.substr(at + 2, registered.size() - at - 3);
+    t_thread->name = std::string(name) + " (" + registered + ")";
+}
+
 void report::ShaderBuilt(int fromCache)
 {
     g_shaders[std::clamp(fromCache, -1, 1) + 1].fetch_add(1, std::memory_order_relaxed);

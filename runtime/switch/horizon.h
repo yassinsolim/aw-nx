@@ -126,6 +126,9 @@ namespace horizon
     // threads, the mixer and the title's audio threads it waits for, which
     // late are a gap in the sound (apu/audio.cpp, apu/xma.cpp).
     void RaiseAudioPriority();
+    // The title's own name for the calling thread, for the threads' shares
+    // the log says (crash_switch.cpp).
+    void ThreadNamed(const char* name);
 
     namespace audio
     {

@@ -14,9 +14,14 @@
 // handler chose to ignore.
 #include <ppc_recomp_shared.h>
 
+#include "../crash.h"
 #include "../guest.h"
 #include "../log.h"
+#include "../report.h"
 #include "kernel.h"
+#ifdef MW2_SWITCH
+#include "../switch/horizon.h"
+#endif
 
 #include <cstdio>
 #include <string>
@@ -57,7 +62,12 @@ PPC_FUNC(__imp__RtlRaiseException)
 #if defined(__linux__)
             pthread_setname_np(pthread_self(), name.substr(0, 15).c_str());   // 15 chars + NUL
 #endif
-            LOGI("thread named \"%s\"", name.c_str());
+            const char* registered = crash::CurrentThreadName();
+            LOGI("thread named \"%s\" (%s)", name.c_str(), registered ? registered : "not one of the runtime's");
+            report::ThreadNamed(name.c_str());
+#ifdef MW2_SWITCH
+            horizon::ThreadNamed(name.c_str());
+#endif
         }
         else
             LOGI("thread %u named \"%s\" (not applied)", threadId, name.c_str());
