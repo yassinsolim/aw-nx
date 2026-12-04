@@ -29,7 +29,17 @@ port's changes, which this fork shares its runtime with, are in
     the console to say what they are worth there. About 1 MB more memory.
   - With `MW2_REPORT=1` the Switch's log now ends with what each of the
     game's threads took of a core in play, and their sum: whether the four
-    cores are all taken, and by whom.
+    cores are all taken, and by whom. With `MW2_HEARTBEAT` beside it a
+    `cores:` line a heartbeat says what each core idled, what each thread
+    took and at which priority, and what went to other programs; the
+    title's own names for its threads are in it (Server, Backend, Worker0).
+  - `MW2_THREAD_PLACE=wide` lets the game's main thread and its frame
+    threads run on the ring consumer's core while that waits (they keep off
+    it otherwise, and it idles a fifth to a third of a match's time by the
+    logs). For the console to compare: on a PC the same match's threads are
+    in the game's own code for 94% of their work, so more of a core for
+    them is what there is to give
+    ([docs/runtime.md](docs/runtime.md#the-switchs-cores)).
   - The command stream can be recorded and played back without the game
     (`MW2_RECORD_STREAM`, `MW2_REPLAY_STREAM`) and every frame's pixels
     signed (`MW2_FRAME_HASHES`), as in the Android runtime: what shows a

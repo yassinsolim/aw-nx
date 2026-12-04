@@ -69,6 +69,34 @@ namespace
         svcSetThreadCoreMask(thread, 0, PerformanceCores());
     }
 
+    // MW2_THREAD_PLACE=<scheme>, for a console to measure (docs/switches.md):
+    //   own   (or unset) the ring consumer's core is kept from the title's main
+    //         thread and its frame threads, as SetThreadAffinity says
+    //   wide  those threads may run on the consumer's core too, while it waits.
+    //         It runs above them, so the core is its own again the moment it
+    //         wakes. The recorder and the texture readers, which run at the
+    //         consumer's own priority, and the sound's threads, which run above
+    //         it, stay off that core: either would keep the consumer waiting.
+    enum class Place { Own, Wide };
+    Place ThreadPlace()
+    {
+        static const Place place = [] {
+            const char* asked = std::getenv("MW2_THREAD_PLACE");
+            const bool wide = asked && !std::strcmp(asked, "wide");
+            if (asked && asked[0] && !wide && std::strcmp(asked, "own"))
+                LOGW("switch: MW2_THREAD_PLACE=%s is not a scheme (own, wide): own", asked);
+            if (wide)
+                LOGI("switch: MW2_THREAD_PLACE=wide, the title's threads may run on the ring consumer's core"
+                     " while it waits");
+            return wide ? Place::Wide : Place::Own;
+        }();
+        return place;
+    }
+    // The calling thread: whether it is one of the title's (GuestThreadPriority),
+    // and the cores it last asked for.
+    thread_local bool t_title = false, t_placed = false;
+    thread_local platform::ThreadAffinityRole t_role = platform::ThreadAffinityRole::Default;
+
     // Priorities: 0 is the highest an application may have, 0x3F the lowest
     // (hbloader's NPDM allows 0x1C to 0x3B). The process's first thread runs
     // at 0x2C.
@@ -131,7 +159,14 @@ void platform::SetThreadName(const char*) {}
 
 void platform::LowerThreadPriority() { svcSetThreadPriority(CUR_THREAD_HANDLE, LowerPriority()); }
 void platform::IdleThreadPriority() { svcSetThreadPriority(CUR_THREAD_HANDLE, kIdlePriority); }
-void platform::GuestThreadPriority() { svcSetThreadPriority(CUR_THREAD_HANDLE, GuestBase()); }
+void platform::GuestThreadPriority()
+{
+    svcSetThreadPriority(CUR_THREAD_HANDLE, GuestBase());
+    // One of the title's from here on, which MW2_THREAD_PLACE may place otherwise
+    // than the runtime's own threads of the same role.
+    t_title = true;
+    if (t_placed && ThreadPlace() != Place::Own) SetThreadAffinity(t_role);
+}
 
 void horizon::RaiseAudioPriority()
 {
@@ -184,7 +219,17 @@ void platform::SetThreadAffinity(ThreadAffinityRole role, uint32_t thread)
     switch (role)
     {
     case ThreadAffinityRole::PrimeCore:       ideal = 2; mask = 0b100; break;
-    case ThreadAffinityRole::PerformanceCore: ideal = 0; mask = PerformanceCores(); break;
+    case ThreadAffinityRole::PerformanceCore:
+    {
+        ideal = 0;
+        mask = PerformanceCores();
+        // A thread of the title's that the sound's priority has not been given.
+        s32 priority = kNormalPriority;
+        if (t_title && ThreadPlace() == Place::Wide &&
+            R_SUCCEEDED(svcGetThreadPriority(&priority, CUR_THREAD_HANDLE)) && priority > kNormalPriority)
+            mask = AllCores();
+        break;
+    }
     case ThreadAffinityRole::WorkerCore:
     case ThreadAffinityRole::SpareCore:
     case ThreadAffinityRole::Default:         break;
@@ -196,6 +241,8 @@ void platform::SetThreadAffinity(ThreadAffinityRole role, uint32_t thread)
         svcSetThreadCoreMask(CUR_THREAD_HANDLE, ideal, mask);
     }
     else svcSetThreadCoreMask(CUR_THREAD_HANDLE, -1, mask);
+    t_role = role;
+    t_placed = true;
 }
 
 uint32_t platform::CoreCount(ThreadAffinityRole role)

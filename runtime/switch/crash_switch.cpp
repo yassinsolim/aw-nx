@@ -110,10 +110,118 @@ namespace
             if (before[i] == ~0ull ||
                 R_FAILED(svcGetInfo(&after, InfoType_ThreadTickCount, threads[i].handle, ~0ull)))
                 continue;
-            std::fprintf(stderr, "%s[w] cpu: %-28s %5.1f%%\n", mw2log::Stamp(), threads[i].name,
-                         double(after - before[i]) * 100.0 / ticks);
+            s32 priority = -1, ideal = -9;
+            u64 mask = 0;
+            svcGetThreadPriority(&priority, threads[i].handle);
+            svcGetThreadCoreMask(&ideal, &mask, threads[i].handle);
+            std::fprintf(stderr, "%s[w] cpu: %-28s %5.1f%%  priority 0x%X, cores %llX\n", mw2log::Stamp(),
+                         threads[i].name, double(after - before[i]) * 100.0 / ticks, unsigned(priority),
+                         (unsigned long long)mask);
         }
     }
+
+    // With MW2_REPORT, a line a heartbeat: what the cores did since the one
+    // before. A core's idle time is the kernel's, which tells it only to a
+    // thread on that core, so this thread goes to each core in turn for the
+    // moment the question takes -- one priority above the runtime's threads
+    // for those moments, or on the ring consumer's core it would stand
+    // behind the consumer until that waited, and behind one that never
+    // does this thread's stall report would never come. Each registered
+    // thread's time is asked by its handle, and its priority with it. What
+    // is neither idle nor a registered thread's went to another program,
+    // which on core 3 is the system, or to a thread of the driver's.
+    struct CoreShares
+    {
+        u64 idle[4]{}, idleAt[4]{};
+        bool idleRead[4]{};
+        std::map<Handle, u64> ticks;
+        u64 ticksAt = 0;
+
+        void Line()
+        {
+            u64 process = 0, mask = 0;
+            s32 ideal = -1, own = 0x2C;
+            if (R_FAILED(svcGetInfo(&process, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) ||
+                R_FAILED(svcGetThreadCoreMask(&ideal, &mask, CUR_THREAD_HANDLE)) || !mask ||
+                R_FAILED(svcGetThreadPriority(&own, CUR_THREAD_HANDLE)))
+                return;
+            svcSetThreadPriority(CUR_THREAD_HANDLE, std::min<s32>(own, 0x2B));
+            char cores[64] = "";
+            int length = 0;
+            double busy = 0;     // of the cores read, in % of one core
+            bool whole = true;   // every core the process has was read now and the last time
+            for (int core = 0; core < 4; core++)
+            {
+                if (!(process & (1ull << core))) continue;
+                u64 now = 0;
+                const bool got = R_SUCCEEDED(svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, u32(1) << core)) &&
+                                 R_SUCCEEDED(svcGetInfo(&now, InfoType_IdleTickCount, INVALID_HANDLE, ~0ull));
+                const u64 at = armGetSystemTick();
+                if (got && idleRead[core] && at > idleAt[core] && now >= idle[core])
+                {
+                    const double share =
+                        std::min(100.0, 100.0 * double(now - idle[core]) / double(at - idleAt[core]));
+                    busy += 100.0 - share;
+                    length += std::snprintf(cores + length, sizeof cores - size_t(length), " %.0f", share);
+                }
+                else
+                {
+                    whole = false;
+                    length += std::snprintf(cores + length, sizeof cores - size_t(length), " -");
+                }
+                if (got) { idle[core] = now; idleAt[core] = at; idleRead[core] = true; }
+            }
+            // Back to the cores it had (its ideal core is one of them) and to its priority.
+            svcSetThreadCoreMask(CUR_THREAD_HANDLE, ideal, u32(mask));
+            svcSetThreadPriority(CUR_THREAD_HANDLE, own);
+
+            std::vector<Registered> threads;
+            {
+                std::lock_guard g(g_threadsLock);
+                threads.assign(g_handles.begin(), g_handles.end());
+            }
+            const u64 at = armGetSystemTick();
+            const double span = ticksAt && at > ticksAt ? double(at - ticksAt) : 0.0;
+            struct Share { double percent; const char* name; s32 priority; };
+            std::vector<Share> shares;
+            double all = 0;
+            std::map<Handle, u64> read;
+            for (const Registered& thread : threads)
+            {
+                u64 now = 0;
+                if (R_FAILED(svcGetInfo(&now, InfoType_ThreadTickCount, thread.handle, ~0ull))) continue;
+                read[thread.handle] = now;
+                const auto before = ticks.find(thread.handle);
+                if (span <= 0 || before == ticks.end() || now < before->second) continue;
+                const double percent = 100.0 * double(now - before->second) / span;
+                all += percent;
+                if (percent < 2.0) continue;
+                s32 priority = -1;
+                svcGetThreadPriority(&priority, thread.handle);
+                shares.push_back({ percent, thread.name, priority });
+            }
+            ticks = std::move(read);
+            ticksAt = at;
+            if (span <= 0) return;
+            std::sort(shares.begin(), shares.end(), [](const Share& a, const Share& b) { return a.percent > b.percent; });
+            std::string list;
+            for (size_t i = 0; i < shares.size() && i < 14; i++)
+            {
+                char one[96];
+                // "guest thread 12 (routine 8228B2C8)" is guest thread 12 here.
+                const char* end = std::strstr(shares[i].name, " (routine");
+                std::snprintf(one, sizeof one, "%s%.*s %.0f at 0x%X", i ? ", " : "",
+                              int(end ? end - shares[i].name : std::strlen(shares[i].name)), shares[i].name,
+                              shares[i].percent, unsigned(shares[i].priority));
+                list += one;
+            }
+            char others[64] = "";
+            if (whole) std::snprintf(others, sizeof others, "; other programs %.0f", std::max(0.0, busy - all));
+            std::fprintf(stderr, "%s[i] cores: idle%s%% of the time over %.1f s; this game's threads %.0f%% of a"
+                         " core: %s%s\n",
+                         mw2log::Stamp(), cores, span / double(armGetSystemTickFreq()), all, list.c_str(), others);
+        }
+    };
 
     // The report goes to the log, which is stderr when MW2_LOG_FILE is set, and
     // to a file of its own beside it either way: without a log there is no
@@ -461,6 +569,8 @@ void crash::Install()
         const unsigned every = unsigned(diag::Number("MW2_REPORT_EVERY"));
         std::thread([ms, every] {
             uint64_t lastPresented = 0, lastSwapped = 0;
+            const bool shares = report::On();
+            CoreShares cores;
             unsigned stalled = 0;
             bool reported = false;
             auto lastReport = std::chrono::steady_clock::now();
@@ -476,6 +586,7 @@ void crash::Install()
                         horizon::LogHeap();
                     }
                 horizon::HeapTick();
+                if (shares) cores.Line();
                 if (every && std::chrono::steady_clock::now() - lastReport >= std::chrono::seconds(every))
                 {
                     lastReport = std::chrono::steady_clock::now();
@@ -595,6 +706,20 @@ void crash::RegisterThread(const char* name)
 
 const char* crash::CurrentThreadName() { return t_name; }
 void crash::UnregisterThread() { report::ThreadEnded(); }
+
+// The title named the calling thread (kernel/exceptions.cpp): the reports of
+// the threads' shares say that name from here on, before the one it was
+// registered under. A string of its own: another thread may be printing the
+// old one.
+void horizon::ThreadNamed(const char* name)
+{
+    if (!t_name || !name || !name[0]) return;
+    std::lock_guard g(g_threadsLock);
+    const Handle self = threadGetCurHandle();
+    const char* both = g_names.emplace_back(std::string(name) + ", " + t_name).c_str();
+    for (Registered& thread : g_handles)
+        if (thread.handle == self) thread.name = both;
+}
 
 void crash::DumpAllThreads(const char* reason)
 {
