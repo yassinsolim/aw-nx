@@ -176,8 +176,10 @@ namespace vk::renderer::detail
         // are the same total and a different picture.
         uint64_t framesWithColour = 0;
         // A depth target holding what the EDRAM clear leaves, zero, in every
-        // sample: no instance has been opened on it since it was cleared.
-        bool depthEmpty = false;
+        // sample: no instance has been opened on it since it was cleared or,
+        // with MW2_CHIP_CUTS, none of the draws in those instances could
+        // write depth or stencil (`depthOpened`: one has been opened).
+        bool depthEmpty = false, depthOpened = false;
         // The lowest row a resolve has asked of it, which may be below what
         // it has: a draw whose scissor names no height grows it that far.
         uint32_t rowsRead = 0;
@@ -784,6 +786,13 @@ namespace vk::renderer::detail
         // in ten of the lookups a frame made were for that.
         TextureSlot recentTextures[1024]{};
         uint64_t textureSlotsKept = 0, textureSlotsBoundAgain = 0, textureSlotsLookedUp = 0;
+        // The title's clears of a depth target (ClearAliasedDepth): made, with
+        // their bytes; not needed because no pass had been opened on the
+        // target since its last clear; and not needed, with their bytes,
+        // because the passes opened on it drew nothing that could write depth
+        // or stencil (MW2_CHIP_CUTS).
+        uint64_t depthClears = 0, depthClearBytes = 0, depthClearsUnopened = 0;
+        uint64_t depthClearsUnwritten = 0, depthClearBytesUnwritten = 0;
         std::map<uint32_t, ResolveSurface> resolveSurfaces;
         std::map<RenderPassKey, VkRenderPass> legacyRenderPasses;
         std::map<FramebufferKey, VkFramebuffer> legacyFramebuffers;
