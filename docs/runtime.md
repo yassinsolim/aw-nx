@@ -235,6 +235,79 @@ Each guest thread is a detached host thread with its own guest stack (at least
   thread that way). `NtSuspendThread` reports success without suspending.
 - A thread is a dispatcher object, signalled when it exits.
 
+### The Switch's cores
+
+An application has cores 0 to 2, and core 3, the system's, where its NPDM
+allows it (`MW2_CORE3`; the log's `switch: the process may run on cores` line).
+Horizon runs, on each core, the highest priority thread whose turn it is there
+and keeps it until it waits: there is no time slice but at the lowest
+priority. A thread that is ready and not running moves to another core of its
+mask only when that core has nothing to run, or when a thread of its own
+priority or lower yields there. So what a thread may run on, and above whom, is
+most of what the runtime decides (`switch/platform_switch.cpp`):
+
+| Threads | Priority | Cores |
+|---|---|---|
+| The ring consumer | 0x2C | 2 alone |
+| The recorder, the texture readers | 0x2C | 0, 1, 3 |
+| The presenter, the blank's thread, the heartbeat | 0x2C | all |
+| The sound's: the mixer's worker, XAudio2's threads, any thread that kicks the XMA decoder, any the title raises to time critical | 0x2A | 0, 1, 3 |
+| The title's main thread and its threads on the console's processors 0, 3, 5 (Advanced Warfare: Backend on 3, Server on 5) | 0x2E, 0x2D where the title asks for more than normal | 0, 1, 3 |
+| The title's threads on processors 1, 2, 4 (its three job workers) | 0x2E | all |
+| The shader and pipeline compilers | 0x30, the optimiser 0x3B | all |
+
+The title's own polls are yields (`KeDelayExecutionThread` with no interval,
+`kernel/misc.cpp`), and a wait with a time is a sleep of that time, so a thread
+with nothing to do leaves its core.
+
+What the cores then do is in the log, with `MW2_REPORT` and `MW2_HEARTBEAT`: a
+`cores:` line a heartbeat with each core's idle share, each registered thread's
+share of a core and its priority, the sum of the threads the process made that
+nobody registered (the driver's, the network's, the timers': every
+`threadCreate` is counted), and what went to other programs; the title's own
+names for its threads are in it (`Server, guest thread 18`). Where the kernel
+keeps a thread's time by core the shares are also given core by core, which
+says where the other programs run (Atmosphère's kernel answers nothing for
+one core, and the brackets are then left out). The thread that asks goes to
+each core in turn for it, since the kernel tells a core's idle time only to a
+thread on that core. `MW2_REPORT_EVERY` adds every thread's cores to its
+`cpu:` lines.
+
+**What it said on the console** (4 December 2026, Ascend with six bots at the
+console's own clocks, `perf/pp1_aw.log` of that day's second slot): in play
+every core is 95 to 99% busy, the ring consumer's too. The game's threads take
+3.0 to 3.4 cores -- the main thread 55 to 68% of one, the Server 51 to 61, the
+ring consumer 35 to 76, the title's sound thread 24 to 82 (37 on average, at
+the sound's priority), its three workers 54 between them, the back end 18 to
+22, the recorder 9 to 12, its database thread 2 to 23 -- and other programs
+0.55 to 0.68 of a core, as much at the menu as in a match (with no game
+running the system took 0.14, by a probe of 30 November). So a frame that
+waits for neither the graphics chip nor the renderer's thread, which is half
+of that match's seconds, waits for a core: the title's threads ask for more
+than the cores have left. Two things follow. Placement has nothing to give
+(a build that let those threads onto the consumer's core while it waits
+measured inside the spread of the launches without it; that core idles only
+4 to 7% of a match). And what gives a
+frame is processor time taken off any thread: the renderer's cuts of a draw
+(`MW2_DRAW_CUTS`: 1.9 ms a frame off the consumer and 1.1 frames a second in
+one run, the two in turn), the sound, and whatever the other programs are.
+
+The sound thread's share is the XMA decoder's: it runs on the thread that
+kicks it, and FFmpeg's decoder is built as portable C here
+(`third_party/ffmpeg-xenia`). A PC plays the same match's sound in 9 µs a
+frame of 512 samples with its own vector code, 860 frames a second on 60
+contexts; a codec is opened anew 3 times a second (a context's next voice at
+another rate or channel count), 0.27 ms each there, which is a tenth of the
+decoding. The log's `xma:` line at the end of a run now says both times.
+
+On a PC the same match shows whose the rest of the work is (each thread's
+stack sampled from outside the game, 4 December 2026): of the time the
+title's threads are at work, 94% is in the game's own recompiled code (92 to
+99% a thread: the Server most, then the main thread, the workers and the back
+end) and 6% in the runtime's kernel calls, its locks and the system. They
+read 91 to 93% busy there only because a wait of under a millisecond spins
+on a PC, which the Switch's does not.
+
 ## Objects and waits
 
 `objects.*` is one object table for handles and guest objects, as the console
