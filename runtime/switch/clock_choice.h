@@ -136,6 +136,29 @@ namespace clocks
         return system && system != held.wanted ? system : 0;
     }
 
+    // MW2_CLOCKS_TURN, a measuring tool: the chosen rate and the console's
+    // own take turns in one run. A turn of the console's own sets the
+    // system's rate for the mode the console is in where that is known; 0,
+    // where it is not, leaves the clock as it is: the system put its own
+    // there when the mode changed, and the game has set nothing over it
+    // since.
+    inline uint32_t TurnOwn(const Held& held, bool docked)
+    {
+        return held.system[docked];
+    }
+
+    // A rate read while the console's own is in place -- during such a turn,
+    // and once more before the chosen rate is set again: the system's for
+    // this mode, where none is known yet. So a mode the console was docked
+    // into or taken out to during a turn of its own has a rate to give back
+    // at exit. True when it was news.
+    inline bool Learn(Held& held, bool docked, uint32_t hz)
+    {
+        if (!hz || held.system[docked]) return false;
+        held.system[docked] = hz;
+        return true;
+    }
+
     // Horizon-OC's hoc-clk keeps one manual override per clock, the one its
     // overlay's sliders set (and the game asks with): the player's, an
     // earlier run's, or none (0). It answers GetCurrentContext (command 2)

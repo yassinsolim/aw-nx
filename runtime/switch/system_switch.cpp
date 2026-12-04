@@ -109,10 +109,39 @@ namespace
     // turns every so many world frames, each second's report line saying
     // which. The frames are counted on the renderer's thread
     // (horizon::ClocksFrame); the clocks are changed where they are kept.
+    // It changes the clocks in the middle of play, and what it gives back
+    // rests on a rate read for a mode read beside it, two calls a dock change
+    // can come between; no console has run it. So it is in a build made to
+    // measure (-DAW_NX_CLOCKS_TURN=ON) and in no player's: there the setting
+    // is refused with a line and the choice holds for the whole run.
+#ifdef MW2_CLOCKS_TURN_TOOL
+    constexpr bool kTurnTool = true;
+#else
+    constexpr bool kTurnTool = false;
+#endif
     u32 g_turnEvery = 0;
     std::atomic<u32> g_turnFrames{ 0 };
     bool g_turnOwn = false;   // the console's own are in place for this turn
     u64 g_guardCheck = 0;
+
+    // The clocks are changed by one thread at a time: the pump's (a turn, a
+    // rate set again after the system put its own back, the battery's guard)
+    // and whichever thread is on its way out (RestoreClocks). Without that a
+    // turn or a check that had seen the clocks held could set the chosen rate
+    // after they were given back, and the console would keep it.
+    std::atomic<bool> g_clocksBusy{ false };
+    bool TakeClocks(u32 milliseconds)
+    {
+        for (u32 waited = 0;; ++waited)
+        {
+            bool busy = false;
+            if (g_clocksBusy.compare_exchange_strong(busy, true, std::memory_order_acquire)) return true;
+            if (waited >= milliseconds) return false;
+            svcSleepThread(1000000);
+        }
+    }
+    void LeaveClocks() { g_clocksBusy.store(false, std::memory_order_release); }
+    void GiveClocksBack();
 
     // A request for a service no one has registered waits until one does;
     // Atmosphère's sm answers whether it is there (65100).
@@ -284,21 +313,37 @@ namespace
         return clocks::Guarded(g_choice, known, charge, enough);
     }
 
-    // The other turn's rates (MW2_CLOCKS_TURN): the console's own, as the
-    // system last had them for the mode it is in (hoc-clk: the override in
-    // place before the game's), or the chosen ones again.
+    // The other turn's rates (MW2_CLOCKS_TURN), with the clocks taken. The
+    // console's own: hoc-clk's override as it was before the game's, or the
+    // system's rate for the mode the console is in where that is known
+    // (clock_choice.h's TurnOwn; not known, the clock is left, the system's
+    // being in place). The chosen again: what is read first is the system's
+    // for this mode where none is known yet (Learn), so that every mode the
+    // chosen rate is set in has a rate to give back at exit.
     void TakeTurn()
     {
         g_turnOwn = !g_turnOwn;
         const bool docked = horizon::Docked();
+        bool learned = false;
         for (Clock& clock : g_clocks)
         {
             if (!clock.open) continue;
             const clocks::Module module = clocks::Module(&clock - g_clocks);
-            const u32 own = clock.held.system[docked] ? clock.held.system[docked] : clock.before;
-            if (g_hocOpen) HocOverride(clock, g_turnOwn ? g_hocBefore[module] : clock.held.wanted);
-            else if (const u32 hz = g_turnOwn ? own : clock.held.wanted) clkrstSetClockRate(&clock.session, hz);
+            if (g_hocOpen)
+            {
+                HocOverride(clock, g_turnOwn ? g_hocBefore[module] : clock.held.wanted);
+                continue;
+            }
+            if (g_turnOwn)
+            {
+                if (const u32 hz = clocks::TurnOwn(clock.held, docked)) clkrstSetClockRate(&clock.session, hz);
+                continue;
+            }
+            u32 hz = 0;
+            if (R_SUCCEEDED(clkrstGetClockRate(&clock.session, &hz))) learned |= clocks::Learn(clock.held, docked, hz);
+            if (clock.held.wanted) clkrstSetClockRate(&clock.session, clock.held.wanted);
         }
+        if (learned) WriteLeft(Holding());
         report::Variant(g_turnOwn ? "clocks: the console's own" : "clocks: the chosen");
     }
 
@@ -306,16 +351,10 @@ namespace
     // are only logged as they change; what the system put back over the
     // game's -- after sleep, or the console docked or taken out -- is set
     // again, and its rate is the one given back at exit.
-    void KeepClocks()
+    void KeepClocksTaken(u64 now)
     {
-        if (!g_clkrst) return;
-        const u64 now = armGetSystemTick();
-        if (g_powerEvery && now - g_powerLast >= g_powerEvery)
-        {
-            g_powerLast = now;
-            LogPower();
-        }
-        if (g_turnEvery && g_clocksSet.load() && g_turnFrames.load(std::memory_order_relaxed) >= g_turnEvery)
+        if (kTurnTool && g_turnEvery && g_clocksSet.load() &&
+            g_turnFrames.load(std::memory_order_relaxed) >= g_turnEvery)
         {
             g_turnFrames.store(0, std::memory_order_relaxed);
             TakeTurn();
@@ -335,7 +374,7 @@ namespace
                      " up, and the console's own clocks are back for the rest of this run",
                      charge, clocks::kGuardPercent, clocks::Name(g_choice));
                 report::Variant(nullptr);
-                horizon::RestoreClocks();
+                GiveClocksBack();
                 return;
             }
         }
@@ -347,6 +386,10 @@ namespace
             if (!clock.open || R_FAILED(clkrstGetClockRate(&clock.session, &hz))) continue;
             if (!holding)
             {
+                // A turn of the console's own: what is read is the system's
+                // for this mode, where none is known yet.
+                if (g_turnOwn && !g_hocOpen && g_clocksSet.load())
+                    moved |= clocks::Learn(clock.held, horizon::Docked(), hz);
                 // A turn's own changes are the report line's to say.
                 if (hz != clock.seen && g_clockChanges < 40 && !g_turnEvery)
                 {
@@ -367,6 +410,22 @@ namespace
                  clock.held.wanted / 1e6);
         }
         if (moved && g_clocksSet.load()) WriteLeft(Holding());
+    }
+
+    void KeepClocks()
+    {
+        if (!g_clkrst) return;
+        const u64 now = armGetSystemTick();
+        if (g_powerEvery && now - g_powerLast >= g_powerEvery)
+        {
+            g_powerLast = now;
+            LogPower();
+        }
+        // Not while another thread gives the clocks back: there is nothing
+        // to keep after that.
+        if (!TakeClocks(0)) return;
+        KeepClocksTaken(now);
+        LeaveClocks();
     }
 }
 
@@ -639,13 +698,17 @@ void horizon::SetClocks()
                 LOGI("clocks: Horizon-OC's memory overclock is off (its rates go to %.1f MHz)", top / 1e6);
         }
         const char* turn = std::getenv("MW2_CLOCKS_TURN");
-        g_turnEvery = turn ? u32(std::strtoul(turn, nullptr, 10)) : 0;
+        const u32 asked = turn ? u32(std::strtoul(turn, nullptr, 10)) : 0;
+        g_turnEvery = kTurnTool ? asked : 0;
         if (g_turnEvery)
         {
             LOGI("clocks: MW2_CLOCKS_TURN=%u: %s and the console's own take turns every %u world frames", g_turnEvery,
                  clocks::Name(g_choice), g_turnEvery);
             report::Variant("clocks: the chosen");
         }
+        else if (asked)
+            LOGW("clocks: MW2_CLOCKS_TURN is a measuring tool that this build does not have (-DAW_NX_CLOCKS_TURN=ON"
+                 " makes one that does): %s for the whole run", clocks::Name(g_choice));
     }
     g_clockCheck = g_guardCheck = armGetSystemTick();
     if (R_SUCCEEDED(tsInitialize()))
@@ -665,50 +728,66 @@ void horizon::SetClocks()
 #endif
 }
 
-// First on every way out (crash_switch.cpp), before anything that may fail:
-// hoc-clk's override back to the one in place before the game's (none, or
-// the player's), or the system's latest own rate set again. An override the
-// player changed in the overlay meanwhile is his, and stays.
-// The sessions stay open; the process is ending.
+namespace
+{
+    // hoc-clk's override back to the one in place before the game's (none,
+    // or the player's), or the system's latest own rate set again. An
+    // override the player changed in the overlay meanwhile is his, and stays.
+    // The sessions stay open; the process is ending, or the battery's guard
+    // has given the choice up. With the clocks taken.
+    void GiveClocksBack()
+    {
+        if (!g_clocksSet.exchange(false)) return;
+        const bool docked = horizon::Docked();
+        u32 now[clocks::kModules]{};
+        const bool read = g_hocOpen && ReadHocOverrides(now);
+        clocks::Left mine = Holding();
+        for (Clock& clock : g_clocks)
+            if (clock.open)
+            {
+                const clocks::Module module = clocks::Module(&clock - g_clocks);
+                u32 before = g_hocBefore[module];
+                if (g_hocOpen)
+                {
+                    if (!read || clocks::UndoHoc(mine, module, now[module], before)) HocOverride(clock, before);
+                }
+                else if (const u32 hz = clocks::GiveBack(clock.held, docked))
+                    clkrstSetClockRate(&clock.session, hz);
+            }
+        std::remove(LeftFile());
+        // Read back for the log. hoc-clk puts its own rates back on its next
+        // tick (300 ms): until the CPU leaves the game's rate, a second at most.
+        Clock& cpu = g_clocks[clocks::kCpu];
+        for (int wait = 0; g_hocOpen && cpu.open && wait < 20; ++wait)
+        {
+            u32 hz = 0;
+            if (R_FAILED(clkrstGetClockRate(&cpu.session, &hz)) || hz + 1000000 < cpu.held.wanted) break;
+            svcSleepThread(50000000);
+        }
+        char line[160];
+        int at = 0;
+        for (Clock& clock : g_clocks)
+        {
+            u32 hz = 0;
+            if (clock.open) clkrstGetClockRate(&clock.session, &hz);
+            at += std::snprintf(line + at, sizeof line - size_t(at), "%s%s %.1f", at ? ", " : "", ClockName(clock),
+                                hz / 1e6);
+        }
+        LOGI("clocks: given back%s: %s MHz (%s)", g_hocOpen ? " to hoc-clk" : "", line,
+             docked ? "docked" : "handheld");
+    }
+}
+
+// First on every way out (crash_switch.cpp), before anything that may fail.
+// A turn or a check in flight on the pump's thread ends first, in
+// milliseconds; the wait has an end because the thread on its way out may be
+// the one that holds the clocks (a fault inside the check), and they are
+// given back all the same.
 void horizon::RestoreClocks()
 {
-    if (!g_clocksSet.exchange(false)) return;
-    const bool docked = Docked();
-    u32 now[clocks::kModules]{};
-    const bool read = g_hocOpen && ReadHocOverrides(now);
-    clocks::Left mine = Holding();
-    for (Clock& clock : g_clocks)
-        if (clock.open)
-        {
-            const clocks::Module module = clocks::Module(&clock - g_clocks);
-            u32 before = g_hocBefore[module];
-            if (g_hocOpen)
-            {
-                if (!read || clocks::UndoHoc(mine, module, now[module], before)) HocOverride(clock, before);
-            }
-            else if (const u32 hz = clocks::GiveBack(clock.held, docked))
-                clkrstSetClockRate(&clock.session, hz);
-        }
-    std::remove(LeftFile());
-    // Read back for the log. hoc-clk puts its own rates back on its next
-    // tick (300 ms): until the CPU leaves the game's rate, a second at most.
-    Clock& cpu = g_clocks[clocks::kCpu];
-    for (int wait = 0; g_hocOpen && cpu.open && wait < 20; ++wait)
-    {
-        u32 hz = 0;
-        if (R_FAILED(clkrstGetClockRate(&cpu.session, &hz)) || hz + 1000000 < cpu.held.wanted) break;
-        svcSleepThread(50000000);
-    }
-    char line[160];
-    int at = 0;
-    for (Clock& clock : g_clocks)
-    {
-        u32 hz = 0;
-        if (clock.open) clkrstGetClockRate(&clock.session, &hz);
-        at += std::snprintf(line + at, sizeof line - size_t(at), "%s%s %.1f", at ? ", " : "", ClockName(clock),
-                            hz / 1e6);
-    }
-    LOGI("clocks: given back%s: %s MHz (%s)", g_hocOpen ? " to hoc-clk" : "", line, docked ? "docked" : "handheld");
+    const bool taken = TakeClocks(1000);
+    GiveClocksBack();
+    if (taken) LeaveClocks();
 }
 
 void horizon::ClocksFrame(bool world)

@@ -15,6 +15,11 @@
 //     the player's own, or none -- is the one in place after it, a run the
 //     system ended included; one the player changed during play stays his.
 //     The override is read where each fork's structure keeps it.
+//   * With MW2_CLOCKS_TURN (the chosen rates and the console's own in turn,
+//     to measure a choice) the console's own turn runs the rates of the mode
+//     the console is in, and the exit leaves that mode's own, wherever in a
+//     turn the console was docked or taken out and whichever turn the exit
+//     falls in.
 #include "switch/clock_choice.h"
 
 #include <cstddef>
@@ -88,6 +93,7 @@ namespace
         Choice choice;
         clocks::Held held[clocks::kModules]{};
         bool set = false;
+        bool own = false;   // MW2_CLOCKS_TURN: the console's own are in place
 
         Game(Console& c, const char* setting, const char* ownCpu = nullptr) : console(c), choice(clocks::Parse(setting))
         {
@@ -106,7 +112,26 @@ namespace
         {
             if (!set) return;
             for (int m = 0; m < clocks::kModules; m++)
-                if (clocks::Observe(held[m], console.docked, console.rate[m])) console.Set(m, held[m].wanted);
+            {
+                if (own) clocks::Learn(held[m], console.docked, console.rate[m]);
+                else if (clocks::Observe(held[m], console.docked, console.rate[m])) console.Set(m, held[m].wanted);
+            }
+        }
+        // system_switch.cpp's TakeTurn.
+        void Turn()
+        {
+            if (!set) return;
+            own = !own;
+            for (int m = 0; m < clocks::kModules; m++)
+            {
+                if (own)
+                {
+                    if (const uint32_t hz = clocks::TurnOwn(held[m], console.docked)) console.Set(m, hz);
+                    continue;
+                }
+                clocks::Learn(held[m], console.docked, console.rate[m]);
+                console.Set(m, held[m].wanted);
+            }
         }
         void Exit()
         {
@@ -235,6 +260,119 @@ namespace
         third.Keep();
         third.Exit();
         Check(back.Own(), name + ", out and back: the console's own at exit, " + Rates(back));
+    }
+
+    // MW2_CLOCKS_TURN: the chosen rates and the console's own in turn, with
+    // the console docked or taken out at each point a turn has.
+    void TheTurns(const char* setting, const char* expected, bool docked, bool overclockTable = false)
+    {
+        const std::string name = std::string("in turn, ") + setting + (docked ? ", docked" : ", in the hand");
+        const auto begin = [&](Console& console) {
+            console.docked = docked;
+            console.SystemApplies();
+        };
+        const auto change = [](Console& console) {
+            console.docked = !console.docked;
+            console.SystemApplies();
+        };
+
+        // No mode change: each in its turn, the check leaving both alone, and
+        // the console's own after an exit in either.
+        {
+            Console console(overclockTable);
+            begin(console);
+            Game game(console, setting);
+            game.Turn();
+            Check(console.Own(), name + ": the console's own in its turn, " + Rates(console));
+            game.Keep();
+            Check(console.Own(), name + ": which the check leaves");
+            game.Turn();
+            Check(Rates(console) == expected, name + ": the chosen again, " + Rates(console));
+            game.Exit();
+            Check(console.Own(), name + ": the console's own at an exit in the chosen's turn");
+
+            Console other(overclockTable);
+            begin(other);
+            Game second(other, setting);
+            second.Turn();
+            second.Exit();
+            Check(other.Own(), name + ": and at an exit in its own turn");
+        }
+        // The mode changes in a turn of the console's own and the chosen is
+        // set again before any check has looked: the exit still has the new
+        // mode's own to give back.
+        {
+            Console console(overclockTable);
+            begin(console);
+            Game game(console, setting);
+            game.Turn();
+            change(console);
+            game.Turn();
+            Check(Rates(console) == expected, name + ": the chosen after a mode change in the other turn");
+            game.Exit();
+            Check(console.Own(), name + ": the mode changed in the console's own turn, no check since: the new"
+                                        " mode's own at exit, " + Rates(console));
+        }
+        // The same with a check between, and with the exit in that turn.
+        {
+            Console console(overclockTable);
+            begin(console);
+            Game game(console, setting);
+            game.Turn();
+            change(console);
+            game.Keep();
+            Check(console.Own(), name + ": the new mode's own stays through the check of its own turn");
+            game.Turn();
+            game.Keep();
+            Check(Rates(console) == expected, name + ": the chosen kept in the new mode");
+            game.Exit();
+            Check(console.Own(), name + ": the mode changed in the console's own turn: the new mode's own at exit");
+
+            Console other(overclockTable);
+            begin(other);
+            Game second(other, setting);
+            second.Turn();
+            change(other);
+            second.Exit();
+            Check(other.Own(), name + ": an exit in the turn the mode changed in");
+        }
+        // The mode changes in the chosen's turn and the console's own turn
+        // comes before any check: it runs the new mode's rates, not the
+        // start's, and so does every turn after.
+        {
+            Console console(overclockTable);
+            begin(console);
+            Game game(console, setting);
+            change(console);
+            game.Turn();
+            Check(console.Own(), name + ": the mode changed in the chosen's turn: the new mode's own in the next, "
+                                        + Rates(console));
+            game.Keep();
+            game.Turn();
+            Check(Rates(console) == expected, name + ": then the chosen");
+            game.Turn();
+            Check(console.Own(), name + ": then the new mode's own again");
+            game.Exit();
+            Check(console.Own(), name + ": and at exit");
+        }
+        // A long run of turns, the mode changing and the check looking at
+        // every kind of point.
+        {
+            Console console(overclockTable);
+            begin(console);
+            Game game(console, setting);
+            bool held = true;
+            for (int step = 0; step < 24; step++)
+            {
+                if (step % 5 == 1 || step % 7 == 3) change(console);
+                if (step % 3 == 0) game.Keep();
+                game.Turn();
+                held &= game.own ? console.Own() : Rates(console) == expected;
+            }
+            Check(held, name + ": twenty-four turns with the mode changing: each turn at its own rates");
+            game.Exit();
+            Check(console.Own(), name + ": and the console's own after them, " + Rates(console));
+        }
     }
 
     void TheLeftFile()
@@ -415,6 +553,11 @@ int main()
         // Without Horizon-OC's loader the overclock lands on the table's top.
         AChoice("oc", "1785.0/921.6/1600.0", docked);
         AChoice("oc", "1963.5/1075.2/1600.0", docked, true);
+    }
+    for (const bool docked : { false, true })
+    {
+        TheTurns("max", "1785.0/921.6/1600.0", docked);
+        TheTurns("oc", "1963.5/1075.2/1600.0", docked, true);
     }
     TheLeftFile();
     TheContext();

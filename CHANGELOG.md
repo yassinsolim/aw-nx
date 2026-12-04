@@ -58,7 +58,9 @@ port's changes, which this fork shares its runtime with, are in
     the console's own clocks, and gives back the ones it holds when a run
     comes to that (the log's `clocks:` line says so).
     `MW2_CLOCKS_TURN=<frames>` has a choice and the console's own take
-    turns inside one run, to measure what the choice is worth.
+    turns inside one run, to measure what the choice is worth: a measuring
+    tool, in a build configured with `-DAW_NX_CLOCKS_TURN=ON` and in no
+    player's.
   - `MW2_FPS_AUTO=1` was measured on the Switch and is not a launcher
     choice: on Ascend it held a match to 30 from the level's opening on (29
     frames a second against 35 without it), and with a 40 step
