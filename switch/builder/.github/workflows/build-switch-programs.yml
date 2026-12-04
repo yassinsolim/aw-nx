@@ -141,6 +141,7 @@ jobs:
             echo "::notice::aw-nx ${AW_NX_REF} is from before the project's icon: its programs carry libnx's default icon. A newer release has it."
           fi
 
+      - name: Store the programs as a draft release, visible to you alone
         run: |
           # Looked at again, now: the repository may have been made public
           # while the build ran.
