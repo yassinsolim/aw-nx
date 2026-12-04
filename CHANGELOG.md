@@ -5,7 +5,20 @@ port's changes, which this fork shares its runtime with, are in
 [docs/CHANGELOG-android.md](docs/CHANGELOG-android.md) and in
 [aw-recomp](https://github.com/yassinsolim/aw-recomp/blob/main/CHANGELOG.md).
 
-## Unreleased
+## 0.3.1
+
+Steadier: no "Lost connection to host" as the next match loads, no closing at a
+match's load, no freeze after many matches, a long evening of maps in one
+launch that keeps its memory, a close from the HOME menu in seconds and without
+an error message, achievements kept on the SD card, and the game no longer
+changes your console's clocks unless you choose it.
+
+**To update**, build the programs again from your discs, as for 0.3.0 (`git
+pull` and `switch/setup.sh` on a PC, or your builder's workflow again), and
+copy the new files over the old ones on the SD card, the launcher with them.
+The fixes are in the programs, not in the launcher: `aw-nx.nro` alone changes
+none of them, and the new launcher's **Clocks** setting does what it says only
+with the new programs.
 
 - **Advanced Warfare's disc multiplayer: "Lost connection to host" as the next
   match loads, on the console that hosts it.** Back from a match the lobby's
@@ -19,6 +32,81 @@ port's changes, which this fork shares its runtime with, are in
   third every time (3 Dec, eight launches, one of them a build of the commit
   before `switch-evening`). The packet of a lobby that was shut down while it
   loaded is now dropped when it arrives (`runtime/aw_server.cpp`).
+
+- **Xbox LIVE with title update 17 (`awmp17.nro`) ended in "The Call of Duty:
+  Advanced Warfare service is not available at this time" about a minute after
+  the menu opened** (`EXE_DEMONWARE_DISCONNECT` in the log). The updated
+  multiplayer asks for its playlists and settings under other names than the
+  disc's (`playlists_tu20.aggr`, `social_tu20.cfg`) and reads another version of
+  the playlist file, which counts its recipes and must hold at least one; the
+  stand-in for the publisher's servers answered only the disc's
+  (`runtime/online/demonware.cpp`, `tests/demonware_test.cpp` built both ways).
+  The disc's multiplayer (`awmp.nro`) is unchanged. **To get it**, `git pull`
+  and build `awmp17.nro` again (the runtime only: the recompiled code is kept),
+  then copy it over the one in `sdmc:/aw-nx/bin/`.
+
+- **Multiplayer on the Switch no longer ends in "The software was closed
+  because an error occurred" at a match's load or its after-action report.**
+  The graphics chip lost its channel there every few loads (1 in 4 to 5 in
+  tests): the texture cache destroyed a texture it had let go, and the chip
+  still read the texture's address within a frame -- a page fault, and the run
+  ended. A let-go texture now hands its slot to a stand-in at once, its view
+  goes once the graphics chip has finished the frame it was let go in, and its
+  image and memory once the chip has finished two frames more
+  (`runtime/gpu/vulkan/texture_cache.cpp`); 23 loads in a row without the loss.
+  A lost channel now logs why, what was at the faulting address and the code
+  that mapped and unmapped it (`runtime/switch/nvk_log_switch.cpp`).
+
+- **AW no longer freezes after many matches in one session.** After 8 to 16
+  matches the game stopped in the lobby: each match starts a thread of the
+  title's whose 8 MB stack has to come from malloc in one piece, and by then
+  the heap was in pieces too small for it, with a few hundred MB still free. An
+  ended thread's stack is now kept and given to the next one
+  (`runtime/switch/platform_switch.cpp`); 20 matches in a row in one session
+  without the freeze.
+
+- **The save of the shader list no longer ends the game when memory is
+  short.** On 2 Dec the third level of one launch
+  (Retreat, Sideshow, then Ascend; six bots, four-minute matches, the
+  console's own clocks, a 151 MB pipeline cache) had 116 MB of the heap free
+  in no piece over 1 MB, and the ten-second save of the shader list, which is
+  put together as one piece of 1.2 MB, threw `std::bad_alloc` on the saver's
+  thread: "The software was closed because an error occurred." A save with no
+  room now leaves the file as it is, says so in the log and is made again ten
+  seconds later (`WriteShaderCache`,
+  `runtime/gpu/vulkan/renderer_pipelines.cpp`). That session still ends in its
+  third level (3 Dec): with 110 MB free in pieces of 2 MB the graphics
+  driver's shader compiler writes through an allocation it was refused. What
+  keeps such a session going is `MW2_RELEASE_PREPARED=1`, off by default:
+  seven levels in one launch with it, 374 MB free at the least. That is settled
+  in this release by the memory itself, below ("An evening of maps in one
+  launch"): seven maps in one launch, and thirteen, run with that setting off.
+
+- **When the Switch's memory runs short in a long match, textures are no longer
+  black for the rest of the session and the game no longer ends on it.** In a
+  ten-minute match (Retreat, six bots, the console's own clocks) the heap, which
+  is the game's memory, the graphics driver's and the runtime's at once, went
+  from 700 MB free in the menu to 73 MB in no piece over 1 MB: the texture
+  cache's 16 MB blocks had grown to 320 MB for 206 MB of textures, six uploads
+  were refused memory and their textures stayed black, and a quarter of a
+  minute later the read of one more ended the game ("The software was closed
+  because an error occurred"). Now a texture the cache lets go hands its memory to the next one
+  as soon as the graphics chip has finished with it, textures go to the fullest
+  block so the emptiest go back, a texture that found no memory is made again a
+  little later, the cache gives memory back when the heap runs short, and the
+  frame arena is 384 MB, not 512 (`runtime/gpu/vulkan/texture_cache.cpp`,
+  `image_memory.cpp`, `texture_room.h`; [docs/textures.md](docs/textures.md#images-and-samplers)).
+  Run on a Switch (2 Dec; Retreat, six bots, the console's own clocks, nine and
+  a half minutes of play each time): with these changes the heap was never
+  under 198 MB free, its largest piece stayed at 64 MB and no texture was
+  refused memory; the build before them, in a match of the same kind, went
+  down to 64 MB free in pieces of 8 MB and six textures stayed black. The
+  frame rate is what the match draws, with or without them: 40.5 frames a
+  second at 775 draws a frame with, 42.6 at 669 without, and 38 to 39 in the
+  lobby for both. Made to run short on purpose (a larger arena), the cache
+  gave the driver's freed memory back first, then let go of what had not been
+  drawn lately, and no texture was refused (`tests/image_memory_test.cpp`,
+  `tests/texture_room_test.cpp`).
 
 - **An evening of maps in one launch no longer runs the Switch's memory into
   pieces.** Seven maps into one launch 400 MB of the heap were free in no piece
@@ -74,51 +162,6 @@ port's changes, which this fork shares its runtime with, are in
   the pipeline cache's 144 to 214 MB; none showed the error, and the next
   launch loaded the cache and the shader list whole every time.
 
-- **The save of the shader list no longer ends the game when memory is
-  short.** On 2 Dec the third level of one launch
-  (Retreat, Sideshow, then Ascend; six bots, four-minute matches, the
-  console's own clocks, a 151 MB pipeline cache) had 116 MB of the heap free
-  in no piece over 1 MB, and the ten-second save of the shader list, which is
-  put together as one piece of 1.2 MB, threw `std::bad_alloc` on the saver's
-  thread: "The software was closed because an error occurred." A save with no
-  room now leaves the file as it is, says so in the log and is made again ten
-  seconds later (`WriteShaderCache`,
-  `runtime/gpu/vulkan/renderer_pipelines.cpp`). That session still ends in its
-  third level (3 Dec): with 110 MB free in pieces of 2 MB the graphics
-  driver's shader compiler writes through an allocation it was refused. What
-  keeps such a session going is `MW2_RELEASE_PREPARED=1`, off by default:
-  seven levels in one launch with it, 374 MB free at the least.
-
-- **When the Switch's memory runs short in a long match, textures are no longer
-  black for the rest of the session and the game no longer ends on it.** In a
-  ten-minute match (Retreat, six bots, the console's own clocks) the heap, which
-  is the game's memory, the graphics driver's and the runtime's at once, went
-  from 700 MB free in the menu to 73 MB in no piece over 1 MB: the texture
-  cache's 16 MB blocks had grown to 320 MB for 206 MB of textures, six uploads
-  were refused memory and their textures stayed black, and a quarter of a
-  minute later the read of one more ended the game ("The software was closed
-  because an error occurred"). Now a texture the cache lets go hands its memory to the next one
-  as soon as the graphics chip has finished with it, textures go to the fullest
-  block so the emptiest go back, a texture that found no memory is made again a
-  little later, the cache gives memory back when the heap runs short, and the
-  frame arena is 384 MB, not 512 (`runtime/gpu/vulkan/texture_cache.cpp`,
-  `image_memory.cpp`, `texture_room.h`; [docs/textures.md](docs/textures.md#images-and-samplers)).
-  Run on a Switch (2 Dec; Retreat, six bots, the console's own clocks, nine and
-  a half minutes of play each time): with these changes the heap was never
-  under 198 MB free, its largest piece stayed at 64 MB and no texture was
-  refused memory; the build before them, in a match of the same kind, went
-  down to 64 MB free in pieces of 8 MB and six textures stayed black. The
-  frame rate is what the match draws, with or without them: 40.5 frames a
-  second at 775 draws a frame with, 42.6 at 669 without, and 38 to 39 in the
-  lobby for both. Made to run short on purpose (a larger arena), the cache
-  gave the driver's freed memory back first, then let go of what had not been
-  drawn lately, and no texture was refused (`tests/image_memory_test.cpp`,
-  `tests/texture_room_test.cpp`).
-
-- **Every NRO has the Advanced Warfare icon in the Homebrew Menu, not libnx's default.** `switch/icon.jpg` (256x256 baseline JPEG, the emblem [PortZone](https://github.com/JohnUzoka/portzone-nx) shows for aw-nx, our own art: [THIRD_PARTY.md](THIRD_PARTY.md)) was never in the repository, so the launcher (`aw-nx.nro`, `aw-nx2.nro`) and the programs (`aw.nro`, `awmp.nro`, `awmp17.nro`) were built with the default icon unless you made one yourself. All of them now take it, on the Switch and the Switch 2 (`switch/cmake/nro_icon.cmake`), and a build without it stops at configure instead of falling back. `switch/build.sh`, `switch/setup.sh` (so the online builder too), `switch/windows/build.ps1` and the release and Switch workflows then take the icon back out of the NRO's asset section and fail unless it is the one meant. `tools/nro_icon.py` writes the JPEG from `switch/icon-source.png` and does that check (`--nro`); `tests/nro_icon_test.py` runs in CI. `-Icon` (build.ps1) still gives the launcher a picture of your own.
-
-- **Achievements.** The game's call to say an achievement was earned (`XUserWriteAchievements`) is kept on the SD card in rexglue's form, where [PortZone](https://github.com/JohnUzoka/portzone-nx) lists a port's: `sdmc:/aw-nx/achievements/41560914.toml` (what you have earned), `names.toml` (all 50, in the game's eight languages, written from its own executable at each start) and the pictures. A popup (name and gamerscore) is drawn over the top middle of the picture for four seconds, with the console's own fonts. See [docs/achievements.md](docs/achievements.md). Checked on a Switch and on Windows by sending the runtime's message for one (`MW2_CONSOLE="100:achievement 194"`), not yet by playing to one.
-
 - **Closing AW from the HOME menu no longer shows "The software was closed
   because an error occurred."** The game holds the close to write its caches,
   then ended its process without telling the system, which takes that for a
@@ -128,25 +171,7 @@ port's changes, which this fork shares its runtime with, are in
   supported: there is too little memory there, and they stop at their start
   (the launcher refuses the album already).
 
-- **AW no longer freezes after many matches in one session.** After 8 to 16
-  matches the game stopped in the lobby: each match starts a thread of the
-  title's whose 8 MB stack has to come from malloc in one piece, and by then
-  the heap was in pieces too small for it, with a few hundred MB still free. An
-  ended thread's stack is now kept and given to the next one
-  (`runtime/switch/platform_switch.cpp`); 20 matches in a row in one session
-  without the freeze.
-
-- **Multiplayer on the Switch no longer ends in "The software was closed
-  because an error occurred" at a match's load or its after-action report.**
-  The graphics chip lost its channel there every few loads (1 in 4 to 5 in
-  tests): the texture cache destroyed a texture it had let go, and the chip
-  still read the texture's address within a frame -- a page fault, and the run
-  ended. A let-go texture now hands its slot to a stand-in at once, its view
-  goes once the graphics chip has finished the frame it was let go in, and its
-  image and memory once the chip has finished two frames more
-  (`runtime/gpu/vulkan/texture_cache.cpp`); 23 loads in a row without the loss.
-  A lost channel now logs why, what was at the faulting address and the code
-  that mapped and unmapped it (`runtime/switch/nvk_log_switch.cpp`).
+- **Achievements.** The game's call to say an achievement was earned (`XUserWriteAchievements`) is kept on the SD card in rexglue's form, where [PortZone](https://github.com/JohnUzoka/portzone-nx) lists a port's: `sdmc:/aw-nx/achievements/41560914.toml` (what you have earned), `names.toml` (all the game has, written from its own executable at each start: 50 in the game's eight languages, and 90 in nine with title update 17's own list) and the pictures. A popup (name and gamerscore) is drawn over the top middle of the picture for four seconds, with the console's own fonts. See [docs/achievements.md](docs/achievements.md). Checked on a Switch and on Windows by sending the runtime's message for one (`MW2_CONSOLE="100:achievement 194"`), not yet by playing to one.
 
 - **The game no longer changes the console's clocks unless you choose it.**
   Versions 0.1.0 to 0.3.0 raised them on every console by default -- CPU
@@ -171,17 +196,24 @@ port's changes, which this fork shares its runtime with, are in
   the default than the figures in the README, which were taken at Nintendo's
   highest and the overclock.
 
-- **Xbox LIVE with title update 17 (`awmp17.nro`) ended in "The Call of Duty:
-  Advanced Warfare service is not available at this time" about a minute after
-  the menu opened** (`EXE_DEMONWARE_DISCONNECT` in the log). The updated
-  multiplayer asks for its playlists and settings under other names than the
-  disc's (`playlists_tu20.aggr`, `social_tu20.cfg`) and reads another version of
-  the playlist file, which counts its recipes and must hold at least one; the
-  stand-in for the publisher's servers answered only the disc's
-  (`runtime/online/demonware.cpp`, `tests/demonware_test.cpp` built both ways).
-  The disc's multiplayer (`awmp.nro`) is unchanged. **To get it**, `git pull`
-  and build `awmp17.nro` again (the runtime only: the recompiled code is kept),
-  then copy it over the one in `sdmc:/aw-nx/bin/`.
+- **The Switch keeps more of its heap through online matches.** Three
+  changes: the background warm-up that compiles every recorded pipeline (31,000
+  of them, all maps) took the shared 3.2 GB heap from 800 MB to 90 MB free in
+  two minutes, and now stops below `MW2_WARMUP_FLOOR_MB` (1024); the pipeline
+  cache is read from its file a piece at a time, about 4 MB of whole objects
+  each, where the driver copied the whole 197 MB of the multiplayer's cache and
+  held it twice while it loaded (a 105 MB cache loads in 2.8 s); and a
+  texture's re-read that finds no memory keeps the picture it had instead of
+  ending the match (1 Dec: `std::bad_alloc` 72 s into a match with 96 MB
+  free). `runtime/gpu/vulkan/renderer_pipelines.cpp`, `pipeline.cpp`,
+  `pipeline_cache_rules.h`, `runtime/gpu/texture.cpp`;
+  `tests/pipeline_cache_test.cpp`.
+
+- **The repository also builds the Nintendo Switch 2's programs** (`aw-nx2`,
+  run under kaiHEN: [README-switch2.md](README-switch2.md), pull request #2).
+  This release's download is the Switch launcher only.
+
+- **Every NRO has the Advanced Warfare icon in the Homebrew Menu, not libnx's default.** `switch/icon.jpg` (256x256 baseline JPEG, the emblem [PortZone](https://github.com/JohnUzoka/portzone-nx) shows for aw-nx, our own art: [THIRD_PARTY.md](THIRD_PARTY.md)) was never in the repository, so the launcher (`aw-nx.nro`, `aw-nx2.nro`) and the programs (`aw.nro`, `awmp.nro`, `awmp17.nro`) were built with the default icon unless you made one yourself. All of them now take it, on the Switch and the Switch 2 (`switch/cmake/nro_icon.cmake`), and a build without it stops at configure instead of falling back. `switch/build.sh`, `switch/setup.sh` (so the online builder too), `switch/windows/build.ps1` and the release and Switch workflows then take the icon back out of the NRO's asset section and fail unless it is the one meant. `tools/nro_icon.py` writes the JPEG from `switch/icon-source.png` and does that check (`--nro`); `tests/nro_icon_test.py` runs in CI. `-Icon` (build.ps1) still gives the launcher a picture of your own.
 
 Known: opening the Tesla overlay menu (L + D-pad down + right stick click by
 default) while the game runs can end on Atmosphère's error screen, 2168-0002
@@ -192,6 +224,22 @@ and the game had 684 MB of its heap free four seconds before; the console
 already held a report of the same fault at the same address from an earlier
 date. Not the game's memory; whether the game running makes it likelier is
 not known.
+
+Known: at the console's own clocks, which are the default now, the frame rates
+are lower than the README's table, which was taken at Nintendo's highest and
+the overclock. Measured on the console (3 and 4 Dec, handheld, the default
+Graphics, six bots): 41 multiplayer matches of title update 17 averaged 39
+frames a second (31 to 47 a match), Exo Zombies' Outbreak 29 to 37, the
+campaign's Seoul about 19 to 20 over five and six minutes and Recovery 35 to 37
+over three. **Settings, Clocks** has the other two.
+
+Known: the heap still steps down a level at a time, about 25 to 45 MB of each
+level staying in use (thirteen maps in one launch ended with 306 MB free at the
+least); more than thirteen maps in one launch have not been tried. And as in
+0.3.0, rarely the game closed with a graphics error (about once in three hours
+of play in testing): the cause found, a match's load, is fixed, and none came
+in about five and a half hours of console play on this version, which does not
+show it gone.
 
 ## 0.3.0
 

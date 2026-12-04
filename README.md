@@ -151,7 +151,12 @@ taken at raised clocks, which are now a choice of yours
 ([Clocks](#clocks)): "Max" is **Clocks: Nintendo's highest** (CPU 1785 / GPU
 921.6 MHz) and "OC" is **Clocks: Overclock** (1963.5 / 1075.2 with
 Horizon-OC). The default, the console's own clocks (CPU 1020 MHz), gives
-fewer frames; it has not been measured for this table yet.
+fewer frames, as measured on 3 and 4 Dec 2026 (the same console and settings,
+title update 17 and the campaign as 0.3.1 builds them, six bots in matches):
+41 multiplayer matches averaged **39** (31 to 47 a match), Exo Zombies'
+Outbreak **29 to 37**, the campaign's Seoul about **19 to
+20** over five and six minutes and Recovery **35 to 37** over three; the menus
+are at 60 and the lobby 37 to 38.
 
 | Scene | Max, Full quality | Max, Adaptive | **OC, Adaptive** |
 | --- | --- | --- | --- |
@@ -167,9 +172,10 @@ The original 2017 console tops out at Nintendo's highest.
 
 ## Known limits
 
-- **Not 60 everywhere yet.** Menus are at 60, and matches, Exo Zombies and
-  the campaign's heaviest scene tested 54 to 58 on average, with the busiest
-  views of the largest maps (Sideshow) in the mid-40s. This is being worked on.
+- **Not 60 everywhere yet.** At the console's own clocks (the default) a match
+  averages about 39 frames a second, Exo Zombies 29 to 37 and the campaign's
+  first level about 20 ([Performance](#performance)); the table's 54 to 58 is
+  at raised clocks, which you choose. This is being worked on.
 - **Start it by holding R on a game.** The album's Homebrew Menu has too little
   memory (the game needs about 3.2 GB).
 - **A new player's first visit to a place** draws some surfaces a moment late
@@ -187,8 +193,10 @@ The original 2017 console tops out at Nintendo's highest.
   ([Clocks](#clocks)); if you use Horizon-OC's overclock, keep its RAM
   overclock off, which crashed the game.
 - **Rarely the game closes with a graphics error** (about once in three hours
-  of play in testing; the log says "the Vulkan device was lost"). Start it
-  again; if it happens to you often, [report it](#reporting-a-problem).
+  of play in 0.3.0; the log says "the Vulkan device was lost"). The cause found,
+  a multiplayer match's load, is fixed in 0.3.1, and none came in about five
+  and a half hours of console play since, which does not show it gone: start
+  it again; if it happens to you often, [report it](#reporting-a-problem).
 - **Opening the Tesla overlay menu while the game runs** (L + D-pad down +
   right stick click unless you changed it) can end on Atmosphère's error
   screen (2168-0002, program 420000000007E51A), which needs the POWER button;
@@ -287,7 +295,7 @@ you set in it.
 
 **Versions 0.1.0 to 0.3.0 raised the clocks by default**, without saying so
 here: to CPU 1963.5 / GPU 1075.2 / memory 1600 MHz where Horizon-OC was
-installed, and to 1785 / 921.6 / 1600 elsewhere. Since this version that
+installed, and to 1785 / 921.6 / 1600 elsewhere. Since 0.3.1 that
 happens only when you choose it. A `.env` from those versions with
 `MW2_CLOCKS=stock` in it gets the console's own now as well; choose
 Nintendo's highest again for 1785.

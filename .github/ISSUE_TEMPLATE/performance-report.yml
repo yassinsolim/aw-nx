@@ -19,7 +19,7 @@ body:
     attributes:
       label: aw-nx version
       description: Shown at the top of the launcher.
-      placeholder: "for example: 0.3.0"
+      placeholder: "for example: 0.3.1"
     validations:
       required: true
   - type: input

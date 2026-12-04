@@ -69,6 +69,7 @@
       { "path": ".env", "note": "Settings, written by the launcher" },
       { "path": "saves/", "note": "Saved games and the game's own options" },
       { "path": "cache/", "note": "Shaders and pipelines, made by the game" },
+      { "path": "achievements/", "note": "The achievements you have earned (41560914.toml), all the game's (names.toml) and their pictures: the form PortZone lists" },
       { "path": "aw.log", "note": "The game's log (Settings, Log)" },
       { "path": "exit.txt", "note": "How the game last ended" },
       { "path": "crash.txt", "note": "A crash's backtrace" },
