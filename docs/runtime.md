@@ -551,6 +551,22 @@ calls the original. The hooks cover D3D9's present and command-buffer paths,
 the engine's print, error and console paths, the job system's spin waits, and
 the memcard setup.
 
+One hook replaces what the title computes rather than what it asks the system
+for: Advanced Warfare's `memcpy` (`native_copy.cpp`, off unless
+`MW2_NATIVE_COPY=1`). On the Switch it is in the samples of every thread of the
+title's, a tenth of a thread in all in a match with six bots (the profile of 4
+December 2026), and recompiled it is still the old console's routine: the
+destination brought to a boundary of eight, 64-bit words through the byte
+order, blocks of 128. The host's makes a copy whose two ranges share no byte
+(the bank's two windows counted as the same bytes) and the title's own makes
+the rest. Two things the title's stores do besides storing are done after the
+copy: on Horizon the destination's pages are marked written
+(`gpu::watch::Stored`), since the write watch there is kept by the stores
+themselves, and on the Switch 2 an address in the second window is taken to
+the first. `MW2_NATIVE_COPY=verify` runs the title's own and holds every copy
+against the host's; `tests/native_copy_test.cpp` has the ranges' rule and the
+pages marked.
+
 Stores the recompiler marks as hardware-register writes (a store followed by
 `eieio`) go through `PPC_MM_STORE_U32` from `mmio_hook.h`, force-included into
 the recompiled code. The store still lands in memory; stores into the XMA

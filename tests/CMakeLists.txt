@@ -214,6 +214,24 @@ add_executable(stale-disconnect-test
 target_include_directories(stale-disconnect-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME stale-disconnect COMMAND stale-disconnect-test)
 
+# ---- an XMA frame's conversion to the title's PCM ---------------------------
+# runtime/apu/xma_convert.h: the loop as it always was against values worked
+# out by hand, on any machine; and on an aarch64 one (the Switch's processor:
+# qemu-aarch64 runs it on a PC) its NEON twin against it, bit for bit.
+add_executable(xma-convert-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/xma_convert_test.cpp")
+target_include_directories(xma-convert-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME xma-convert COMMAND xma-convert-test)
+
+# ---- the title's memcpy made by the host's -----------------------------------
+# runtime/native_copy.h and runtime/gpu/memory_watch.h: which copies the host
+# may make (ranges that share no byte, the bank's two windows being the same
+# bytes) and which pages it marks written afterwards on Horizon.
+add_executable(native-copy-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/native_copy_test.cpp")
+target_include_directories(native-copy-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME native-copy COMMAND native-copy-test)
+
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
@@ -234,4 +252,6 @@ if(WIN32)
     target_link_options(clock-choice-test PRIVATE -static)
     target_link_options(heap-zone-test PRIVATE -static)
     target_link_options(stale-disconnect-test PRIVATE -static)
+    target_link_options(xma-convert-test PRIVATE -static)
+    target_link_options(native-copy-test PRIVATE -static)
 endif()

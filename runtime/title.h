@@ -205,6 +205,13 @@
 #define T_DATA_AimAssistState     0x82928BA0u
 #define T_AIMASSIST_FOV_SCALE     T_AIM_TURN_RATE_SCALE
 
+// The C library's memcpy, (to, from, size) -> to, and the engine's second
+// copy routine (short lengths by 8 and 4, vector blocks of up to 1,024
+// otherwise; the sound's mixer is its caller in the console's profile), which
+// the host's memcpy makes where MW2_NATIVE_COPY asks (native_copy.cpp).
+#define T_memcpy                821F39B0
+#define T_memcpy_blocks         821420A8
+
 // Call of Duty: Black Ops III (cod_xenon_mp_Final.pe and cod_xenon_zm_Final.pe,
 // Treyarch's engine as built for this console, which has the multiplayer and
 // the zombies and no campaign; ppc_bo3/ and ppc_bo3_zm/; docs/BO3-BRINGUP.md)
@@ -580,6 +587,11 @@
 #define T_DATA_AimAssistState     0x82986EA0u
 #define T_AIMASSIST_FOV_SCALE     T_AIM_TURN_RATE_SCALE
 
+// Title update 17's two copy routines, instruction for instruction (the second
+// reads one variable, which lies elsewhere in each executable; native_copy.cpp).
+#define T_memcpy                821E68C0
+#define T_memcpy_blocks         82136948
+
 #elif defined(AW_TITLE)
 
 #define MW2_TITLE_NAME  "AW campaign"
@@ -731,6 +743,11 @@
 #define T_AimAssist_UpdateInput 82108970   // (input, output)
 #define T_DATA_AimAssistState     0x828372B0u
 #define T_AIMASSIST_FOV_SCALE     T_AIM_TURN_RATE_SCALE
+
+// Title update 17's two copy routines, instruction for instruction (the second
+// reads one variable, which lies elsewhere in each executable; native_copy.cpp).
+#define T_memcpy                826D5300
+#define T_memcpy_blocks         8263B288
 
 #elif defined(COD4_TITLE) && defined(COD4_TITLE_MP)
 

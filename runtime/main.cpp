@@ -20,6 +20,7 @@
 #include "crash.h"
 #include "online/service.h"
 #include "engine.h"
+#include "native_copy.h"
 #include "pacing_trace.h"
 #include "player.h"
 #include "watchpoint.h"
@@ -64,6 +65,7 @@ static void ReportAll()
     engine::ReportPredicateWaits();
     pacing::Write();
     apu::xma::Report();
+    native_copy::Report();
     apu::audio::Report();
 }
 

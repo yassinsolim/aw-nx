@@ -1,6 +1,12 @@
 #pragma once
 #include <cstdint>
 
+#ifdef MW2_SWITCH
+// A byte for each 4 KB page of guest address space, cleared by every store to
+// the page (memory_watch.cpp, mmio_hook.h).
+extern "C" __attribute__((visibility("hidden"))) uint8_t mw2_dirty[];
+#endif
+
 // Which pages of guest physical memory the title has written, found out the way
 // Xenia finds out: a page the GPU reads from is made read-only, and the first
 // write to it faults once, which marks it written and makes it writable again.
@@ -64,6 +70,30 @@ namespace gpu::watch
     // watch is kept by the guest's stores, the pages are marked written only
     // now that the bytes are there. Any thread; nothing elsewhere.
     void Wrote(uint32_t guestAddress, uint32_t bytes);
+    // The 4 KB pages of guest address space that `bytes` at `guestAddress`
+    // lie in, first and last; `bytes` is not zero.
+    struct PageRange { uint32_t first, last; };
+    constexpr PageRange PagesOf(uint32_t guestAddress, uint32_t bytes)
+    {
+        const uint64_t end = uint64_t(guestAddress) + bytes - 1;
+        return { guestAddress >> 12, uint32_t((end > 0xFFFFFFFFull ? 0xFFFFFFFFull : end) >> 12) };
+    }
+    // Wrote, for a write on a path as hot as the guest's own stores (the
+    // title's memcpy made by the host's, native_copy.cpp): on Horizon each
+    // page's byte is cleared here, after the bytes are there, as a store of
+    // the guest's clears it, and nothing is counted. Nothing elsewhere: a
+    // page's protection keeps the watch there, whoever writes.
+    inline void Stored(uint32_t guestAddress, uint32_t bytes)
+    {
+#ifdef MW2_SWITCH
+        if (!bytes) return;
+        volatile uint8_t* table = mw2_dirty;
+        const PageRange pages = PagesOf(guestAddress, bytes);
+        for (uint32_t page = pages.first; page <= pages.last; page++) table[page] = 0;
+#else
+        (void)guestAddress; (void)bytes;
+#endif
+    }
     // Once a frame, ring consumer: on Horizon a slice of the watched pages is
     // let go, as if written, so that every page is read again once in
     // MW2_WATCH_AGE frames (512) whatever the watch missed. Nothing elsewhere.

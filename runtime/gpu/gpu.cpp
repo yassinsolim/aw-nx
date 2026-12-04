@@ -16,6 +16,7 @@
 #include "../guest.h"
 #include "../image_move.h"
 #include "../log.h"
+#include "../native_copy.h"
 #include "../platform.h"
 #ifdef MW2_ANDROID
 #include "../android/android.h"
@@ -371,6 +372,7 @@ void gpu::Initialise()
     g.start = std::chrono::steady_clock::now();
     gpu::cuts::Start();
     gpu::chip_cuts::Start();
+    native_copy::Start();
     vk::Start();
     g.watch = std::thread(WatchFrames);
     // Eagerly, not on the first draw: a renderer that comes up on the first

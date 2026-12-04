@@ -9,6 +9,7 @@
 #include "../../env.h"
 #include "../../log.h"
 #include "../../hang_marks.h"
+#include "../../native_copy.h"
 #include "../../pacing_trace.h"
 #include "../../report.h"
 #ifdef MW2_SWITCH
@@ -612,6 +613,7 @@ namespace vk::renderer::detail
         EarlyZFrame(worldDrawn);
         gpu::cuts::Frame(worldDrawn);
         gpu::chip_cuts::Frame(worldDrawn);
+        native_copy::Frame(worldDrawn);
 #ifdef MW2_SWITCH
         horizon::ClocksFrame(worldDrawn);
 #endif
