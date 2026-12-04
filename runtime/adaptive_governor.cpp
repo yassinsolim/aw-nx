@@ -24,6 +24,7 @@ void adaptive::Governor::Start(std::vector<uint32_t> steps, bool rate, bool shad
     m_fastest = std::max(fastest, m_steps.empty() ? 0u : m_steps.front());
     m_processorLate = false;
     m_choppy = 0;
+    m_wasOpening = false;
     m_why.clear();
 }
 
@@ -83,6 +84,10 @@ bool adaptive::Governor::Feed(const Measured& window)
     m_sinceShadows = std::min(m_sinceShadows + seconds, kMostRetry);
     m_sinceUp = std::min(m_sinceUp + seconds, kMostRetry);
 
+    // What a level's opening left counted is not the level's: the rate's
+    // count starts again with the first window after it.
+    if (m_wasOpening && !window.opening) m_missed = m_missedFrames = 0;
+    m_wasOpening = window.opening;
     if (window.fps < kMiss * target)
     {
         m_missed += seconds;
@@ -94,7 +99,7 @@ bool adaptive::Governor::Feed(const Measured& window)
             m_missed = m_missedFrames = 0;
             return true;
         }
-        if (!m_rate || m_missed < kDownSeconds) return false;
+        if (!m_rate || m_missed < kDownSeconds || window.opening) return false;
         // Where the chip is what a frame waits for, the scene's pixels go
         // before the rate does; where it is not, they would buy nothing.
         const bool chipLate = ChipLate(window, periodMs);

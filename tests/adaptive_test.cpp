@@ -151,6 +151,27 @@ int main()
         Check(!Run(governor, Window(62, 15.0, 4.0, false, true), 8) && governor.Target() == 120,
               "the ten seconds are in a row");
     }
+    {
+        // A level's opening (the Switch: twenty seconds at 21 over the map
+        // before the player is in it) takes no step, and leaves nothing
+        // counted for the match after it.
+        Governor governor;
+        governor.Start({ 60, 30 }, true, false);
+        adaptive::Measured opening = Window(21, 47.5, 35.7, false, true);
+        opening.opening = true;
+        Check(!Run(governor, opening, 20) && governor.Target() == 60, "twenty slow seconds of a level's opening: no step");
+        Check(!Run(governor, Window(21, 47.5, 35.7, false, true), 8) && governor.Target() == 60,
+              "nor from what the opening left counted: eight seconds after it are not ten");
+        Check(governor.Feed(Window(21, 47.5, 35.7, false, true)) && governor.Target() == 30,
+              "ten seconds of the match itself are: held to 30");
+    }
+    {
+        // The same seconds without the mark are the rule as it was.
+        Governor governor;
+        governor.Start({ 60, 30 }, true, false);
+        Check(Run(governor, Window(21, 47.5, 35.7, false, true), 10) && governor.Target() == 30,
+              "ten slow seconds not marked as an opening: held to 30");
+    }
 
     // ---- and up again ----------------------------------------------------------
     {

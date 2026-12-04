@@ -39,6 +39,11 @@ namespace
     // A line of the log this often, in seconds of play: a run a player
     // ends is killed, and says nothing at its end.
     constexpr double kSayEvery = 60.0;
+#ifdef MW2_SWITCH
+    // A level's opening (adaptive.h): this long from the first window of
+    // play after anything else -- a menu, a load, a movie.
+    constexpr double kOpeningSeconds = 30.0;
+#endif
 
     struct Kept
     {
@@ -52,8 +57,8 @@ namespace
     // The renderer's thread alone, between windows.
     struct Window
     {
-        bool started = false, lastWasWorld = false;
-        Clock::time_point first, began, last;
+        bool started = false, lastWasWorld = false, wasPlay = false;
+        Clock::time_point first, began, last, playFrom;
         uint64_t playNs = 0;
         uint32_t intervals = 0, frames = 0, sinceClock = 0;
         uint64_t busyAtClock = 0, spentAt[report::kTimeCount]{};
@@ -288,7 +293,12 @@ void adaptive::Frame(bool world, const Scene& scene)
                             1e6 / double(w.frames);
         window.sceneWhole = !scene.dynamic || w.deepest == 0;
         window.sceneAtFloor = !scene.dynamic || scene.level + 1 >= scene.levels;
+#ifdef MW2_SWITCH
+        if (!w.wasPlay) w.playFrom = now;
+        window.opening = std::chrono::duration<double>(now - w.playFrom).count() < kOpeningSeconds;
+#endif
     }
+    w.wasPlay = play;
     w.began = now;
     w.playNs = 0;
     w.intervals = w.frames = w.sinceClock = 0;

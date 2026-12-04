@@ -36,6 +36,13 @@ namespace adaptive
         // smallest at the window's end. Both true where it is never drawn
         // smaller: nothing is left to give there and nothing to get back.
         bool sceneWhole = true, sceneAtFloor = true;
+        // The window lies in a level's opening: the view over the map before
+        // the player is in it, with the level still streaming. Slow there is
+        // not what the level will be, so no step down of the rate is taken
+        // on it or on what it left counted (the Switch, where that view
+        // lasts twenty seconds at 21 frames a second and the match after it
+        // runs at 35 to 40; elsewhere it is never set).
+        bool opening = false;
     };
 
     // What a window's frames waited for: nothing (they came at the rate the
@@ -156,6 +163,8 @@ namespace adaptive
         double m_choppy = 0;
         // Seconds in a row under the target, and what they averaged.
         double m_missed = 0, m_missedFrames = 0;
+        // The last window fed was of a level's opening.
+        bool m_wasOpening = false;
         // Seconds in a row with room for the shadows, and for the step up.
         double m_shadowsCalm = 0, m_upCalm = 0;
         // Seconds until each may be tried again, and what a failure costs next.
