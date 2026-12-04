@@ -272,8 +272,17 @@ namespace vk::renderer::detail
                     continue;
                 }
             }
+            // The lookup can itself retire the image it answers with: a texture
+            // found rewritten whose bytes now ask for another image (a player's
+            // replacement in place of the title's own, or the other way:
+            // texture_cache.cpp's Restage) loses its names inside Upload, and
+            // the count of them read afterwards (keep) would match at every
+            // later epoch -- the retired image bound again for good, and the
+            // one due in its place never made. An epoch that moved inside the
+            // lookup makes the answer this draw's alone.
+            const uint64_t asked = vk::textures::Epoch();
             ids[slot] = vk::textures::Upload(fetch, nullptr);
-            keep(ids[slot], 0, ring == nullptr);
+            keep(ids[slot], 0, ring == nullptr && vk::textures::Epoch() == asked);
             // MW2_MARK_EMPTY: the world pass is the multisampled one; the
             // interface and the post chain are not. A texture read from an empty
             // block matters when a draw into the world binds it.
