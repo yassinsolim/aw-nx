@@ -132,4 +132,55 @@ GUEST_HOOK(T_Com_Frame)
     if (took >= 2000) LOGW("title: one turn of its main loop took %lld ms", static_cast<long long>(took));
 }
 
+// Who asks for the server's end, and what the test of sub_82402880 saw.
+namespace
+{
+    bool KillAsked() { return *GuestPtr<uint8_t>(T_DATA_SvKillAsked) != 0; }
+
+    void KillTold(const char* setter, uint32_t from, bool was, PPCContext& ctx, uint8_t* base)
+    {
+        if (was || !KillAsked()) return;
+        const uint32_t word = *GuestPtr<be32>(T_DATA_SvStartState + 748);
+        const uint32_t flag = *GuestPtr<uint8_t>(T_DATA_SvStartState + 740);
+        PPCContext copy = ctx;
+        GUEST_FUNC(T_SV_StartCount)(copy, base);
+        LOGW("server: its end was asked for in sub_%s, called from %08X; the word at +748 is %u, the byte at +740 %u, "
+             "sub_8240EB80 answers %d", setter, from, word, flag, int(copy.r3.s32));
+        platform::PrintBacktrace("who asked for the server's end");
+    }
+}
+
+#define KILL_SETTER(name)                                    \
+    GUEST_HOOK(name)                                         \
+    {                                                        \
+        const bool was = KillAsked();                        \
+        const uint32_t from = uint32_t(ctx.lr);              \
+        GUEST_ORIG(name)(ctx, base);                         \
+        KillTold(MW2_STR(name), from, was, ctx, base);       \
+    }
+KILL_SETTER(T_SV_KillSetter1)
+KILL_SETTER(T_SV_KillSetter2)
+KILL_SETTER(T_SV_KillSetter3)
+KILL_SETTER(T_SV_KillSetter4)
+KILL_SETTER(T_SV_KillSetter5)
+KILL_SETTER(T_SV_KillSetter6)
+KILL_SETTER(T_SV_KillSetter7)
+KILL_SETTER(T_SV_KillSetter8)
+KILL_SETTER(T_SV_KillSetter9)
+KILL_SETTER(T_SV_KillSetter10)
+KILL_SETTER(T_SV_KillSetter11)
+#undef KILL_SETTER
+
+// (): the server's frame; it acts on the request first.
+GUEST_HOOK(T_SV_FrameTop)
+{
+    if (KillAsked())
+    {
+        const uint32_t reason = *GuestPtr<be32>(T_DATA_SvKillReason);
+        LOGW("server: it ends this frame, as asked (reason \"%s\")",
+             reason ? reinterpret_cast<const char*>(base + reason) : "");
+    }
+    GUEST_ORIG(T_SV_FrameTop)(ctx, base);
+}
+
 #endif

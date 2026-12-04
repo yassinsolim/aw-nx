@@ -487,6 +487,29 @@
 #define T_Party_Stop                825E4188
 #define T_Party_SendLeave           825E3E00
 #define T_Com_Frame                 82486A48
+// The host ends its own match: sub_82406320, the top of the server's frame,
+// kills the server (sub_824062B8 -> sub_8240B238, which sends every client
+// "disconnect EXE_DISCONNECTED" through sub_824084A8) when the byte below is
+// set; the word after it is a reason's text or 0. Eleven functions set it
+// (each `li 1; stbx` with the offset 51096); sub_82402880 does when the word
+// at T_DATA_SvStartState + 748 is 5 or more, or when sub_8240EB80() answers
+// 1 or less.
+#define T_SV_FrameTop               82406320
+#define T_DATA_SvKillAsked          0x83F68E18u   // sv (83F5C680) + 0xC798
+#define T_DATA_SvKillReason         0x83F68E1Cu
+#define T_DATA_SvStartState         0x83F9F8D8u
+#define T_SV_StartCount             8240EB80
+#define T_SV_KillSetter1            824023F8
+#define T_SV_KillSetter2            82402880
+#define T_SV_KillSetter3            82402C18
+#define T_SV_KillSetter4            82403320
+#define T_SV_KillSetter5            82405CB0
+#define T_SV_KillSetter6            82411198
+#define T_SV_KillSetter7            824D8BB8
+#define T_SV_KillSetter8            825C5A88
+#define T_SV_KillSetter9            825F8780
+#define T_SV_KillSetter10           825FF0E8
+#define T_SV_KillSetter11           825FF378
 
 // The aim down the sight (weapon_timing.cpp, MW2_TRACE_AIM). Found in the
 // running game and not in the image: the floats of its memory that are 0 from
