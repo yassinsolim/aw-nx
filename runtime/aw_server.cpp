@@ -40,7 +40,7 @@ GUEST_HOOK(T_SV_RegisterDvars)
 #endif
 
 #ifdef T_SV_TellDisconnect
-#include <chrono>
+#include "aw_stale_disconnect.h"
 #include <cstring>
 
 // "Lost connection to host" as a match loads, on the console that hosts it.
@@ -64,21 +64,14 @@ GUEST_HOOK(T_SV_RegisterDvars)
 // from that address is dropped. It is forgotten once it has dropped one, or
 // after a minute: a packet the loopback queue still holds is read at the
 // next load. Another console's host never has that address, so no packet of
-// a host this copy has joined is dropped.
+// a host this copy has joined is dropped. The rules are
+// aw_stale_disconnect.h's (tests/stale_disconnect_test.cpp).
 namespace
 {
-    using StaleClock = std::chrono::steady_clock;
-    constexpr size_t kAddressBytes = 16;
-    constexpr auto kStaleFor = std::chrono::seconds(60);
+    namespace stale = aw::stale_disconnect;
 
     // The title's main thread runs its server and its client: no lock.
-    struct Stale
-    {
-        uint8_t address[kAddressBytes];
-        StaleClock::time_point until;
-        bool waiting = false;
-    };
-    Stale g_stale[4];
+    stale::Table g_stale;
 
     uint32_t OwnClientState(uint32_t localClient)
     {
@@ -89,17 +82,14 @@ namespace
 // (client, its state, reason).
 GUEST_HOOK(T_SV_TellDisconnect)
 {
-    if (ctx.r3.u32 && ctx.r4.u32 != 5 && OwnClientState(0) < 3 &&
-        *GuestPtr<be32>(ctx.r3.u32 + T_SV_CLIENT_ADDRESS) == T_NETADR_LOOPBACK)
+    if (ctx.r3.u32)
     {
-        const auto now = StaleClock::now();
-        for (Stale& stale : g_stale)
+        const uint8_t* address = GuestPtr<uint8_t>(ctx.r3.u32 + T_SV_CLIENT_ADDRESS);
+        if (stale::Unread(ctx.r4.u32, *GuestPtr<be32>(ctx.r3.u32 + T_SV_CLIENT_ADDRESS), OwnClientState(0)))
         {
-            if (stale.waiting && now < stale.until) continue;
-            std::memcpy(stale.address, GuestPtr<uint8_t>(ctx.r3.u32 + T_SV_CLIENT_ADDRESS), kAddressBytes);
-            stale.until = now + kStaleFor;
-            stale.waiting = true;
-            break;
+            stale::Address remembered;
+            std::memcpy(remembered.data(), address, remembered.size());
+            g_stale.Remember(remembered, stale::Clock::now());
         }
     }
     GUEST_ORIG(T_SV_TellDisconnect)(ctx, base);
@@ -108,26 +98,23 @@ GUEST_HOOK(T_SV_TellDisconnect)
 // (local client, from, reason).
 GUEST_HOOK(T_CL_DisconnectPacket)
 {
-    const auto now = StaleClock::now();
     const uint32_t sp = ctx.r1.u32;
-    for (Stale& stale : g_stale)
-    {
-        if (!stale.waiting) continue;
-        if (now >= stale.until) { stale.waiting = false; continue; }
-        if (sp < 0x1000) break;
-        // The two addresses below the stack, for the title's own comparison.
+    // The title's own comparison, with the two addresses below the stack.
+    const auto same = [&](const stale::Address& remembered) {
         const uint32_t from = (sp - 0x100) & ~0xFu;
-        const uint32_t sent = from + kAddressBytes;
+        const uint32_t sent = from + uint32_t(stale::kAddressBytes);
         *GuestPtr<be64>(from) = ctx.r4.u64;
         *GuestPtr<be64>(from + 8) = ctx.r5.u64;
-        std::memcpy(GuestPtr<uint8_t>(sent), stale.address, kAddressBytes);
+        std::memcpy(GuestPtr<uint8_t>(sent), remembered.data(), remembered.size());
         PPCContext compare = ctx;
         compare.r1.u64 = (sp - 0x200) & ~0xFull;
         compare.r3.u64 = from;
         compare.r4.u64 = sent;
         GUEST_FUNC(T_NET_CompareAdr)(compare, base);
-        if (compare.r3.u32 != 0) continue;
-        stale.waiting = false;
+        return compare.r3.u32 == 0;
+    };
+    if (sp >= 0x1000 && g_stale.Take(same, stale::Clock::now()))
+    {
         LOGI("client: a lobby that was shut down while it loaded told its player to go; the packet came now (\"%s\", "
              "this player in state %u) and is not the match's: dropped",
              ctx.r6.u32 ? reinterpret_cast<const char*>(base + ctx.r6.u32) : "", OwnClientState(ctx.r3.u32));

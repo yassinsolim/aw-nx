@@ -482,7 +482,6 @@
 #define T_DATA_ClientState          0x82B7B5F0u
 #define T_CLIENT_STATE_STRIDE       568u
 #define T_SV_CLIENT_ADDRESS         0x28u
-#define T_NETADR_LOOPBACK           2u
 
 // The aim down the sight (weapon_timing.cpp, MW2_TRACE_AIM). Found in the
 // running game and not in the image: the floats of its memory that are 0 from
