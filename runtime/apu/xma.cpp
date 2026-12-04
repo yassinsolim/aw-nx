@@ -30,6 +30,7 @@ extern "C" {
 #include <array>
 #include <atomic>
 #include <cstdlib>
+#include <chrono>
 #include <cstring>
 #include <mutex>
 
@@ -75,6 +76,25 @@ namespace
     // Errors are per frame and a broken stream repeats them; keep the first few.
     std::atomic<uint32_t> g_errors{ 0 };
 #define XMAERR(...) do { if (g_errors++ < 20) LOGW("xma: " __VA_ARGS__); } while (false)
+
+    // What the decoder took of the thread that kicked it, the title's sound
+    // thread, which runs above every other: opening a codec, which a context
+    // does again whenever its next voice has another rate or channel count
+    // (FFmpeg then computes the tables of every transform size anew), and
+    // decoding the frames. Nanoseconds; said at the run's end.
+    std::atomic<uint64_t> g_opens{ 0 }, g_openNs{ 0 }, g_decodeNs{ 0 };
+    struct Timed
+    {
+        std::atomic<uint64_t>& into;
+        const std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+        explicit Timed(std::atomic<uint64_t>& total) : into(total) {}
+        ~Timed()
+        {
+            into.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                        std::chrono::steady_clock::now() - began).count()),
+                           std::memory_order_relaxed);
+        }
+    };
 
     // ---- the context block --------------------------------------------------
     // Big-endian dwords in guest memory; swapped whole so the bitfields apply.
@@ -615,6 +635,8 @@ namespace
             const int channels = stereo ? 2 : 1;
             if (av_ && av_->sample_rate == sampleRate && av_->ch_layout.nb_channels == channels)
                 return true;
+            const Timed timed(g_openNs);
+            g_opens.fetch_add(1, std::memory_order_relaxed);
             avcodec_free_context(&av_);
             av_ = avcodec_alloc_context3(codec_);
             if (!av_) return false;
@@ -640,6 +662,7 @@ namespace
 
         bool DecodePacket()
         {
+            const Timed timed(g_decodeNs);
             int ret = avcodec_send_packet(av_, packet_);
             if (ret < 0)
             {
@@ -1015,4 +1038,10 @@ void apu::xma::Report()
     LOGI("xma: %u kicks, %u locks, %u clears, %u lock-all stores; %llu frames decoded on %u contexts (peak %u allocated); %u errors",
          g_kicks.load(), g_locks.load(), g_clears.load(), g_lockAllStores.load(),
          (unsigned long long)frames, used, g_peakAllocated, g_errors.load());
+    const uint64_t opens = g_opens.load(), openNs = g_openNs.load(), decodeNs = g_decodeNs.load();
+    LOGI("xma: on the threads that kicked it, decoding took %llu ms (%.0f us a frame) and opening a codec %llu ms:"
+         " %llu opens, %.2f ms each, one whenever a context's next voice has another rate or channel count",
+         (unsigned long long)(decodeNs / 1000000), frames ? double(decodeNs) / 1e3 / double(frames) : 0.0,
+         (unsigned long long)(openNs / 1000000), (unsigned long long)opens,
+         opens ? double(openNs) / 1e6 / double(opens) : 0.0);
 }

@@ -126,15 +126,18 @@ namespace
     // moment the question takes -- one priority above the runtime's threads
     // for those moments, or on the ring consumer's core it would stand
     // behind the consumer until that waited, and behind one that never
-    // does this thread's stall report would never come. Each registered
-    // thread's time is asked by its handle, and its priority with it. What
-    // is neither idle nor a registered thread's went to another program,
-    // which on core 3 is the system, or to a thread of the driver's.
+    // does this thread's stall report would never come. Each thread's time
+    // is asked by its handle, core by core, and a registered one's priority
+    // with it; the threads the process made that nobody registered (the
+    // driver's, the network's, the timers') are summed as its unnamed ones
+    // (horizon::CreatedThreads). What is then neither idle nor a thread of
+    // this process went to another program, and the figures in brackets say
+    // on which core: the system's programs keep to core 3.
     struct CoreShares
     {
         u64 idle[4]{}, idleAt[4]{};
         bool idleRead[4]{};
-        std::map<Handle, u64> ticks;
+        std::map<Handle, std::array<u64, 5>> ticks;   // on each core, then on all of them
         u64 ticksAt = 0;
 
         void Line()
@@ -148,7 +151,7 @@ namespace
             svcSetThreadPriority(CUR_THREAD_HANDLE, std::min<s32>(own, 0x2B));
             char cores[64] = "";
             int length = 0;
-            double busy = 0;     // of the cores read, in % of one core
+            double busy[4]{};    // of each core read, in % of it
             bool whole = true;   // every core the process has was read now and the last time
             for (int core = 0; core < 4; core++)
             {
@@ -161,7 +164,7 @@ namespace
                 {
                     const double share =
                         std::min(100.0, 100.0 * double(now - idle[core]) / double(at - idleAt[core]));
-                    busy += 100.0 - share;
+                    busy[core] = 100.0 - share;
                     length += std::snprintf(cores + length, sizeof cores - size_t(length), " %.0f", share);
                 }
                 else
@@ -175,26 +178,51 @@ namespace
             svcSetThreadCoreMask(CUR_THREAD_HANDLE, ideal, u32(mask));
             svcSetThreadPriority(CUR_THREAD_HANDLE, own);
 
-            std::vector<Registered> threads;
+            // The registered threads by name, then every other the process made.
+            struct Asked { Handle handle; const char* name; };
+            std::vector<Asked> threads;
             {
                 std::lock_guard g(g_threadsLock);
-                threads.assign(g_handles.begin(), g_handles.end());
+                for (const Registered& thread : g_handles) threads.push_back({ thread.handle, thread.name });
             }
+            std::vector<uint32_t> created;
+            horizon::CreatedThreads(created);
+            for (const uint32_t handle : created)
+                if (std::none_of(threads.begin(), threads.end(), [&](const Asked& t) { return t.handle == handle; }))
+                    threads.push_back({ Handle(handle), nullptr });
+
             const u64 at = armGetSystemTick();
             const double span = ticksAt && at > ticksAt ? double(at - ticksAt) : 0.0;
             struct Share { double percent; const char* name; s32 priority; };
             std::vector<Share> shares;
-            double all = 0;
-            std::map<Handle, u64> read;
-            for (const Registered& thread : threads)
+            double all = 0, unnamed = 0, ours[4]{}, unnamedOn[4]{};
+            // A kernel that keeps a thread's time by core says so here: Atmosphere's
+            // answers nothing for one core, and the brackets are then left out.
+            bool byCore = false;
+            std::map<Handle, std::array<u64, 5>> read;
+            for (const Asked& thread : threads)
             {
-                u64 now = 0;
-                if (R_FAILED(svcGetInfo(&now, InfoType_ThreadTickCount, thread.handle, ~0ull))) continue;
+                std::array<u64, 5> now{};
+                if (R_FAILED(svcGetInfo(&now[4], InfoType_ThreadTickCount, thread.handle, ~0ull)))
+                    continue;   // ended, and its handle closed
+                for (size_t core = 0; core < 4; core++)
+                    if (R_FAILED(svcGetInfo(&now[core], InfoType_ThreadTickCount, thread.handle, u64(core))))
+                        now[core] = 0;
                 read[thread.handle] = now;
                 const auto before = ticks.find(thread.handle);
-                if (span <= 0 || before == ticks.end() || now < before->second) continue;
-                const double percent = 100.0 * double(now - before->second) / span;
+                // A handle's number given to a newer thread counts from nothing.
+                if (span <= 0 || before == ticks.end() || before->second[4] > now[4]) continue;
+                const double percent = 100.0 * double(now[4] - before->second[4]) / span;
+                for (size_t core = 0; core < 4; core++)
+                {
+                    if (now[core] <= before->second[core]) continue;
+                    const double on = 100.0 * double(now[core] - before->second[core]) / span;
+                    byCore = true;
+                    ours[core] += on;
+                    if (!thread.name) unnamedOn[core] += on;
+                }
                 all += percent;
+                if (!thread.name) { unnamed += percent; continue; }
                 if (percent < 2.0) continue;
                 s32 priority = -1;
                 svcGetThreadPriority(&priority, thread.handle);
@@ -215,11 +243,21 @@ namespace
                               shares[i].percent, unsigned(shares[i].priority));
                 list += one;
             }
-            char others[64] = "";
-            if (whole) std::snprintf(others, sizeof others, "; other programs %.0f", std::max(0.0, busy - all));
+            const double others = std::max(0.0, busy[0] + busy[1] + busy[2] + busy[3] - all);
+            char each[64] = "", rest[224] = "";
+            if (byCore)
+                std::snprintf(each, sizeof each, " (%.0f %.0f %.0f %.0f on each)", ours[0], ours[1], ours[2], ours[3]);
+            if (whole && byCore)
+                std::snprintf(rest, sizeof rest, "; its unnamed threads %.0f (%.0f %.0f %.0f %.0f); other programs"
+                              " %.0f (%.0f %.0f %.0f %.0f)",
+                              unnamed, unnamedOn[0], unnamedOn[1], unnamedOn[2], unnamedOn[3], others,
+                              std::max(0.0, busy[0] - ours[0]), std::max(0.0, busy[1] - ours[1]),
+                              std::max(0.0, busy[2] - ours[2]), std::max(0.0, busy[3] - ours[3]));
+            else if (whole)
+                std::snprintf(rest, sizeof rest, "; its unnamed threads %.0f; other programs %.0f", unnamed, others);
             std::fprintf(stderr, "%s[i] cores: idle%s%% of the time over %.1f s; this game's threads %.0f%% of a"
-                         " core: %s%s\n",
-                         mw2log::Stamp(), cores, span / double(armGetSystemTickFreq()), all, list.c_str(), others);
+                         " core%s: %s%s\n",
+                         mw2log::Stamp(), cores, span / double(armGetSystemTickFreq()), all, each, list.c_str(), rest);
         }
     };
 
