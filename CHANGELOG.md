@@ -51,8 +51,32 @@ port's changes, which this fork shares its runtime with, are in
     already fill that core; it stays off
     ([docs/runtime.md](docs/runtime.md#the-switchs-cores)).
   - The sound is a third of a core at the highest priority: the log's `xma:`
-    line now says what decoding took of the thread that kicks it, and what
-    opening codecs did.
+    line now says what decoding took of the thread that kicks it, what
+    converting its frames did and what opening codecs did.
+  - **The XMA decoder is sized for XMA.** The fetched decoder sized every
+    codec for WMA Pro at its largest (eight channels, blocks of 8,192
+    samples), and the game holds a codec for every decoder context it has
+    used, 50 to 74 in a match: 0.65 MB each, and 3.1 to 3.6 ms of the sound's
+    thread at each of the three opens a second. Compiled for XMA's 512
+    samples and two channels (`MW2_XMA_SIZES`, a build option, on) a codec
+    holds a tenth of that, some 30 to 44 MB of heap back in a match, and
+    opens in a sixth of the time on a PC. A PC match's 159,675 frames,
+    recorded as the fetched decoder decoded them, decode to the same samples
+    ([docs/audio.md](docs/audio.md#xma-decoder-apuxmacpp)). Not run on a
+    console yet.
+  - The decoder's samples are converted to the title's eight at a time on
+    the Switch, bit for bit what the old loop gives (held against it on an
+    aarch64 machine through `qemu`); `MW2_XMA_VECTOR=0` is the old loop.
+  - `MW2_NATIVE_COPY=1`: the title's own `memcpy`, a tenth of a thread over
+    the game's threads in a match by the console's profile, is made by the
+    Switch's own wherever the two ranges share no byte, and the pages it
+    writes are marked for the renderer as the title's stores mark them. On a
+    PC every copy of a match was held against the host's
+    (`MW2_NATIVE_COPY=verify`): none of 85.6 million differed in title update
+    17's multiplayer, of 49.5 million in the disc's, of 34.3 million in the
+    campaign's first level. Off until a console has measured it
+    (`MW2_NATIVE_COPY_TURN=<frames>` takes turns inside one run). No memory
+    ([docs/runtime.md](docs/runtime.md#hooking-guest-functions)).
   - **Nintendo's highest clocks and the overclock are not asked for on a low
     battery**: under 30% without a charger that gives enough the game keeps
     the console's own clocks, and gives back the ones it holds when a run
