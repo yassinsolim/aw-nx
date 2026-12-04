@@ -11,6 +11,9 @@
 #include "../../hang_marks.h"
 #include "../../pacing_trace.h"
 #include "../../report.h"
+#ifdef MW2_SWITCH
+#include "../../switch/horizon.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -609,6 +612,9 @@ namespace vk::renderer::detail
         EarlyZFrame(worldDrawn);
         gpu::cuts::Frame(worldDrawn);
         gpu::chip_cuts::Frame(worldDrawn);
+#ifdef MW2_SWITCH
+        horizon::ClocksFrame(worldDrawn);
+#endif
         adaptive::Frame(worldDrawn, SceneNow());
         SetCutsceneActive(!worldDrawn);
         if (worldDrawn)

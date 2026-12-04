@@ -93,6 +93,19 @@ namespace clocks
         return choice == Choice::Overclock ? kRows[module].overclockHz : kRows[module].maxHz;
     }
 
+    // The battery's guard. Nintendo's highest and the overclock take more
+    // than a weak charger gives: on the port's earlier line a console went
+    // off seconds after an overclock was asked for on a hub's 2.5 W port,
+    // ninety minutes of runs in (30 November 2026). So with the battery
+    // under kGuardPercent and no charger that gives enough, the game asks
+    // for no clock, and gives back those it holds when a run comes to that.
+    // `known` false, where the charge could not be read, guards nothing.
+    constexpr uint32_t kGuardPercent = 30;
+    inline bool Guarded(Choice choice, bool known, uint32_t batteryPercent, bool chargerEnough)
+    {
+        return choice != Choice::Console && known && batteryPercent < kGuardPercent && !chargerEnough;
+    }
+
     // A clock the game set through clkrst. The system puts its own rate back
     // after sleep and when the console is docked or taken out, and its rates
     // differ between the two modes (the memory 1331.2 MHz in the hand and
