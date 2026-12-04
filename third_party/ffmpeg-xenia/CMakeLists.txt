@@ -191,6 +191,49 @@ if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|i[3-6]86)$")
     set(MW2_FFMPEG_PORTABLE ON)
 endif()
 
+# The decoder at XMA's own sizes. wmaprodec.c sizes every codec for WMA Pro at
+# its largest, eight channels and blocks of 8,192 samples: an open codec holds
+# 0.65 MB, and opening one computes the tables of eight transform sizes (3 ms
+# on a Switch, on the title's sound thread, three times a second in a match).
+# The one codec used here is "xmaframes": frames of 512 samples of one or two
+# channels. With the two constants below a codec holds a tenth of that (53 to
+# 68 KB) and opens in a sixth of the time on a PC, and every frame decodes to
+# the same samples (docs/audio.md has the figures and how they were checked).
+# A title holds a codec for each decoder context it has used: fifty to
+# seventy-four in a match of Advanced Warfare.
+#
+# The fetched file is left as it is; the copy compiled is written beside the
+# objects. MW2_XMA_SIZES=OFF compiles the file as fetched. The library's WMA
+# Pro codec, which nothing here opens, is sized by the same constants.
+option(MW2_XMA_SIZES "The XMA decoder sized for XMA's frames, not WMA Pro's largest" ON)
+if(MW2_XMA_SIZES)
+    function(mw2_xma_size text from to)
+        string(FIND "${${text}}" "#define ${from} " at)
+        if(at EQUAL -1)
+            message(FATAL_ERROR "wmaprodec.c no longer has '#define ${from}': look at the fetched decoder"
+                                " again, or configure with -DMW2_XMA_SIZES=OFF")
+        endif()
+        string(REPLACE "#define ${from} " "#define ${to} " sized "${${text}}")
+        set(${text} "${sized}" PARENT_SCOPE)
+    endfunction()
+    file(READ "${FFMPEG_SRC}/libavcodec/wmaprodec.c" MW2_WMAPRO)
+    mw2_xma_size(MW2_WMAPRO "WMAPRO_MAX_CHANNELS    8" "WMAPRO_MAX_CHANNELS    2")
+    mw2_xma_size(MW2_WMAPRO "WMAPRO_BLOCK_MAX_BITS 13" "WMAPRO_BLOCK_MAX_BITS  9")
+    # Written only when it differs, so that configuring again compiles nothing
+    # (a Windows host writes the lines' ends its own way: read back as written).
+    set(MW2_WMAPRO_XMA "${CMAKE_CURRENT_BINARY_DIR}/wmaprodec_xma.c")
+    set(MW2_WMAPRO_WRITTEN "")
+    if(EXISTS "${MW2_WMAPRO_XMA}")
+        file(READ "${MW2_WMAPRO_XMA}" MW2_WMAPRO_WRITTEN)
+        string(REPLACE "\r\n" "\n" MW2_WMAPRO_WRITTEN "${MW2_WMAPRO_WRITTEN}")
+    endif()
+    if(NOT MW2_WMAPRO_WRITTEN STREQUAL MW2_WMAPRO)
+        file(WRITE "${MW2_WMAPRO_XMA}" "${MW2_WMAPRO}")
+    endif()
+    list(TRANSFORM FFMPEG_SOURCES REPLACE "^.*/libavcodec/wmaprodec\\.c$" "${MW2_WMAPRO_XMA}")
+    message(STATUS "XMA decoder: sized for XMA (512 samples, two channels)")
+endif()
+
 add_library(ffmpeg_xma STATIC ${FFMPEG_SOURCES})
 
 if(MW2_FFMPEG_PORTABLE)

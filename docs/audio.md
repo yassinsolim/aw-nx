@@ -186,17 +186,49 @@ subset in `third_party/ffmpeg-xenia/`, with Xenia's hand-written `config.h`.
 Stock FFmpeg has only a packet-level XMA2 decoder, which cannot follow the
 frame-precise bit offsets and loop points a context works in.
 
+**Sized for XMA.** The fetched decoder (`wmaprodec.c`) sizes every codec for
+WMA Pro at its largest: eight channels and blocks of 8,192 samples. An open
+codec then holds 630 to 666 KB, and opening one computes the tables of eight
+transform sizes. A context opens a codec again whenever its next voice has
+another rate or channel count -- three times a second in a match with six
+bots, 3.1 to 3.6 ms each on the Switch, on the title's sound thread (the logs
+of 4 December 2026) -- and keeps the one it has, so a match holds 50 to 74 of
+them. The build compiles a copy of the file with two constants changed
+(`third_party/ffmpeg-xenia/CMakeLists.txt`, `MW2_XMA_SIZES`, on): two channels
+and blocks of 512 samples, which is all an XMA frame can be. A codec then
+holds 53 to 68 KB and opens in 0.04 ms on a PC where it took 0.25. The samples
+are the same: a PC match's 159,675 packets on 52 contexts were recorded as the
+fetched decoder decoded them, each with a signature of its frame's samples,
+and decoded again by the sized one, every context opening and flushing its
+codec where the run did: every signature the same. No console has run it.
+
+**The samples** go from the decoder's floats to the title's 16-bit big-endian
+ones eight at a time on the Switch (`apu/xma_convert.h`), bit for bit what the
+loop before it gives: `tests/xma_convert_test.cpp` holds the two against each
+other on an aarch64 machine (`qemu-aarch64` on a PC: 60,024 frames of noise,
+of the values at the clamps' edges, of infinities and NaNs).
+`MW2_XMA_VECTOR=0` is the loop as it was.
+
+**Between voices** a context's codec is not reset: this codec has no flush of
+its own, so `avcodec_flush_buffers` leaves in it the second half of the last
+frame it decoded, and the next voice of the same rate and channel count in
+that context has those 256 samples added into its first frame. A context
+whose next voice has another rate or channel count opens a codec anew and
+starts clean. Left as it is.
+
 ## Diagnostics
 
 The end-of-run report (diagnostic builds) gives, for the driver, callbacks,
 frames submitted, drops, early pumps and whether the device is open; for the
 decoder, kicks, locks, clears, frames decoded, the contexts used and the peak
-allocated, and errors.
+allocated, errors, and what decoding, converting the frames and opening
+codecs took of the threads that kicked it.
 
 | switch | effect |
 |---|---|
 | `MW2_NO_AUDIO=1` | no playback device |
 | `MW2_TRACE_XMA=1` | every kick with its buffers, and FFmpeg's log |
+| `MW2_XMA_VECTOR=0` | the frames' samples converted one at a time, as before December 2026 |
 
 To check the output without listening, record the sink's monitor while the game
 runs:
