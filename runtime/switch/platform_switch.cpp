@@ -233,9 +233,25 @@ void platform::PrintBacktrace(const char* why)
     std::fflush(stderr);
 }
 
-// No thread clocks the report could read across threads, and no load figures.
-uintptr_t platform::ThreadClock() { return 0; }
-bool platform::ThreadTime(uintptr_t, uint64_t&) { return false; }
+// A thread's processor time is the kernel's, asked by the thread's handle
+// (svcGetInfo), which any thread of the process may do: the handle is the
+// clock. It is over every core (-1), in the system counter's ticks. Once the
+// thread has ended the kernel no longer knows the handle, which is
+// ThreadTime's false. The call's number changed with 13.0.0.
+uintptr_t platform::ThreadClock() { return uintptr_t(threadGetCurHandle()); }
+bool platform::ThreadTime(uintptr_t clock, uint64_t& nanoseconds)
+{
+    if (!clock) return false;
+    u64 ticks = 0;
+    if (R_FAILED(svcGetInfo(&ticks, InfoType_ThreadTickCount, Handle(clock), UINT64_MAX)) &&
+        R_FAILED(svcGetInfo(&ticks, InfoType_ThreadTickCountDeprecated, Handle(clock), UINT64_MAX)))
+        return false;
+    nanoseconds = armTicksToNs(ticks);
+    return true;
+}
+// The kernel says a core's idle time only to a thread running on that core,
+// and no process's time: no load figures, so the report gives the threads'
+// shares alone (report.cpp).
 bool platform::ThreadReadyTime(uint32_t, uint64_t&) { return false; }
 bool platform::ProcessorLoad(Load&) { return false; }
 
