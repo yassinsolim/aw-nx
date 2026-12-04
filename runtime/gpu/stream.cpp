@@ -27,6 +27,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <intrin.h>
+#elif defined(MW2_SWITCH)
+#include "../platform.h"
+#include <switch.h>
 #else
 #include <sched.h>
 #include <time.h>
@@ -358,6 +361,12 @@ namespace
         ULONG64 cycles = 0;
         QueryThreadCycleTime(GetCurrentThread(), &cycles);
         return uint64_t(double(cycles) * g_nanosecondsACycle);
+#elif defined(MW2_SWITCH)
+        // Horizon has no clock of a thread's own time; the kernel's count
+        // of the thread's ticks is it (platform_switch.cpp).
+        uint64_t nanoseconds = 0;
+        platform::ThreadTime(platform::ThreadClock(), nanoseconds);
+        return nanoseconds;
 #else
         timespec cpu{};
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu);
@@ -383,6 +392,8 @@ namespace
     {
 #ifdef _WIN32
         const bool held = SetThreadAffinityMask(GetCurrentThread(), DWORD_PTR(1) << processor) != 0;
+#elif defined(MW2_SWITCH)
+        const bool held = R_SUCCEEDED(svcSetThreadCoreMask(CUR_THREAD_HANDLE, s32(processor), 1u << processor));
 #else
         cpu_set_t set;
         CPU_ZERO(&set);
