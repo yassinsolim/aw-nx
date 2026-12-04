@@ -462,6 +462,24 @@
 #define T_DATA_SvConnectTimeoutDvar 0x83D48734u
 #define T_DVAR_INTEGER              12u
 
+// A lobby's last word to a player it was still loading (aw_server.cpp). The
+// lobby behind the menus is a level of its own (mp_vlobby_room) on a server
+// of its own. The server's shutdown, sub_8240B238, tells every player above
+// state 1 to go through sub_8240ED38(client, its state, reason): one in the
+// level (state 5) by a command in its stream, one still connecting by a
+// packet of its own, "disconnect <reason>", to the address at client + 0x28
+// (16 bytes). sub_82600D98(local client, from (16 bytes in r4 and r5),
+// reason) is the client's end of that packet: nothing while the client's
+// state (568 bytes a local client from 82B7B580, the word at +112) is below
+// 3, and only from its server's address, which sub_82479F58(a, b) compares:
+// 0 when they are the same.
+#define T_SV_TellDisconnect         8240ED38
+#define T_CL_DisconnectPacket       82600D98
+#define T_NET_CompareAdr            82479F58
+#define T_DATA_ClientState          0x82B7B5F0u
+#define T_CLIENT_STATE_STRIDE       568u
+#define T_SV_CLIENT_ADDRESS         0x28u
+
 // The aim down the sight (weapon_timing.cpp, MW2_TRACE_AIM). Found in the
 // running game and not in the image: the floats of its memory that are 0 from
 // the hip and 1 at the sight, twice over, and of those the one that climbs by
