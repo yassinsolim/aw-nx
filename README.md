@@ -189,6 +189,11 @@ The original 2017 console tops out at Nintendo's highest.
 - **Rarely the game closes with a graphics error** (about once in three hours
   of play in testing; the log says "the Vulkan device was lost"). Start it
   again; if it happens to you often, [report it](#reporting-a-problem).
+- **Opening the Tesla overlay menu while the game runs** (L + D-pad down +
+  right stick click unless you changed it) can end on Atmosphère's error
+  screen (2168-0002, program 420000000007E51A), which needs the POWER button;
+  progress since the last save is lost. The fault is in the overlay menu's
+  own process, not in the game.
 
 ## Map packs and Exo Zombies
 

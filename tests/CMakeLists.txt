@@ -204,6 +204,16 @@ add_executable(heap-zone-test
 target_include_directories(heap-zone-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME heap-zone COMMAND heap-zone-test)
 
+# ---- a dead lobby's disconnect packet ---------------------------------------
+# Advanced Warfare's disc multiplayer (runtime/aw_stale_disconnect.h): which of
+# the packets its server sends nobody reads, that such a packet's address
+# answers for one arriving packet and no more, and for a minute at most. The
+# fault itself needs the title; the rules do not.
+add_executable(stale-disconnect-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/stale_disconnect_test.cpp")
+target_include_directories(stale-disconnect-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME stale-disconnect COMMAND stale-disconnect-test)
+
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
@@ -223,4 +233,5 @@ if(WIN32)
     target_link_options(pipeline-cache-test PRIVATE -static)
     target_link_options(clock-choice-test PRIVATE -static)
     target_link_options(heap-zone-test PRIVATE -static)
+    target_link_options(stale-disconnect-test PRIVATE -static)
 endif()

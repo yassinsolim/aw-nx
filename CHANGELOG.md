@@ -7,6 +7,19 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **Advanced Warfare's disc multiplayer: "Lost connection to host" as the next
+  match loads, on the console that hosts it.** Back from a match the lobby's
+  menu is up before the lobby's own level (the room behind it, a level on a
+  server of its own). Start Game in those seconds shut that server down while
+  its player was still connecting, the server told the player to go by a
+  packet nobody read, and the client read it in the match's load and took it
+  for the match's server: the notice, and the menus again. The lobby's level
+  is up 8 to 20 seconds after a match on the Switch, and three maps in a row
+  with Start Game pressed some seven seconds after the report did it at the
+  third every time (3 Dec, eight launches, one of them a build of the commit
+  before `switch-evening`). The packet of a lobby that was shut down while it
+  loaded is now dropped when it arrives (`runtime/aw_server.cpp`).
+
 - **An evening of maps in one launch no longer runs the Switch's memory into
   pieces.** Seven maps into one launch 400 MB of the heap were free in no piece
   over 2 MB, and 99 texture uploads found no room (3 Dec). A census of the heap
@@ -169,6 +182,16 @@ port's changes, which this fork shares its runtime with, are in
   The disc's multiplayer (`awmp.nro`) is unchanged. **To get it**, `git pull`
   and build `awmp17.nro` again (the runtime only: the recompiled code is kept),
   then copy it over the one in `sdmc:/aw-nx/bin/`.
+
+Known: opening the Tesla overlay menu (L + D-pad down + right stick click by
+default) while the game runs can end on Atmosphère's error screen, 2168-0002
+with program 420000000007E51A, which needs the POWER button. Seen once, in a
+match (3 Dec): Atmosphère's report names the menu's own process (`ovlloader`,
+module Tesla-Menu), a read through a bad pointer as one of its threads ended,
+and the game had 684 MB of its heap free four seconds before; the console
+already held a report of the same fault at the same address from an earlier
+date. Not the game's memory; whether the game running makes it likelier is
+not known.
 
 ## 0.3.0
 
