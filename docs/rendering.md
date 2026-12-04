@@ -1653,9 +1653,10 @@ A frame is the title's draws and what the renderer puts between them: the
 clears, the copies, the display's colour table. On a PC those are a seventh
 of the chip's frame in a match (the pass table of `MW2_TIME_PASSES`: the
 scene's nine passes 77%, the frame with the interface 5%, clears, resolves and
-copies 14%); what they are on the Switch's chip, where a frame is 21 to 54 ms,
-no run has said yet. Two of them are not needed, and `MW2_CHIP_CUTS` leaves
-them out (4 December 2026; off until a console has drawn them):
+copies 14%); on the Switch's chip, where a frame is 21 to 54 ms, about 10 ms
+lie outside the scene's passes. Two of them are not needed, and
+`MW2_CHIP_CUTS` leaves them out (4 December 2026; the Switch build's default
+since a console drew them, below):
 
 - **A depth target is cleared once something was drawn into it.** The title
   clears every depth surface above a base before each pass, and a target
@@ -1684,9 +1685,21 @@ The same frames, on the PC: the 600 replayed frames of Ascend sign the same
 with neither, with each, with both, and with both and none in turn every
 seven frames (`MW2_CHIP_CUTS_TURN`); the log's `renderer: the title's clears
 of a depth target` and `display:` lines say how many clears were left out and
-that every frame took the one pass. Not seen on NVK: the first console run is
-to look at the picture before it times anything. Memory: one compute pipeline
-and three descriptor sets more with `table`, nothing with `depth`.
+that every frame took the one pass. Memory: one compute pipeline and three
+descriptor sets more with `table`, nothing with `depth`.
+
+On the console (4 December 2026, both and none in turn inside one launch,
+`MW2_CHIP_CUTS_TURN`): the picture is the same in the looks of both arms on
+Retreat, on Ascend and in Exo Zombies (20 looks with them, 8 without), no
+pipeline was refused, and the chip's frame is shorter by 0.9 ms on Retreat
+with six bots (21.1 against 21.9 at equal indices), 0.8 in its lobby, 2.6 on
+Ascend, 0.9 on a frame of Induction the title held still (56.3 against 57.3,
+four turns of each within 0.1 ms), 1.0 in Recovery (40.0 frames a second
+against 37.7) and 0.3 to 5.7 in four Exo Zombies matches; 7.9 MB of depth a
+frame is not cleared in a match and 11.3 in Exo Zombies. The Switch build
+takes both unless `MW2_CHIP_CUTS=0` says otherwise
+(`horizon::ApplyDefaults`); a build for anything else takes neither until a
+device of its kind has drawn them.
 
 What is not cut, and why the campaign's first level is 54 ms: the chip's time
 there follows the indices drawn (11.5 ms and 6.0 ms more for each megabyte of

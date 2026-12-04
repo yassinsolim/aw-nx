@@ -21,6 +21,13 @@ port's changes, which this fork shares its runtime with, are in
     width while the chip is late (52, 46 or 40): a softer picture for more
     frames, a player's choice. `MW2_SCENE_SHARE=46,600,58` compares two
     steps in one run.
+    On the console (4 December 2026, two shares in turn inside one launch):
+    at 46% the campaign's Recovery runs 40.4 frames a second against 37.5
+    and Induction's heaviest view 18.0 against 17.0; a match on Retreat or
+    Ascend gains nothing; at 40% Exo Zombies gains one to two. The picture
+    is plainly softer, so it is a choice, and the campaign's alone: the
+    launcher's **Campaign picture** row (Sharper by default; Softer is
+    `MW2_CAMPAIGN_SCENE_FLOOR=46`, which the multiplayer does not read).
   - The renderer's thread does less for each draw: larger tables in front of
     the maps a draw asks, a texture bound again without being looked up, the
     texture cache asking only the images at a range of memory (the Android
@@ -58,13 +65,22 @@ port's changes, which this fork shares its runtime with, are in
     to 30). It still holds a match to 30 once ten seconds of play run under
     34, and the Switch has no way back up from there at its own clocks, so
     it is not a launcher choice: the launcher's 30 is the same hold.
+    A 40 step (`MW2_FPS_STEPS=60,40,30`) was held for 18 seconds of a match
+    on Ascend and then went to 30 for the rest: 27 frames a second against
+    34 to 41 without Auto.
   - `MW2_CHIP_CUTS=all` leaves out two things the graphics chip was asked
     for every frame: the title's clear of a depth target nothing was written
     into since the last (three of a match's four clears a frame, 6.9 of
     9.3 MB), and the copy of the frame before the display's colour table,
     which now reads the frame itself. The PC's replay signs every frame the
-    same with them, without, and in turn (`MW2_CHIP_CUTS_TURN`). Off until
-    a console has drawn them
+    same with them, without, and in turn (`MW2_CHIP_CUTS_TURN`). On the
+    console, both and none in turn inside one launch (4 December 2026): the
+    same picture in every look, and the chip's frame 0.9 ms shorter on
+    Retreat with six bots, 0.8 in its lobby, 2.6 on Ascend, 0.9 on a frame
+    of the campaign held still (56.3 ms against 57.3), 1.0 in Recovery (40.0
+    frames a second against 37.7) and 0.3 to 5.7 in four Exo Zombies
+    matches. So the Switch build takes both by default; `MW2_CHIP_CUTS=0`
+    is the frame as it was
     ([docs/rendering.md](docs/rendering.md#what-the-chip-is-asked-for-besides-the-draws)).
   - The command stream can be recorded and played back without the game
     (`MW2_RECORD_STREAM`, `MW2_REPLAY_STREAM`) and every frame's pixels

@@ -456,6 +456,11 @@ namespace
                   "and distant models simpler, nearer 60 frames a second. Full quality keeps every pixel, shadow "
                   "and mesh, at 40 to 45 in a match.",
                   { { "", "Adaptive" }, { "0", "Full quality" } }, "" },
+                { "MW2_CAMPAIGN_SCENE_FLOOR", "Campaign picture",
+                  "With Adaptive graphics: how small the campaign's scene may be drawn while the console is "
+                  "behind. Softer gives one to three frames a second more in its heavier levels, for a plainly "
+                  "softer picture. Multiplayer and Exo Zombies gain nothing from it and keep Sharper.",
+                  { { "", "Sharper" }, { "46", "Softer, more frames" } }, "" },
                 { "MW2_CLOCKS", "Clocks",
                   "Console's own (the default): the game changes no clock. The CPU stays at 1020 MHz, the graphics "
                   "chip and memory at the console's own rates in the hand or docked, and sys-clk or Horizon-OC keep "
