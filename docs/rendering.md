@@ -1647,6 +1647,59 @@ here still walks the spans rather than the images, so it flatters the old
 code a little. Memory: about 1 MB more for good (0.35 MB of tables in the
 program's data, the buckets' 0.5 MB, 28 bytes an image slot).
 
+### What the chip is asked for besides the draws
+
+A frame is the title's draws and what the renderer puts between them: the
+clears, the copies, the display's colour table. On a PC those are a seventh
+of the chip's frame in a match (the pass table of `MW2_TIME_PASSES`: the
+scene's nine passes 77%, the frame with the interface 5%, clears, resolves and
+copies 14%); what they are on the Switch's chip, where a frame is 21 to 54 ms,
+no run has said yet. Two of them are not needed, and `MW2_CHIP_CUTS` leaves
+them out (4 December 2026; off until a console has drawn them):
+
+- **A depth target is cleared once something was drawn into it.** The title
+  clears every depth surface above a base before each pass, and a target
+  nothing had been opened on since its last clear was already left alone.
+  But a pass opened on a target writes nothing by itself: it loads and
+  stores. The frame with the interface is drawn with a 1280x720 depth target
+  bound and no depth test; the small targets likewise. So a target counts as
+  written once a draw whose state can write depth (the test and the write on)
+  or stencil (its test on) is drawn into it, and the title's clear of one
+  that still holds the last clear's zero is left out. In Retreat with six
+  bots: 4.2 clears a frame, 9.3 MB of depth, without; 1.0 and 2.4 MB with
+  (the scene's own). For the chip's coarse depth (ZCULL) such a target is
+  what a target is today between two of its own passes with another's in
+  between: loaded, never cleared twice.
+- **The copy to the presented image and the colour table are one pass.** The
+  frame was copied into the image the window is handed and the table applied
+  there by a compute pass over it: two passes over 1280x720 of 8-bit pixels.
+  Where the frame is an 8-bit image of the presented one's size (a title that
+  draws its front buffer at the display's size, at scale 1) a second compute
+  pipeline reads the frame's own texel and writes the presented image through
+  the table. Nothing is filtered or converted on the way, so the presented
+  image is what the two passes made, to the bit. Any other frame goes the old
+  way, and so does every frame if the driver refuses the pipeline.
+
+The same frames, on the PC: the 600 replayed frames of Retreat sign the same
+with neither, with each, with both, and with both and none in turn every
+seven frames (`MW2_CHIP_CUTS_TURN`); the log's `renderer: the title's clears
+of a depth target` and `display:` lines say how many clears were left out and
+that every frame took the one pass. Not seen on NVK: the first console run is
+to look at the picture before it times anything. Memory: one compute pipeline
+and three descriptor sets more with `table`, nothing with `depth`.
+
+What is not cut, and why the campaign's first level is 54 ms: the chip's time
+there follows the indices drawn (11.5 ms and 6.0 ms more for each megabyte of
+the 32-bit index stream, a megabyte being 87,000 triangles). The renderer
+adds no pass and repeats no draw: a draw of the title's is one draw here, and
+a quarter of a match's triangles are the title's own depth-only draws (its
+prepass and its shadow maps; `MW2_COUNT_PRIMITIVES`), as on the console. The
+indices are copied each frame as 32 bits because a draw's place in the frame's
+table rides in their upper half ([the frame arena](#the-frame-arena)): twice
+the index bytes of the title's 16, which is the renderer's thread's cost, not
+the chip's. What a vertex costs the chip is its shader, which fetches and
+byte-swaps its own attributes.
+
 ## Not implemented
 
 - Resolve write-back: the CPU cannot read resolved pixels from guest memory.

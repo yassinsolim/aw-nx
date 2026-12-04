@@ -40,6 +40,14 @@ port's changes, which this fork shares its runtime with, are in
     in the game's own code for 94% of their work, so more of a core for
     them is what there is to give
     ([docs/runtime.md](docs/runtime.md#the-switchs-cores)).
+  - `MW2_CHIP_CUTS=all` leaves out two things the graphics chip was asked
+    for every frame: the title's clear of a depth target nothing was written
+    into since the last (three of a match's four clears a frame, 6.9 of
+    9.3 MB), and the copy of the frame before the display's colour table,
+    which now reads the frame itself. The PC's replay signs every frame the
+    same with them, without, and in turn (`MW2_CHIP_CUTS_TURN`). Off until
+    a console has drawn them
+    ([docs/rendering.md](docs/rendering.md#what-the-chip-is-asked-for-besides-the-draws)).
   - The command stream can be recorded and played back without the game
     (`MW2_RECORD_STREAM`, `MW2_REPLAY_STREAM`) and every frame's pixels
     signed (`MW2_FRAME_HASHES`), as in the Android runtime: what shows a

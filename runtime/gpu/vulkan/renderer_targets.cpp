@@ -257,7 +257,17 @@ namespace vk::renderer::detail
             // surface above its base whichever the pass is about to use:
             // Advanced Warfare's frame cleared seventeen depth images, five
             // of them as tall as a target may be, to draw into three.
-            if (target.depthEmpty) { target.depthClearedIn = g.frames; continue; }
+            const uint64_t bytes = uint64_t(target.width) * target.scale * target.height * target.scale *
+                                   uint64_t(target.samples) * 4;
+            if (target.depthEmpty)
+            {
+                // Opened and still empty: nothing drawn there could write it.
+                if (target.depthOpened) { g.depthClearsUnwritten++; g.depthClearBytesUnwritten += bytes; }
+                else g.depthClearsUnopened++;
+                target.depthOpened = false;
+                target.depthClearedIn = g.frames;
+                continue;
+            }
             if (!ended) { EndPass(); ended = true; }
             // Zero: the level tests GEQUAL and RB_DEPTH_CLEAR is zero.
             const VkClearDepthStencilValue value{ 0.0f, 0 };
@@ -293,6 +303,9 @@ namespace vk::renderer::detail
                               VK_PIPELINE_STAGE_TRANSFER_BIT, kDepthStages);
             }
             target.depthEmpty = true;
+            target.depthOpened = false;
+            g.depthClears++;
+            g.depthClearBytes += bytes;
             target.depthClearedIn = g.frames;
             PassTimesMark("depth cleared by the title's idiom %ux%u %ux", target.width * target.scale,
                           target.height * target.scale, unsigned(target.samples));
@@ -967,6 +980,7 @@ namespace vk::renderer::detail
                                   VK_PIPELINE_STAGE_TRANSFER_BIT, kDepthStages);
                 }
                 target->depthEmpty = packed == 0;
+                target->depthOpened = false;
             }
         }
     }

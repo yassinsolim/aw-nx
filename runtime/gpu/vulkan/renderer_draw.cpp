@@ -827,7 +827,12 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
                  depthInfo.BaseTile(), unsigned(depthTarget->samples),
                  (unsigned long long)depthTarget->draws,
                  depthTarget->depthClearedIn == g.frames ? "this frame" : "not this frame");
-        depthTarget->depthEmpty = false;
+        // What the title's next clear of this depth target has to clear: before
+        // December 2026 whatever a pass had been opened on; with MW2_CHIP_CUTS
+        // what a draw that can write depth or stencil has been drawn into
+        // (below), since a pass loads and stores and writes nothing itself.
+        if (!gpu::chip_cuts::Depth()) depthTarget->depthEmpty = false;
+        depthTarget->depthOpened = true;
         BeginRendering(*colourTarget, *depthTarget, passWidth, passHeight);
     }
     else if (g.passUnsure) ResumeRendering();
@@ -970,6 +975,14 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
     // The depth and stencil tests and the culling are set per draw (below),
     // not built into the pipeline.
     const uint32_t depthControl = noDepth ? 0 : r[gpu::RB_DEPTHCONTROL];
+    // The depth target holds something else than its clear's zero once a draw
+    // can write it: depth with the test and the write on (without the test
+    // nothing is written), stencil whenever its test is on.
+    if (depthTarget->depthEmpty)
+    {
+        const gpu::DepthControl tests{ depthControl };
+        if (tests.StencilEnable() || (tests.ZEnable() && tests.ZWrite())) depthTarget->depthEmpty = false;
+    }
     const uint32_t modeCntl = r[gpu::PA_SU_SC_MODE_CNTL];
     // One colour target, so four bits of the mask; and with none of them
     // set the blend says nothing, so such a draw's pipeline is made with

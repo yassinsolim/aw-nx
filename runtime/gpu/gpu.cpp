@@ -370,6 +370,7 @@ void gpu::Initialise()
     if (g.running.exchange(true)) return;
     g.start = std::chrono::steady_clock::now();
     gpu::cuts::Start();
+    gpu::chip_cuts::Start();
     vk::Start();
     g.watch = std::thread(WatchFrames);
     // Eagerly, not on the first draw: a renderer that comes up on the first
