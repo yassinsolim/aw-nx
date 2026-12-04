@@ -9,8 +9,10 @@
 // bits into its input buffer, and the title's XAudio2 loops sounds by having
 // the decoder jump from loop_end back to loop_start.
 #include "xma.h"
+#include "xma_convert.h"
 #include "../guest.h"
 #include "../diagnostics.h"
+#include "../env.h"
 #include "../log.h"
 #ifdef MW2_ANDROID
 #include "../android/android.h"
@@ -80,9 +82,10 @@ namespace
     // What the decoder took of the thread that kicked it, the title's sound
     // thread, which runs above every other: opening a codec, which a context
     // does again whenever its next voice has another rate or channel count
-    // (FFmpeg then computes the tables of every transform size anew), and
-    // decoding the frames. Nanoseconds; said at the run's end.
-    std::atomic<uint64_t> g_opens{ 0 }, g_openNs{ 0 }, g_decodeNs{ 0 };
+    // (FFmpeg then computes the tables of every transform size anew),
+    // decoding the frames, and converting them to the title's samples.
+    // Nanoseconds; said at the run's end.
+    std::atomic<uint64_t> g_opens{ 0 }, g_openNs{ 0 }, g_decodeNs{ 0 }, g_convertNs{ 0 };
     struct Timed
     {
         std::atomic<uint64_t>& into;
@@ -95,6 +98,15 @@ namespace
                            std::memory_order_relaxed);
         }
     };
+
+    // MW2_XMA_VECTOR=0: a frame's samples are converted one at a time, as
+    // before December 2026. Unset or 1: eight at a time where the processor
+    // is the Switch's (xma_convert.h), the same samples bit for bit.
+    bool Vector()
+    {
+        static const bool vector = !env::Text("MW2_XMA_VECTOR") || env::Flag("MW2_XMA_VECTOR");
+        return vector;
+    }
 
     // ---- the context block --------------------------------------------------
     // Big-endian dwords in guest memory; swapped whole so the bitfields apply.
@@ -681,25 +693,17 @@ namespace
             return true;
         }
 
-        // Planar float from FFmpeg to interleaved 16-bit big-endian PCM, saturated.
+        // Planar float from FFmpeg to interleaved 16-bit big-endian PCM,
+        // saturated (xma_convert.h).
         void ConvertFrame(bool stereo)
         {
-            constexpr float scale = float((1 << 15) - 1);
+            static_assert(apu::xma_convert::kSamples == kSamplesPerFrame);
+            const Timed timed(g_convertNs);
+            const float* left = reinterpret_cast<const float*>(frame_->data[0]);
+            const float* right = stereo && frame_->data[1] ? reinterpret_cast<const float*>(frame_->data[1]) : nullptr;
             int16_t* out = reinterpret_cast<int16_t*>(rawFrame_.data());
-            const float* in[2] = { reinterpret_cast<const float*>(frame_->data[0]),
-                                   stereo && frame_->data[1] ? reinterpret_cast<const float*>(frame_->data[1]) : nullptr };
-            const uint32_t channels = (stereo && in[1]) ? 2 : 1;
-            uint32_t o = 0;
-            for (uint32_t i = 0; i < kSamplesPerFrame; i++)
-            {
-                for (uint32_t c = 0; c < channels; c++)
-                {
-                    float v = std::clamp(in[c][i], -1.0f, 1.0f) * scale;
-                    int16_t s = int16_t(v);
-                    out[o++] = int16_t(__builtin_bswap16(uint16_t(s)));
-                }
-                if (stereo && channels == 1) out[o++] = out[o - 1];
-            }
+            if (Vector()) apu::xma_convert::Frame(left, right, stereo, out);
+            else apu::xma_convert::Portable(left, right, stereo, out);
         }
 
         void Decode(ContextData* data)
@@ -1039,9 +1043,13 @@ void apu::xma::Report()
          g_kicks.load(), g_locks.load(), g_clears.load(), g_lockAllStores.load(),
          (unsigned long long)frames, used, g_peakAllocated, g_errors.load());
     const uint64_t opens = g_opens.load(), openNs = g_openNs.load(), decodeNs = g_decodeNs.load();
-    LOGI("xma: on the threads that kicked it, decoding took %llu ms (%.0f us a frame) and opening a codec %llu ms:"
-         " %llu opens, %.2f ms each, one whenever a context's next voice has another rate or channel count",
+    const uint64_t convertNs = g_convertNs.load();
+    LOGI("xma: on the threads that kicked it, decoding took %llu ms (%.0f us a frame), converting the frames to"
+         " the title's samples %llu ms (%.2f us a frame, %s at a time) and opening a codec %llu ms: %llu opens,"
+         " %.2f ms each, one whenever a context's next voice has another rate or channel count",
          (unsigned long long)(decodeNs / 1000000), frames ? double(decodeNs) / 1e3 / double(frames) : 0.0,
+         (unsigned long long)(convertNs / 1000000), frames ? double(convertNs) / 1e3 / double(frames) : 0.0,
+         apu::xma_convert::kEightAtATime && Vector() ? "eight samples" : "one sample",
          (unsigned long long)(openNs / 1000000), (unsigned long long)opens,
          opens ? double(openNs) / 1e6 / double(opens) : 0.0);
 }
