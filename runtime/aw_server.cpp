@@ -19,6 +19,7 @@
 #include "title.h"
 #include "guest.h"
 #include "log.h"
+#include "platform.h"
 
 #ifdef T_SV_RegisterDvars
 
@@ -35,6 +36,92 @@ GUEST_HOOK(T_SV_RegisterDvars)
     LOGI("server: a player in a match this copy hosts may be silent for %u seconds, not %u", patient,
          uint32_t(seconds));
     seconds = patient;
+}
+
+#endif
+
+#ifdef T_SV_DropClient
+#include <atomic>
+#include <chrono>
+
+// Why a player was sent away: the title's message for most reasons is one
+// sentence ("Lost connection to host") that does not name the reason, and a
+// host that is its own only player gets it too. A line for the host's drop,
+// with the reason, who asked and how long ago the server last looked for
+// silent players (a stall of this program's shows there), and one for the
+// reason as the client received it.
+namespace
+{
+    using Clock = std::chrono::steady_clock;
+    std::atomic<int64_t> g_lastCheck{ 0 };     // ms on the steady clock, 0 before the first
+    std::atomic<int64_t> g_gapBefore{ 0 };     // ms between the last two checks
+
+    int64_t NowMs()
+    {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+    }
+}
+
+// (): once a server frame.
+GUEST_HOOK(T_SV_CheckTimeouts)
+{
+    const int64_t now = NowMs();
+    const int64_t last = g_lastCheck.exchange(now, std::memory_order_relaxed);
+    if (last) g_gapBefore.store(now - last, std::memory_order_relaxed);
+    GUEST_ORIG(T_SV_CheckTimeouts)(ctx, base);
+}
+
+// (client, reason, tell).
+GUEST_HOOK(T_SV_DropClient)
+{
+    const uint32_t state = ctx.r3.u32 ? uint32_t(*GuestPtr<be32>(ctx.r3.u32)) : 0;
+    const int64_t last = g_lastCheck.load(std::memory_order_relaxed);
+    LOGW("server: a player (state %u) is sent away: \"%s\", asked from %08X; the server looked for silent players %lld ms "
+         "ago and %lld ms before that",
+         state, ctx.r4.u32 ? reinterpret_cast<const char*>(base + ctx.r4.u32) : "", uint32_t(ctx.lr),
+         static_cast<long long>(last ? NowMs() - last : -1),
+         static_cast<long long>(g_gapBefore.load(std::memory_order_relaxed)));
+    GUEST_ORIG(T_SV_DropClient)(ctx, base);
+}
+
+// (reason, ...).
+GUEST_HOOK(T_CL_ServerDisconnected)
+{
+    LOGW("client: the host sent this player away: \"%s\" (from %08X)",
+         ctx.r3.u32 ? reinterpret_cast<const char*>(base + ctx.r3.u32) : "", uint32_t(ctx.lr));
+    GUEST_ORIG(T_CL_ServerDisconnected)(ctx, base);
+}
+
+// (client number, why, label).
+GUEST_HOOK(T_SV_FlagDrop)
+{
+    LOGW("server: player %d is to be sent away, why %u (\"%s\"), asked from %08X", int(int8_t(ctx.r3.u32)), ctx.r4.u32,
+         ctx.r5.u32 ? reinterpret_cast<const char*>(base + ctx.r5.u32) : "", uint32_t(ctx.lr));
+    GUEST_ORIG(T_SV_FlagDrop)(ctx, base);
+}
+
+// (party, tell the host).
+GUEST_HOOK(T_Party_Stop)
+{
+    LOGW("party: %08X ends on this side (tell the host: %u), asked from %08X", ctx.r3.u32, ctx.r4.u32, uint32_t(ctx.lr));
+    GUEST_ORIG(T_Party_Stop)(ctx, base);
+}
+
+// (address, ...): "%ipa_dis" goes to a party's host.
+GUEST_HOOK(T_Party_SendLeave)
+{
+    LOGW("party: this side tells a host that it leaves, asked from %08X", uint32_t(ctx.lr));
+    platform::PrintBacktrace("who left the party");
+    GUEST_ORIG(T_Party_SendLeave)(ctx, base);
+}
+
+// (): one turn of the title's main loop. A level's load is inside one.
+GUEST_HOOK(T_Com_Frame)
+{
+    const int64_t before = NowMs();
+    GUEST_ORIG(T_Com_Frame)(ctx, base);
+    const int64_t took = NowMs() - before;
+    if (took >= 2000) LOGW("title: one turn of its main loop took %lld ms", static_cast<long long>(took));
 }
 
 #endif

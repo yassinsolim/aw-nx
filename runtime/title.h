@@ -461,6 +461,27 @@
 #define T_DATA_SvTimeoutDvar        0x83D48738u
 #define T_DATA_SvConnectTimeoutDvar 0x83D48734u
 #define T_DVAR_INTEGER              12u
+// A player sent away, and told so (aw_server.cpp's log lines). sub_82405470
+// (SV_CheckTimeouts) drops with sub_8240F5A8(client, reason, tell): the
+// client's state is its first word. sub_825FC618(reason, ...) is what the
+// client does with the reason the host sent it: EXE_MATCHENDED, EXE_SERVERQUIT,
+// the host migration's, "hostquit", EXE_PLAYERKICKED; any other ends in
+// Com_Error(2) with EXE_SERVERDISCONNECTREASON's text, "Lost connection to
+// host" in English, which does not say the reason.
+#define T_SV_CheckTimeouts          82405470
+#define T_SV_DropClient             8240F5A8
+#define T_CL_ServerDisconnected     825FC618
+// What the drop above does not show. sub_82409FB0, once a server frame for
+// every client, drops one whose word at +0x31AE8 is set (1: EXE_DISCONNECTED,
+// 2: EXE_LOSTRELIABLECOMMANDS, 3: its own text); sub_8240C358(client number,
+// why, label) sets it, for the lobby's code: why 1 comes from sub_825D8F48,
+// the lobby's handler of a member's "%ipa_dis" (the member said it leaves),
+// which sub_825E8A00 sends for sub_825E8D88(party, tell), the end of a
+// party on the member's side. sub_82486A48 is one turn of the main loop.
+#define T_SV_FlagDrop               8240C358
+#define T_Party_Stop                825E8D88
+#define T_Party_SendLeave           825E8A00   // also sub_825CD098's, a session's end
+#define T_Com_Frame                 82486A48
 
 // The aim down the sight (weapon_timing.cpp, MW2_TRACE_AIM). Found in the
 // running game and not in the image: the floats of its memory that are 0 from
