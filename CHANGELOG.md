@@ -8,13 +8,15 @@ port's changes, which this fork shares its runtime with, are in
 ## Unreleased
 
 - **Frame rate at the console's own clocks: what a frame waits for, and what
-  was cut** (branch `perf-0.4.0`). A match with six bots waits for the
-  graphics chip in a third of its seconds and for a processor core in half:
-  on the console every core is 95 to 99% busy in play (4 December 2026), the
-  game's threads on 3.0 to 3.4 of the four and other programs on the rest.
-  The display is not what it waits for: frames come 21 to 50 ms apart
-  whatever the screen's 16.7 ms, and the renderer waits for the window 1 to
-  8% of the time. Exo Zombies and the campaign wait for the chip.
+  was cut** (branch `perf-0.4.0`). What a match with six bots waits for
+  depends on its map. Retreat waits for the graphics chip in four of its
+  seconds in five (3 December's runs of seven maps). Ascend, which the runs
+  of 4 December measured, waits for the chip in a third of its seconds and
+  for a processor core in half: every core is 95 to 99% busy in play there,
+  the game's threads on 3.0 to 3.4 of the four and other programs on the
+  rest. The display is not what either waits for: frames come 21 to 50 ms
+  apart whatever the screen's 16.7 ms, and the renderer waits for the window
+  1 to 8% of the time. Exo Zombies and the campaign wait for the chip.
   - `MW2_SCENE_FLOOR=<percent>` lets the scene be drawn below 58% of its
     width while the chip is late (52, 46 or 40): a softer picture for more
     frames, a player's choice. `MW2_SCENE_SHARE=46,600,58` compares two
@@ -22,7 +24,7 @@ port's changes, which this fork shares its runtime with, are in
   - The renderer's thread does less for each draw: larger tables in front of
     the maps a draw asks, a texture bound again without being looked up, the
     texture cache asking only the images at a range of memory (the Android
-    runtime's cuts of 2 December). The PC's replay of 200 frames of Retreat
+    runtime's cuts of 2 December). The PC's replay of 200 frames of Ascend
     with six bots signs every frame the same with them and without, also
     with one texture upload in seven refused. On the console, the two in
     turn inside one match (`MW2_DRAW_CUTS_TURN=600`): 18.1 ms of the thread a
@@ -52,7 +54,7 @@ port's changes, which this fork shares its runtime with, are in
     turns inside one run, to measure what the choice is worth.
   - `MW2_FPS_AUTO=1` no longer steps down on a level's opening on the
     Switch (the view over the map before the player is in it: twenty
-    seconds at 21 frames a second in Retreat, where it held the whole match
+    seconds at 21 frames a second on Ascend, where it held the whole match
     to 30). It still holds a match to 30 once ten seconds of play run under
     34, and the Switch has no way back up from there at its own clocks, so
     it is not a launcher choice: the launcher's 30 is the same hold.

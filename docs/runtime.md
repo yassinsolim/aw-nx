@@ -273,7 +273,7 @@ each core in turn for it, since the kernel tells a core's idle time only to a
 thread on that core. `MW2_REPORT_EVERY` adds every thread's cores to its
 `cpu:` lines.
 
-**What it said on the console** (4 December 2026, Retreat with six bots at the
+**What it said on the console** (4 December 2026, Ascend with six bots at the
 console's own clocks, `perf/pp1_aw.log` of that day's second slot): in play
 every core is 95 to 99% busy, the ring consumer's too. The game's threads take
 3.0 to 3.4 cores -- the main thread 55 to 68% of one, the Server 51 to 61, the

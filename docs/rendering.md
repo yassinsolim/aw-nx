@@ -1630,7 +1630,7 @@ Three things are not as there, for the Switch's memory:
 - The order of an image's members was not taken (this fork's image has
   others), nor the one test a packet for two traces it does not have.
 
-The same frames, on the PC: 200 recorded frames of Retreat with six bots
+The same frames, on the PC: 200 recorded frames of Ascend with six bots
 (655,406 draws a pass, three passes; the console's settings said out loud, the
 scene held at 58%). With the cuts, without them and with the two in turn
 every seven frames, all 600 frames sign as the build before the cuts signs
@@ -1665,7 +1665,7 @@ them out (4 December 2026; off until a console has drawn them):
   bound and no depth test; the small targets likewise. So a target counts as
   written once a draw whose state can write depth (the test and the write on)
   or stencil (its test on) is drawn into it, and the title's clear of one
-  that still holds the last clear's zero is left out. In Retreat with six
+  that still holds the last clear's zero is left out. In Ascend with six
   bots: 4.2 clears a frame, 9.3 MB of depth, without; 1.0 and 2.4 MB with
   (the scene's own). For the chip's coarse depth (ZCULL) such a target is
   what a target is today between two of its own passes with another's in
@@ -1680,7 +1680,7 @@ them out (4 December 2026; off until a console has drawn them):
   image is what the two passes made, to the bit. Any other frame goes the old
   way, and so does every frame if the driver refuses the pipeline.
 
-The same frames, on the PC: the 600 replayed frames of Retreat sign the same
+The same frames, on the PC: the 600 replayed frames of Ascend sign the same
 with neither, with each, with both, and with both and none in turn every
 seven frames (`MW2_CHIP_CUTS_TURN`); the log's `renderer: the title's clears
 of a depth target` and `display:` lines say how many clears were left out and
