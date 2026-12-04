@@ -183,4 +183,38 @@ GUEST_HOOK(T_SV_FrameTop)
     GUEST_ORIG(T_SV_FrameTop)(ctx, base);
 }
 
+// (reason).
+GUEST_HOOK(T_SV_Shutdown)
+{
+    char states[80] = "";
+    const uint32_t count = *GuestPtr<be32>(T_DATA_Svs + 0x207E8C);
+    const uint32_t clients = *GuestPtr<be32>(T_DATA_Svs + 0x207E90);
+    for (uint32_t i = 0, used = 0; clients && i < count && i < 18 && used + 4 < sizeof states; ++i)
+        used += std::snprintf(states + used, sizeof states - used, "%u ", uint32_t(*GuestPtr<be32>(clients + i * 0x77A80)));
+    LOGW("server: it shuts down (\"%s\"), asked from %08X; its players' states: %s; this player's own state %u",
+         ctx.r3.u32 > 0x82000000u ? reinterpret_cast<const char*>(base + ctx.r3.u32) : "", uint32_t(ctx.lr), states,
+         uint32_t(*GuestPtr<be32>(T_DATA_ClientState)));
+    platform::PrintBacktrace("who shut the server down");
+    GUEST_ORIG(T_SV_Shutdown)(ctx, base);
+}
+
+// (client, state, reason).
+GUEST_HOOK(T_SV_TellDisconnect)
+{
+    LOGW("server: a player in state %u is told \"disconnect %s\" (%s); this player's own state %u", ctx.r4.u32,
+         ctx.r5.u32 ? reinterpret_cast<const char*>(base + ctx.r5.u32) : "",
+         ctx.r4.u32 == 5 ? "in its stream" : "by a packet of its own",
+         uint32_t(*GuestPtr<be32>(T_DATA_ClientState)));
+    GUEST_ORIG(T_SV_TellDisconnect)(ctx, base);
+}
+
+// (local client, from, reason).
+GUEST_HOOK(T_CL_DisconnectPacket)
+{
+    LOGW("client: a disconnect packet arrives (\"%s\") with this player in state %u",
+         ctx.r6.u32 ? reinterpret_cast<const char*>(base + ctx.r6.u32) : "",
+         uint32_t(*GuestPtr<be32>(T_DATA_ClientState + ctx.r3.u32 * 568)));
+    GUEST_ORIG(T_CL_DisconnectPacket)(ctx, base);
+}
+
 #endif

@@ -510,6 +510,22 @@
 #define T_SV_KillSetter9            825F8780
 #define T_SV_KillSetter10           825FF0E8
 #define T_SV_KillSetter11           825FF378
+// The server's shutdown itself, (reason): from the kill above and from
+// sub_82484E90, which five places call without the byte.
+#define T_SV_Shutdown               8240B238
+// The shutdown tells every client above state 1 to go, through
+// sub_8240ED38(client, state, reason): a client in the match (state 5) by a
+// command in its stream, one still connecting by a packet of its own
+// ("disconnect <reason>", outside any stream). sub_82600D98(local client,
+// from, reason) is the client's end of that packet: nothing below state 3,
+// and from its server's address only. The server's clients: the word at svs
+// + 0x207E8C is how many, the one after it where; 0x77A80 bytes each, the
+// state first. The client's state: 568 bytes a local client at 82B7B580, at
+// +112.
+#define T_SV_TellDisconnect         8240ED38
+#define T_CL_DisconnectPacket       82600D98
+#define T_DATA_Svs                  0x83D48780u
+#define T_DATA_ClientState          0x82B7B5F0u
 
 // The aim down the sight (weapon_timing.cpp, MW2_TRACE_AIM). Found in the
 // running game and not in the image: the floats of its memory that are 0 from
