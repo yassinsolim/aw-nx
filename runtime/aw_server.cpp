@@ -58,11 +58,13 @@ GUEST_HOOK(T_SV_RegisterDvars)
 // seconds after a match ends, and Start Game inside that did it every time
 // (3 Dec, eight launches of the disc's multiplayer).
 //
-// So a packet this copy's server sent to a player while this copy's own
-// client was not connecting or connected is remembered by the address it
-// went to, and the first disconnect packet that then arrives from that
-// address is dropped. A minute at most: a packet the loopback queue still
-// holds is read at the next load.
+// So a packet this copy's server sent to the console's own player while
+// this copy's own client was not connecting or connected is remembered by
+// the address it went to, and the first disconnect packet that then arrives
+// from that address is dropped. It is forgotten once it has dropped one, or
+// after a minute: a packet the loopback queue still holds is read at the
+// next load. Another console's host never has that address, so no packet of
+// a host this copy has joined is dropped.
 namespace
 {
     using StaleClock = std::chrono::steady_clock;
@@ -87,7 +89,8 @@ namespace
 // (client, its state, reason).
 GUEST_HOOK(T_SV_TellDisconnect)
 {
-    if (ctx.r3.u32 && ctx.r4.u32 != 5 && OwnClientState(0) < 3)
+    if (ctx.r3.u32 && ctx.r4.u32 != 5 && OwnClientState(0) < 3 &&
+        *GuestPtr<be32>(ctx.r3.u32 + T_SV_CLIENT_ADDRESS) == T_NETADR_LOOPBACK)
     {
         const auto now = StaleClock::now();
         for (Stale& stale : g_stale)

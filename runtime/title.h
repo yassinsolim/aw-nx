@@ -472,13 +472,17 @@
 // reason) is the client's end of that packet: nothing while the client's
 // state (568 bytes a local client from 82B7B580, the word at +112) is below
 // 3, and only from its server's address, which sub_82479F58(a, b) compares:
-// 0 when they are the same.
+// 0 when they are the same. An address's first word is its kind, 2 for the
+// console's own player (the loopback). Title update 17's shutdown
+// (sub_823E1FF0) passes such a player over (823E2064: its kind, 2, and on to
+// the next), and the fault below is not in it.
 #define T_SV_TellDisconnect         8240ED38
 #define T_CL_DisconnectPacket       82600D98
 #define T_NET_CompareAdr            82479F58
 #define T_DATA_ClientState          0x82B7B5F0u
 #define T_CLIENT_STATE_STRIDE       568u
 #define T_SV_CLIENT_ADDRESS         0x28u
+#define T_NETADR_LOOPBACK           2u
 
 // The aim down the sight (weapon_timing.cpp, MW2_TRACE_AIM). Found in the
 // running game and not in the image: the floats of its memory that are 0 from
