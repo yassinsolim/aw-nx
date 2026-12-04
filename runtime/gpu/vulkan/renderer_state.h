@@ -678,17 +678,26 @@ namespace vk::renderer::detail
         struct Scene
         {
             // The shares of the scene's width and height it is drawn at.
-            // The last two are for a chip nobody here has measured, which
+            // 64 and 58% are for a chip nobody here has measured, which
             // starts at the console's scene whatever it is: at 58% that
             // scene is the 582x336 an Adreno 650's own smaller one comes
-            // down to.
-            static constexpr float kShares[] = { 1.0f, 0.92f, 0.84f, 0.76f, 0.70f, 0.64f, 0.58f };
+            // down to. The three after them are nobody's unless asked for
+            // (MW2_SCENE_FLOOR): a softer picture than any device was given
+            // before December 2026, for a chip that is late even at 58%
+            // (the Switch at its own clocks sits there all match long).
+            static constexpr float kShares[] = { 1.0f, 0.92f, 0.84f, 0.76f, 0.70f, 0.64f, 0.58f,
+                                                 0.52f, 0.46f, 0.40f };
             static constexpr uint32_t kLevels = uint32_t(std::size(kShares));
+            // The step the load takes the scene down to and no further:
+            // 58% unless MW2_SCENE_FLOOR names another.
+            static constexpr uint32_t kFloor = 6;
+            uint32_t last = kFloor;
             bool on = false;
-            // MW2_SCENE_SHARE: no stepping, one step, or it and the whole
-            // scene in turn every so many frames.
+            // MW2_SCENE_SHARE: no stepping, one step, or it and another (the
+            // whole scene unless a third number names a share) in turn every
+            // so many frames.
             bool stepping = true;
-            uint32_t fixed = 0, turn = 0;
+            uint32_t fixed = 0, turn = 0, other = 0;
             uint32_t pitch = 0;             // of the scene's surfaces in EDRAM
             uint32_t width = 0, height = 0; // the title's scene
             // What this frame's scene is drawn as, and the step it is of.
