@@ -106,6 +106,44 @@ namespace clocks
         return choice != Choice::Console && known && batteryPercent < kGuardPercent && !chargerEnough;
     }
 
+    // MW2_CLOCKS_TEST_BATTERY=<percent>[,<seconds>], a test's battery, for a
+    // console at a full charge to show what the guard does: from so many
+    // seconds into the run (none given: from its start) the guard is asked
+    // with that charge and with a charger that does not give enough. It can
+    // only take a choice away: a charge above the battery's own is not
+    // believed, so no test keeps clocks the battery itself would give up.
+    struct TestBattery
+    {
+        bool set = false;
+        uint32_t percent = 0;
+        uint32_t fromSeconds = 0;
+    };
+
+    inline TestBattery ParseTestBattery(const char* text)
+    {
+        TestBattery test;
+        if (!text || !*text) return test;
+        char* end = nullptr;
+        const long percent = std::strtol(text, &end, 10);
+        if (end == text || percent < 0 || percent > 100 || (*end && *end != ',')) return test;
+        test.set = true;
+        test.percent = uint32_t(percent);
+        if (*end == ',')
+            if (const long seconds = std::strtol(end + 1, nullptr, 10); seconds > 0) test.fromSeconds = uint32_t(seconds);
+        return test;
+    }
+
+    // What the guard is asked with: the readings, or the test's battery in
+    // their place once its second has come.
+    inline void WithTestBattery(const TestBattery& test, uint32_t seconds, bool& known, uint32_t& batteryPercent,
+                                bool& chargerEnough)
+    {
+        if (!test.set || seconds < test.fromSeconds) return;
+        if (!known || test.percent < batteryPercent) batteryPercent = test.percent;
+        known = true;
+        chargerEnough = false;
+    }
+
     // A clock the game set through clkrst. The system puts its own rate back
     // after sleep and when the console is docked or taken out, and its rates
     // differ between the two modes (the memory 1331.2 MHz in the hand and

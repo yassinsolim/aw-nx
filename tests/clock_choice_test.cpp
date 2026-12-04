@@ -186,6 +186,35 @@ namespace
         Check(!clocks::Guarded(Choice::Max, false, 0, false), "a charge that could not be read guards nothing");
         Check(!clocks::Guarded(Choice::Console, true, 4, false), "the console's own has nothing to guard");
 
+        // MW2_CLOCKS_TEST_BATTERY, a test's battery: it only ever takes a
+        // choice away.
+        {
+            const clocks::TestBattery none = clocks::ParseTestBattery(nullptr), low = clocks::ParseTestBattery("25"),
+                                      later = clocks::ParseTestBattery("25,150"), high = clocks::ParseTestBattery("90");
+            Check(!none.set && !clocks::ParseTestBattery("").set && !clocks::ParseTestBattery("abc").set &&
+                      !clocks::ParseTestBattery("150").set && !clocks::ParseTestBattery("-1").set &&
+                      !clocks::ParseTestBattery("25x").set,
+                  "a test's battery is a charge from 0 to 100, or it is none");
+            Check(low.set && low.percent == 25 && low.fromSeconds == 0 && later.set && later.percent == 25 &&
+                      later.fromSeconds == 150 && clocks::ParseTestBattery("0").set,
+                  "a test's battery: its charge, and the second it begins at");
+            const auto guarded = [](const clocks::TestBattery& test, uint32_t seconds, bool known, uint32_t percent,
+                                    bool enough) {
+                clocks::WithTestBattery(test, seconds, known, percent, enough);
+                return clocks::Guarded(Choice::Max, known, percent, enough);
+            };
+            Check(!guarded(none, 0, true, 100, false) && !guarded(none, 0, true, 4, true),
+                  "no test's battery: the readings alone");
+            Check(guarded(low, 0, true, 100, false) && guarded(low, 0, true, 100, true),
+                  "a test's battery under the guard takes the choice away, whatever the charger is");
+            Check(guarded(low, 0, false, 0, false), "and where the charge could not be read");
+            Check(!guarded(later, 149, true, 100, false) && guarded(later, 150, true, 100, false),
+                  "a test's battery that begins later guards from that second on");
+            Check(!guarded(high, 0, true, 100, false), "a test's battery over the guard's 30 % guards nothing");
+            Check(guarded(high, 0, true, 20, false) && guarded(high, 0, true, 20, true),
+                  "a test's battery above the battery's own charge is not believed: the guard holds");
+        }
+
         const uint32_t max[] = { 1785000000u, 921600000u, 1600000000u };
         const uint32_t oc[] = { 1963500000u, 1075200000u, 1600000000u };
         for (int m = 0; m < clocks::kModules; m++)

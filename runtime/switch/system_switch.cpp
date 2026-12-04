@@ -123,6 +123,8 @@ namespace
     std::atomic<u32> g_turnFrames{ 0 };
     bool g_turnOwn = false;   // the console's own are in place for this turn
     u64 g_guardCheck = 0;
+    clocks::TestBattery g_testBattery;   // MW2_CLOCKS_TEST_BATTERY (clock_choice.h)
+    u64 g_clocksStart = 0;               // SetClocks' tick: the test's seconds count from it
 
     // The clocks are changed by one thread at a time: the pump's (a turn, a
     // rate set again after the system put its own back, the battery's guard)
@@ -302,14 +304,16 @@ namespace
     }
 
     // The battery's guard (clock_choice.h), for the clocks MW2_CLOCKS chose:
-    // whether it holds now, with what was read.
+    // whether it holds now, with what was read (or a test's battery).
     bool Guards(u32& charge, bool& enough)
     {
         PsmChargerType charger = PsmChargerType_Unconnected;
         charge = 0;
-        const bool known = g_psm && R_SUCCEEDED(psmGetBatteryChargePercentage(&charge)) &&
-                           R_SUCCEEDED(psmGetChargerType(&charger));
+        bool known = g_psm && R_SUCCEEDED(psmGetBatteryChargePercentage(&charge)) &&
+                     R_SUCCEEDED(psmGetChargerType(&charger));
         enough = charger == PsmChargerType_EnoughPower;
+        clocks::WithTestBattery(g_testBattery, u32(armTicksToNs(armGetSystemTick() - g_clocksStart) / 1000000000ull),
+                                known, charge, enough);
         return clocks::Guarded(g_choice, known, charge, enough);
     }
 
@@ -580,6 +584,12 @@ void horizon::SetClocks()
     }
     PutBackLeft();
     g_psm = R_SUCCEEDED(psmInitialize());
+    g_clocksStart = armGetSystemTick();
+    g_testBattery = clocks::ParseTestBattery(std::getenv("MW2_CLOCKS_TEST_BATTERY"));
+    if (g_testBattery.set && g_choice != clocks::Choice::Console)
+        LOGW("clocks: MW2_CLOCKS_TEST_BATTERY=%s (a test): from %u s into the run the battery's guard is asked with a"
+             " battery at %u%% and no charger that gives enough",
+             std::getenv("MW2_CLOCKS_TEST_BATTERY"), g_testBattery.fromSeconds, g_testBattery.percent);
     char line[200];
     int at = 0;
     bool leave = g_choice == clocks::Choice::Console;
