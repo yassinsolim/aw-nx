@@ -7,12 +7,14 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
-- **Frame rate at the console's own clocks: what is measured, and three things
-  to measure with** (branch `perf-0.4.0`, not on a console yet). By the
-  evening runs' logs a match with six bots waits for the graphics chip in a
-  third of its seconds, for the game's own threads in half and for the
-  renderer's thread in its heaviest; Exo Zombies and the campaign wait for
-  the chip. Nothing a player sees changes by default.
+- **Frame rate at the console's own clocks: what a frame waits for, and what
+  was cut** (branch `perf-0.4.0`). A match with six bots waits for the
+  graphics chip in a third of its seconds and for a processor core in half:
+  on the console every core is 95 to 99% busy in play (4 December 2026), the
+  game's threads on 3.0 to 3.4 of the four and other programs on the rest.
+  The display is not what it waits for: frames come 21 to 50 ms apart
+  whatever the screen's 16.7 ms, and the renderer waits for the window 1 to
+  8% of the time. Exo Zombies and the campaign wait for the chip.
   - `MW2_SCENE_FLOOR=<percent>` lets the scene be drawn below 58% of its
     width while the chip is late (52, 46 or 40): a softer picture for more
     frames, a player's choice. `MW2_SCENE_SHARE=46,600,58` compares two
@@ -22,24 +24,38 @@ port's changes, which this fork shares its runtime with, are in
     texture cache asking only the images at a range of memory (the Android
     runtime's cuts of 2 December). The PC's replay of 200 frames of Retreat
     with six bots signs every frame the same with them and without, also
-    with one texture upload in seven refused; a frame asks the maps for a
-    texture 597 times for 1,956, and the thread's time for a draw is 5% less
-    on a PC. `MW2_DRAW_CUTS=0` is the thread as it was, and
-    `MW2_DRAW_CUTS_TURN=<frames>` has the two take turns inside one run, for
-    the console to say what they are worth there. About 1 MB more memory.
+    with one texture upload in seven refused. On the console, the two in
+    turn inside one match (`MW2_DRAW_CUTS_TURN=600`): 18.1 ms of the thread a
+    frame with them against 20.0, and 37.7 frames a second against 36.6.
+    `MW2_DRAW_CUTS=0` is the thread as it was. About 1 MB more memory.
   - With `MW2_REPORT=1` the Switch's log now ends with what each of the
-    game's threads took of a core in play, and their sum: whether the four
-    cores are all taken, and by whom. With `MW2_HEARTBEAT` beside it a
-    `cores:` line a heartbeat says what each core idled, what each thread
-    took and at which priority, and what went to other programs; the
-    title's own names for its threads are in it (Server, Backend, Worker0).
+    game's threads took of a core in play, and their sum. With
+    `MW2_HEARTBEAT` beside it a `cores:` line a heartbeat says what each
+    core idled, what each thread took and at which priority, what the
+    process's unnamed threads took (the driver's and the like) and what went
+    to other programs; the title's own names for its threads are in it
+    (Server, Backend, Worker0), and where the kernel says, the shares core
+    by core.
   - `MW2_THREAD_PLACE=wide` lets the game's main thread and its frame
-    threads run on the ring consumer's core while that waits (they keep off
-    it otherwise, and it idles a fifth to a third of a match's time by the
-    logs). For the console to compare: on a PC the same match's threads are
-    in the game's own code for 94% of their work, so more of a core for
-    them is what there is to give
+    threads run on the ring consumer's core while that waits. Measured: 38.1
+    frames a second against 38.5 and 37.9 without, since the job workers
+    already fill that core; it stays off
     ([docs/runtime.md](docs/runtime.md#the-switchs-cores)).
+  - The sound is a third of a core at the highest priority: the log's `xma:`
+    line now says what decoding took of the thread that kicks it, and what
+    opening codecs did.
+  - **Nintendo's highest clocks and the overclock are not asked for on a low
+    battery**: under 30% without a charger that gives enough the game keeps
+    the console's own clocks, and gives back the ones it holds when a run
+    comes to that (the log's `clocks:` line says so).
+    `MW2_CLOCKS_TURN=<frames>` has a choice and the console's own take
+    turns inside one run, to measure what the choice is worth.
+  - `MW2_FPS_AUTO=1` no longer steps down on a level's opening on the
+    Switch (the view over the map before the player is in it: twenty
+    seconds at 21 frames a second in Retreat, where it held the whole match
+    to 30). It still holds a match to 30 once ten seconds of play run under
+    34, and the Switch has no way back up from there at its own clocks, so
+    it is not a launcher choice: the launcher's 30 is the same hold.
   - `MW2_CHIP_CUTS=all` leaves out two things the graphics chip was asked
     for every frame: the title's clear of a depth target nothing was written
     into since the last (three of a match's four clears a frame, 6.9 of
@@ -53,6 +69,10 @@ port's changes, which this fork shares its runtime with, are in
     signed (`MW2_FRAME_HASHES`), as in the Android runtime: what shows a
     change draws the same frames, and what a draw costs the renderer's
     thread ([docs/rendering.md](docs/rendering.md#timing-the-ring-consumer)).
+  - `MW2_TIME_PASSES` lists the frame's way to the presented image (the
+    copy and the display's colour table) as a row of its own, and
+    `MW2_TRACE_PACING` fits the Switch (24 MB) and names its threads;
+    `tools/pacing_table.py` reads it.
 
 - **Advanced Warfare's disc multiplayer: "Lost connection to host" as the next
   match loads, on the console that hosts it.** Back from a match the lobby's
