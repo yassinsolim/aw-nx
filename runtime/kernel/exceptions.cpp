@@ -17,6 +17,7 @@
 #include "../crash.h"
 #include "../guest.h"
 #include "../log.h"
+#include "../pacing_trace.h"
 #include "../report.h"
 #include "kernel.h"
 #ifdef MW2_SWITCH
@@ -65,6 +66,7 @@ PPC_FUNC(__imp__RtlRaiseException)
             const char* registered = crash::CurrentThreadName();
             LOGI("thread named \"%s\" (%s)", name.c_str(), registered ? registered : "not one of the runtime's");
             report::ThreadNamed(name.c_str());
+            pacing::Named(name.c_str());
 #ifdef MW2_SWITCH
             horizon::ThreadNamed(name.c_str());
 #endif
