@@ -1312,6 +1312,16 @@ in X ms, M of them compiled by the driver` says when they are all there.
 None of these threads lowers its priority: each takes locks the consumer
 takes, and a lowered thread held back with one held the consumer.
 
+On the Switch the warm-up stops below a floor of free memory
+(`MW2_WARMUP_FLOOR_MB`, [switches.md](switches.md)): every pipeline it builds
+stays in the one heap the game has. How much of that heap is free is a walk
+of every free piece under malloc's lock, so a record whose pipeline is there
+already asks nothing, a pipeline about to be built asks with none of the
+renderer's locks held, and one answer is good for 64 pipelines
+(`warmup_floor.h`); the `ready` line goes on with how often the heap was asked
+and for how long. Asked before every record, a player's list of 31,402
+records for 2,861 pipelines was three minutes of every start (4 Dec 2026).
+
 While no world is drawn -- a menu, a loading screen -- the draws' threads
 take the warm-up's queue as well, without its pauses. It matters when the
 list is there and the driver's cache is not (another driver chosen, a cache
