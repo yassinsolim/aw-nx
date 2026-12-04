@@ -467,7 +467,9 @@ namespace
                   "what they set. Nintendo's highest: CPU 1785, graphics 921.6, memory 1600 MHz, more frames for "
                   "more heat and battery. Overclock: 1963.5 and 1075.2 MHz with Horizon-OC (V2, Lite, OLED; keep its "
                   "RAM overclock off, which crashed the game), Nintendo's highest without it. The console's own "
-                  "come back when the game closes.",
+                  "come back when the game closes. With the battery under 30% and no charger that gives enough, "
+                  "neither is used: the game keeps the console's own clocks, and goes back to them if the battery "
+                  "falls that low while it plays.",
                   { { "", "Console's own" }, { "max", "Nintendo's highest" }, { "oc", "Overclock (Horizon-OC)" } },
                   "" },
 #else

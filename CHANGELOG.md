@@ -56,7 +56,8 @@ port's changes, which this fork shares its runtime with, are in
   - **Nintendo's highest clocks and the overclock are not asked for on a low
     battery**: under 30% without a charger that gives enough the game keeps
     the console's own clocks, and gives back the ones it holds when a run
-    comes to that (the log's `clocks:` line says so).
+    comes to that (the launcher's **Clocks** row and the log's `clocks:`
+    line say so).
     `MW2_CLOCKS_TURN=<frames>` has a choice and the console's own take
     turns inside one run, to measure what the choice is worth: a measuring
     tool, in a build configured with `-DAW_NX_CLOCKS_TURN=ON` and in no
