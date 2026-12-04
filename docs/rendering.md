@@ -1470,6 +1470,9 @@ rest. The title has what a batch reads in place before it moves the write
 pointer past the batch, and the pages are looked at after the pointer is read,
 so they are at least as new as the batch needs. All of the bank is compared at
 every batch, which slows the title while it lasts (13 frames a second below).
+The recorder's copy of what it follows is a second bank, reserved in one piece
+of 512 MB, which a PC and a phone have and the Switch's heap does not (its
+largest piece is 64 MB): there the switch is refused with a line in the log.
 
 **Replay** (`MW2_REPLAY_STREAM=<file>`). The runtime starts as ever and loads
 the same executable, but the title is not entered and no blank is raised: the

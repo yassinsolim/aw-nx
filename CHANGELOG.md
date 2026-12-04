@@ -85,6 +85,8 @@ port's changes, which this fork shares its runtime with, are in
     signed (`MW2_FRAME_HASHES`), as in the Android runtime: what shows a
     change draws the same frames, and what a draw costs the renderer's
     thread ([docs/rendering.md](docs/rendering.md#timing-the-ring-consumer)).
+    A PC or a phone records; the Switch refuses to, its heap having no room
+    for the recorder's copy of the memory.
   - `MW2_TIME_PASSES` lists the frame's way to the presented image (the
     copy and the display's colour table) as a row of its own, and
     `MW2_TRACE_PACING` fits the Switch (24 MB) and names its threads;
