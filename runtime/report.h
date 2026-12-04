@@ -64,6 +64,9 @@ namespace report
     // processor in play. Called on the thread itself (crash::RegisterThread).
     void ThreadStarted(const char* name);
     void ThreadEnded();
+    // The title's own name for the calling thread (kernel/exceptions.cpp),
+    // said before the one it was started under from here on.
+    void ThreadNamed(const char* name);
     // What the launcher's compile pass is to this run (shader_marker.h).
     void ShadersCompiled(std::string state);
     // The share of its width the scene is drawn at, in percent, where it is
