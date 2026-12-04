@@ -17,7 +17,7 @@
 //   player  a list shaped as the player's, 31,416 records for 2,861
 //           pipelines: one walk for every 64 pipelines built.
 //   floor   6,000 pipelines that do not fit: the warm-up stops at the floor,
-//           at most 64 pipelines and the four threads' own under it, says
+//           at most 64 pipelines and the other three threads' own under it, says
 //           how many records it left, and has walked the heap once for every
 //           64 it built; a pipeline a draw then asks for is built without
 //           the heap being asked.
@@ -403,8 +403,10 @@ int main(int argc, char** argv)
         const int64_t each = g_pipelineBytes;
         const int64_t least = g_heapLeast;
         Check(heapAfter < int64_t(kFloor) && links < pipelines, "the warm-up stops once the heap is under the floor");
-        Check(least >= int64_t(kFloor) - int64_t(kBatch + kThreads) * each,
-              "at most 64 pipelines and the four threads' own under it: " +
+        // The one answer's 64, and what the three threads that did not ask
+        // were building as the heap was read.
+        Check(least >= int64_t(kFloor) - int64_t(kBatch + kThreads - 1) * each,
+              "at most 64 pipelines and the other three threads' own under it: " +
                   std::to_string((int64_t(kFloor) - least + each - 1) / each) + " pipelines, " +
                   std::to_string((int64_t(kFloor) - least) >> 10) + " KB");
         Check(heapAtStart - heapAfter >= int64_t(48 * kMB), "and not before: it built down to the floor");

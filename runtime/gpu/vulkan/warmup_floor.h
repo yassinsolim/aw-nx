@@ -8,32 +8,32 @@
 // driver and the runtime share, so below a floor of free memory it builds no
 // more (renderer_pipelines.cpp, RoomToWarm). How much is free is every free
 // piece of the heap walked under malloc's lock (newlib's mallinfo,
-// texture_room.h), and no other thread allocates meanwhile: 3 to 6.5 ms a
-// walk while a game starts, 12 on average in a match. v0.3.1's first draft
-// asked before every record of the list, under the queue's lock, whether or
-// not the record's pipeline was there already. The test lists have 1,300 to
-// 3,500 records; a player's had 31,402, for 2,861 pipelines, and the walks
-// were 157 to 182 s of every start in which the title's own load waited for
-// malloc: the multiplayer menu after 240 s where v0.3.0 had it after 70
-// (4 Dec 2026, the same console, list and caches).
+// texture_room.h), and no other thread allocates meanwhile: 2.5 to 6.5 ms a
+// walk while a game starts. v0.3.1's first draft asked before every record
+// of the list, under the queue's lock, whether or not the record's pipeline
+// was there. The lists it was tested with have 1,200 to 4,000 records; a
+// player's had 31,402, for 2,861 pipelines, and the walks were 157 to 182 s
+// of every start: the multiplayer menu after 240 s where v0.3.0 had it after
+// 70 (4 Dec 2026, the same console, list and caches; 60 s with this).
 //
 // So the heap is asked only for a pipeline that is about to be built -- the
 // caller looks for the pipeline first -- and one answer is good for
 // kPipelines of them, and for kMillis. The floor holds as before: a figure
 // under it stops the warm-up, and on a figure over it at most kPipelines are
-// built. So the warm-up takes the heap at most that many pipelines under the
-// floor, and the three its other threads were building while the heap was
-// read, which a figure cannot have: 67 pipelines. A pipeline is 24 KB of the
-// heap (31,000 of them took 710 MB on 1 Dec; 17 to 18 KB by the census of
-// 3 Dec, in pieces of 64 KB at most): 1.6 MB under a floor of 1024 MB, where
-// the least a seven-map session left free in play was 206 MB with a 64 MB
-// piece to be had throughout.
+// built, beside the three the other threads were building as the heap was
+// read: the warm-up takes the heap at most 67 pipelines under the floor. A
+// pipeline is some 20 KB, 2 when it is linked and 18 more once its optimised
+// link has taken its place (4 Dec: that list's 2,846 took 53 MB; pieces of
+// 64 KB at most by the census of 3 Dec): 1.3 MB under a floor of 1024 MB,
+// where a seven-map session's least in play was 206 MB free with a 64 MB
+// piece to be had throughout. The optimised links come after their pipelines
+// and are in no figure that let those be built, whoever asks and however
+// often: 18 KB for each not yet optimised is the floor's own slack, as it was.
 //
-// The time is the texture cache's (texture_room.h, kTotalMillis): it is not
-// what bounds the memory -- the count is -- but what keeps a figure taken at
-// the menu from answering in a match. A list the driver has to compile is
-// built a few pipelines a second in play, and a walk then is a late frame:
-// one every 64 pipelines or 13 s, not one a pipeline.
+// The time is the texture cache's (texture_room.h, kTotalMillis). It does not
+// bound the memory -- the count does -- but keeps a figure taken at the menu
+// from answering in a match: a list the driver has to compile is built a few
+// pipelines a second in play, and a walk then, a late frame, comes every 13 s.
 #include <cstdint>
 #include <mutex>
 
