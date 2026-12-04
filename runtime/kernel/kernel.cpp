@@ -437,6 +437,55 @@ void kernel::UpdateTimeStampBundle()
 
 uint32_t kernel::PhysicalHighWater() { return g_phys.HighWater(); }
 
+// A recorded command stream's (gpu/stream.h).
+namespace
+{
+    std::atomic<void (*)(uint32_t)> g_heapResolved{ nullptr };
+    kernel::Heap& HeapOf(uint32_t heap) { return heap ? g_heap : g_phys; }
+}
+
+uint64_t kernel::LiveGeneration(uint32_t heap) { return HeapOf(heap).generation.load(std::memory_order_acquire); }
+
+void kernel::LiveBlocks(uint32_t heap, HeapBlocks& out)
+{
+    Heap& from = HeapOf(heap);
+    std::lock_guard held(from.lock);
+    out.top = from.top.load(std::memory_order_relaxed);
+    out.live.assign(from.live.begin(), from.live.end());
+}
+
+void kernel::InstallLiveBlocks(uint32_t heap, const HeapBlocks& blocks)
+{
+    Heap& into = HeapOf(heap);
+    std::lock_guard held(into.lock);
+    into.live.clear();
+    into.liveBytes = 0;
+    for (const auto& [address, size] : blocks.live)
+    {
+        into.live[address] = size;
+        into.liveBytes += size;
+    }
+    // What was freed below the mark may be a recorded block now, and the
+    // mark is the recording's: nothing else allocates while one is played.
+    into.free.clear();
+    into.top.store(blocks.top, std::memory_order_release);
+    into.generation.fetch_add(1, std::memory_order_release);
+}
+
+bool kernel::HeapBlockAt(uint32_t address, uint32_t& from, uint32_t& size)
+{
+    std::lock_guard held(g_heap.lock);
+    auto it = g_heap.live.upper_bound(address);
+    if (it == g_heap.live.begin()) return false;
+    --it;
+    if (uint64_t(address) >= uint64_t(it->first) + it->second) return false;
+    from = it->first;
+    size = it->second;
+    return true;
+}
+
+void kernel::OnHeapResolved(void (*resolved)(uint32_t address)) { g_heapResolved.store(resolved, std::memory_order_release); }
+
 uint32_t kernel::ToPhysical(uint32_t va)
 {
     // Exactly the sequence the title inlines around its Vd* calls:
@@ -481,6 +530,7 @@ uint32_t kernel::FromPhysical(uint32_t phys)
         // Worth counting: this is the case that used to come out wrong.
         if (mightBeArena && phys < (g_phys.HighWater() - guest::kPhysicalBase))
             g_physicalCorrected++;
+        if (const auto resolved = g_heapResolved.load(std::memory_order_relaxed)) resolved(cached);
         return cached;
     }
 
@@ -488,7 +538,12 @@ uint32_t kernel::FromPhysical(uint32_t phys)
     // be named before the title allocates it, so it is better to answer than
     // to refuse.
     if (mightBeArena && phys < (g_phys.HighWater() - guest::kPhysicalBase)) return arena;
-    if (mightBeCached) return cached;
+    if (mightBeCached)
+    {
+        // The image's window as well: what the title keeps there, it may write.
+        if (const auto resolved = g_heapResolved.load(std::memory_order_relaxed)) resolved(cached);
+        return cached;
+    }
     return 0;
 }
 

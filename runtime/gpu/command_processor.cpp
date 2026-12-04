@@ -160,6 +160,9 @@ namespace
         std::unordered_set<uint64_t> shadersSeen;
 
         uint64_t swapsParsed = 0;         // PM4_XE_SWAP packets met
+        uint64_t drawPackets = 0;         // draw packets executed
+        // A recorded stream is being replayed (gpu::detail::SetReplaying).
+        bool replaying = false;
         // A frame's cost as the consumer sees it, swap to swap: its own CPU
         // time, and the wall clock. A frame over a vertical blank's worth
         // waits for the next one, so the spread says more than the average.
@@ -493,6 +496,7 @@ namespace
     {
         if (count < 1) return;
         g.idleSinceDraw = false;
+        g.drawPackets++;
         const gpu::DrawInitiator draw{ s.Next() };
         WriteRegister(gpu::VGT_DRAW_INITIATOR, draw.value);
 
@@ -612,6 +616,8 @@ namespace
         };
         g.regMemWaits++;
         if (matches(current())) return;
+        // Nobody is there to make it match (SetReplaying).
+        if (g.replaying) return;
         g.regMemStalls++;
 
         const auto began = std::chrono::steady_clock::now();
@@ -833,7 +839,10 @@ namespace
             // { cpu mask }: a command-processor interrupt, once per processor named.
             if (count < 1) break;
             if (g.idleSinceDraw) vk::renderer::BeforeCompletion();
-            RaiseCommandProcessorInterrupt(s.Next());
+            {
+                const uint32_t processors = s.Next();
+                if (!g.replaying) RaiseCommandProcessorInterrupt(processors);
+            }
             break;
 
         case PM4_SET_CONSTANT:
@@ -1016,6 +1025,87 @@ void gpu::detail::ExecuteRing(uint32_t base, uint32_t readIndex, uint32_t mask, 
     Source s{ base, readIndex, mask, dwords };
     Execute(s, 0);
 }
+
+namespace
+{
+    constexpr uint32_t kProcessorMagic = 0x54535043;   // "CPST"
+
+    void Put(std::vector<uint8_t>& out, const void* bytes, size_t size)
+    {
+        const uint8_t* from = static_cast<const uint8_t*>(bytes);
+        out.insert(out.end(), from, from + size);
+    }
+    template <typename T> void Put(std::vector<uint8_t>& out, T value) { Put(out, &value, sizeof value); }
+
+    struct Taking
+    {
+        const uint8_t* at;
+        size_t left;
+        bool Take(void* into, size_t size)
+        {
+            if (size > left) return false;
+            std::memcpy(into, at, size);
+            at += size;
+            left -= size;
+            return true;
+        }
+        template <typename T> bool Take(T& value) { return Take(&value, sizeof value); }
+    };
+}
+
+void gpu::detail::SaveProcessor(std::vector<uint8_t>& out)
+{
+    Put(out, kProcessorMagic);
+    Put(out, uint32_t(gpu::kRegisterCount));
+    Put(out, g.registers.values, sizeof g.registers.values);
+    Put(out, g.binSelect);
+    Put(out, g.binMask);
+    Put(out, uint32_t(g.idleSinceDraw));
+    for (uint32_t type = 0; type < 2; type++)
+    {
+        const std::vector<uint32_t>* code = g.shader[type];
+        Put(out, g.shaderHash[type]);
+        Put(out, uint32_t(code ? code->size() : 0));
+        if (code && !code->empty()) Put(out, code->data(), code->size() * 4);
+    }
+    std::lock_guard<std::mutex> guard(g.displayLutLock);
+    Put(out, uint32_t(g.displayLutReady.load(std::memory_order_relaxed)));
+    Put(out, g.displayLut, sizeof g.displayLut);
+    Put(out, g.displayLutPending, sizeof g.displayLutPending);
+}
+
+bool gpu::detail::RestoreProcessor(const uint8_t* bytes, size_t size)
+{
+    Taking in{ bytes, size };
+    uint32_t magic = 0, count = 0, idle = 0;
+    if (!in.Take(magic) || !in.Take(count) || magic != kProcessorMagic || count != gpu::kRegisterCount) return false;
+    if (!in.Take(g.registers.values, sizeof g.registers.values)) return false;
+    // Every block stamped afresh: nothing kept by a stamp is the file's now.
+    const uint64_t stamp = ++g.registers.writes;
+    for (uint64_t& block : g.registers.stamps) block = stamp;
+    if (!in.Take(g.binSelect) || !in.Take(g.binMask) || !in.Take(idle)) return false;
+    g.idleSinceDraw = idle != 0;
+    for (uint32_t type = 0; type < 2; type++)
+    {
+        uint32_t words = 0;
+        if (!in.Take(g.shaderHash[type]) || !in.Take(words) || words > (64u << 10)) return false;
+        std::vector<uint32_t>& kept = g.immediate[type];
+        kept.resize(words);
+        if (words && !in.Take(kept.data(), size_t(words) * 4)) return false;
+        g.shader[type] = words ? &kept : nullptr;
+    }
+    uint32_t ready = 0;
+    std::lock_guard<std::mutex> guard(g.displayLutLock);
+    if (!in.Take(ready) || !in.Take(g.displayLut, sizeof g.displayLut) ||
+        !in.Take(g.displayLutPending, sizeof g.displayLutPending))
+        return false;
+    g.displayLutReady.store(ready != 0, std::memory_order_release);
+    return true;
+}
+
+void gpu::detail::SetReplaying(bool on) { g.replaying = on; }
+uint64_t gpu::detail::SwapsParsed() { return g.swapsParsed; }
+uint64_t gpu::detail::DrawPackets() { return g.drawPackets; }
 
 uint32_t gpu::detail::RegisterOrAperture(uint32_t index)
 {
