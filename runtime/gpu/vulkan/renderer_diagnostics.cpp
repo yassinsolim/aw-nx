@@ -1054,6 +1054,16 @@ void vk::renderer::Report()
     if (g.textureSlotsKept || g.textureSlotsLookedUp)
         LOGI("renderer: texture slots bound: %llu kept from the draw before, %llu looked up",
              (unsigned long long)g.textureSlotsKept, (unsigned long long)g.textureSlotsLookedUp);
+    if (g.depthClears || g.depthClearsUnopened || g.depthClearsUnwritten)
+    {
+        const double frames = double(std::max<uint64_t>(g.frames, 1));
+        LOGI("renderer: the title's clears of a depth target: %llu made (%.1f MB a frame); %llu not needed, the"
+             " target untouched since its last; %llu more (%.1f MB a frame) not needed with MW2_CHIP_CUTS, nothing"
+             " drawn into the target able to write depth or stencil",
+             (unsigned long long)g.depthClears, double(g.depthClearBytes) / frames / 1048576.0,
+             (unsigned long long)g.depthClearsUnopened, (unsigned long long)g.depthClearsUnwritten,
+             double(g.depthClearBytesUnwritten) / frames / 1048576.0);
+    }
     if (g.drawNanoseconds || g.submitNanoseconds)
         LOGI("renderer: %llu ms in Draw (%llu ms of it binding textures), %llu ms in Resolve,"
              " %llu ms in Submit, %llu ms waiting for the queue",

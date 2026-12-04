@@ -2,6 +2,8 @@
 // finished frame copied out for the window.
 #include "renderer_state.h"
 #include "display_table.h"
+#include "sharpen.h"
+#include "../draw_cuts.h"
 #include "presenter.h"
 #include "texture_cache.h"
 #include "texture_formats.h"
@@ -912,37 +914,49 @@ void vk::renderer::Swap(uint32_t frontBuffer, [[maybe_unused]] void (*deliver)(u
     }
     else vk::WaitUntilTaken(g.presentSerial[index]);
 
-    RecordBarrier(frame.image, VK_IMAGE_ASPECT_COLOR_BIT,
-                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                  VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-                  kShaderStages, VK_PIPELINE_STAGE_TRANSFER_BIT);
-    // After the window's copy out of it, and the dumps' and the display
-    // table's work on it, the last time round.
-    RecordBarrier(present, VK_IMAGE_ASPECT_COLOR_BIT,
-                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                  0, VK_ACCESS_TRANSFER_WRITE_BIT,
-                  VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                  VK_PIPELINE_STAGE_TRANSFER_BIT);
+    // The copy and the display's colour table in one pass (MW2_CHIP_CUTS)
+    // where the frame is an image of the presented one's kind and size, which
+    // is every frame of a title that draws its front buffer at the display's
+    // size: the pass reads the frame's own texels, so nothing is filtered or
+    // converted on the way and the presented image is, to the bit, what the
+    // copy and the pass over it made.
+    const bool whole = gpu::chip_cuts::Table() && frame.view && frame.scale == 1 &&
+                       frame.format == vk::sharpen::kFrameFormat && frame.width == g.presentWidth &&
+                       frame.height == g.presentHeight && !(g.presentWidth & 7) && !(g.presentHeight & 7);
+    if (!whole || !vk::display::Copy(frame.view, present, g.presentWidth, g.presentHeight))
+    {
+        RecordBarrier(frame.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                      kShaderStages, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        // After the window's copy out of it, and the dumps' and the display
+        // table's work on it, the last time round.
+        RecordBarrier(present, VK_IMAGE_ASPECT_COLOR_BIT,
+                      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                      0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT);
 
-    VkImageBlit blit{};
-    blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-    blit.srcOffsets[1] = Scaled(int32_t(frame.width), int32_t(frame.height), 1, frame.scale);
-    blit.dstSubresource = blit.srcSubresource;
-    blit.dstOffsets[1] = { int32_t(g.presentWidth), int32_t(g.presentHeight), 1 };
-    const VkImage frameImage = frame.image;
-    Record([=](VkCommandBuffer command) {
-        vkCmdBlitImage(command, frameImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                       present, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
-    });
-    RecordBarrier(frame.image, VK_IMAGE_ASPECT_COLOR_BIT,
-                  VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                  VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
-                  VK_PIPELINE_STAGE_TRANSFER_BIT, kShaderStages);
+        VkImageBlit blit{};
+        blit.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        blit.srcOffsets[1] = Scaled(int32_t(frame.width), int32_t(frame.height), 1, frame.scale);
+        blit.dstSubresource = blit.srcSubresource;
+        blit.dstOffsets[1] = { int32_t(g.presentWidth), int32_t(g.presentHeight), 1 };
+        const VkImage frameImage = frame.image;
+        Record([=](VkCommandBuffer command) {
+            vkCmdBlitImage(command, frameImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           present, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+        });
+        RecordBarrier(frame.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                      VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT, kShaderStages);
 
-    // What a television is handed has been through the display's colour table,
-    // so what the window and the frame dumps show has to be too.
-    vk::display::Apply(present, g.presentWidth, g.presentHeight,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        // What a television is handed has been through the display's colour
+        // table, so what the window and the frame dumps show has to be too.
+        vk::display::Apply(present, g.presentWidth, g.presentHeight,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    }
 
     RecordBarrier(present, VK_IMAGE_ASPECT_COLOR_BIT,
                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,

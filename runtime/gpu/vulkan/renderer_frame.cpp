@@ -11,6 +11,7 @@
 #include "../../pacing_trace.h"
 #include "../../report.h"
 #include "../../load_boost.h"
+#include "../draw_cuts.h"
 
 #include <algorithm>
 #include <atomic>
@@ -609,6 +610,7 @@ namespace vk::renderer::detail
         ZcullFrame(worldDrawn);
         EarlyZFrame(worldDrawn);
         ViewCullFrame(worldDrawn);
+        gpu::chip_cuts::Frame(worldDrawn);
         adaptive::Frame(worldDrawn, SceneNow());
         SetCutsceneActive(!worldDrawn);
         if (worldDrawn)
