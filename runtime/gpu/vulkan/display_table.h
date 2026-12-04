@@ -27,5 +27,12 @@ namespace vk::display
     // in on entry and is restored on exit.
     void Apply(void* image, uint32_t width, uint32_t height, int layout);
 
+    // The copy of the frame and the table in one pass: `image` is written
+    // from `frameView`, a view of an 8-bit image of `image`'s size in the
+    // layout shaders read, each texel through the table. `image` is left in
+    // the layout transfers write, as Apply leaves it. False where it cannot
+    // (no table yet, no pipeline): the caller copies and applies.
+    bool Copy(void* frameView, void* image, uint32_t width, uint32_t height);
+
     void Report();
 }
