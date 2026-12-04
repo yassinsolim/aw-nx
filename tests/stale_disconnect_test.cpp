@@ -8,6 +8,12 @@
 //   * A remembered address answers for one packet and is then forgotten.
 //   * It is forgotten a minute after it was remembered, packet or no packet.
 //   * Another address's packet is the match's: never taken.
+
+// The checks build as Release by default (tests/CMakeLists.txt), which defines
+// NDEBUG: without this every assert below would compile to nothing.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "aw_stale_disconnect.h"
 
 #include <cassert>
