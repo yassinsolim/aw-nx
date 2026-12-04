@@ -100,6 +100,14 @@ GUEST_HOOK(T_SV_FlagDrop)
     GUEST_ORIG(T_SV_FlagDrop)(ctx, base);
 }
 
+// (client number, reason).
+GUEST_HOOK(T_SV_KickClient)
+{
+    LOGW("server: player %d is sent away without a drop: \"%s\", asked from %08X", int(int8_t(ctx.r3.u32)),
+         ctx.r4.u32 ? reinterpret_cast<const char*>(base + ctx.r4.u32) : "", uint32_t(ctx.lr));
+    GUEST_ORIG(T_SV_KickClient)(ctx, base);
+}
+
 // (party, tell the host).
 GUEST_HOOK(T_Party_Stop)
 {

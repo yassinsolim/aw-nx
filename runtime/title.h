@@ -471,16 +471,21 @@
 #define T_SV_CheckTimeouts          82405470
 #define T_SV_DropClient             8240F5A8
 #define T_CL_ServerDisconnected     825FC618
-// What the drop above does not show. sub_82409FB0, once a server frame for
-// every client, drops one whose word at +0x31AE8 is set (1: EXE_DISCONNECTED,
-// 2: EXE_LOSTRELIABLECOMMANDS, 3: its own text); sub_8240C358(client number,
-// why, label) sets it, for the lobby's code: why 1 comes from sub_825D8F48,
-// the lobby's handler of a member's "%ipa_dis" (the member said it leaves),
-// which sub_825E8A00 sends for sub_825E8D88(party, tell), the end of a
-// party on the member's side. sub_82486A48 is one turn of the main loop.
-#define T_SV_FlagDrop               8240C358
-#define T_Party_Stop                825E8D88
-#define T_Party_SendLeave           825E8A00   // also sub_825CD098's, a session's end
+// What the drop above does not show. sub_824053B0, once a server frame for
+// every client, sends away one whose word at +0x31AE8 is set (1:
+// EXE_DISCONNECTED, 2: EXE_LOSTRELIABLECOMMANDS, 3: its own text) through
+// sub_82410318(client number, reason), not through the drop above;
+// sub_82407758(client number, why, label) sets the word, for the lobby's
+// code: why 1 comes from sub_825D4348, the lobby's handler of a member's
+// "%ipa_dis" (the member said it leaves), which sub_825E3E00 sends for
+// sub_825E4188(party, tell), the end of a party on the member's side, and
+// for sub_825C8498, a session's. sub_82486A48 is one turn of the main loop.
+// (The image file of the executable is laid out as in memory: a section's
+// file offset in its header is not where the section is.)
+#define T_SV_FlagDrop               82407758
+#define T_SV_KickClient             82410318
+#define T_Party_Stop                825E4188
+#define T_Party_SendLeave           825E3E00
 #define T_Com_Frame                 82486A48
 
 // The aim down the sight (weapon_timing.cpp, MW2_TRACE_AIM). Found in the
