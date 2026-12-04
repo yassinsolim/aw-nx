@@ -13,15 +13,38 @@
 //   * A Mesa blob streamed in pieces (StreamMesaBlob) gives pieces that each
 //     load as Mesa loads a blob, holding every object as it was; a blob cut
 //     short or naming a size past its end gives the objects before that.
-//   * At the Switch's close from the HOME menu the cache is written when the
-//     card can be done with 3 s of the system's 15 left (WriteFitsTheClose):
-//     the caches the console has shown fit from any close seen, one of 400 MB
-//     does not, and a close that is already late writes nothing.
+//   * The copy the cache is written from has room for what another thread
+//     compiles between the cache's being measured and its being copied, and
+//     a copy the driver calls incomplete is a cache and is written (CopyRoom,
+//     CopyTaken): taken for a failure, it was a save dropped without a word.
+//   * At the Switch's close from the HOME menu the cache's write has the
+//     first 10 of the system's 15 s (WriteFitsTheClose, WriteGoesOn): the
+//     caches the console has shown are begun from any close seen, one that
+//     would not be done by then is not, and one that is begun is given up
+//     at its next piece when the time is gone.
+//   * The file is replaced so that a run ending at any point of the write
+//     leaves a whole cache for the next start: the one that was there, or
+//     the new one (runtime/gpu/vulkan/cache_file.h). Held here to files in
+//     memory that end the run at each of the write's operations in turn and
+//     the two starts after it at each of theirs -- a write that is cut off
+//     having left the file its whole length and not its bytes, so that a
+//     file a run was still writing is never taken for a cache -- on a file
+//     system that renames over a file and on one that will not (Horizon's),
+//     with every step failing, with the write given up before each piece,
+//     and with whatever an earlier run can have left beside the cache; and
+//     to the real files of this machine, with both kinds of rename.
+#include "gpu/vulkan/cache_file.h"
 #include "gpu/vulkan/pipeline_cache_rules.h"
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <initializer_list>
+#include <map>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace
@@ -317,25 +340,52 @@ namespace
             }
     }
 
+    void CopyRule()
+    {
+        constexpr size_t kMB = size_t(1) << 20;
+        for (const size_t megabytes : { size_t(0), size_t(1), size_t(105), size_t(250), size_t(400) })
+        {
+            const size_t size = megabytes * kMB, room = rules::CopyRoom(size);
+            Check(room >= size + kMB, "the copy of a " + std::to_string(megabytes) +
+                                          " MB cache has room for a megabyte made meanwhile");
+            Check(room >= size + size / 64, "and for a sixty-fourth of the cache");
+            Check(room <= size + size / 32 + kMB, "and is not a second cache");
+        }
+        // Thirteen maps in one launch (4 Dec 2026): 249,928 KB measured, and
+        // the frame arena given back before the copy was made.
+        Check(rules::CopyRoom(size_t(249928) << 10) - (size_t(249928) << 10) > 4 * kMB,
+              "a 244 MB cache's copy has 4 MB and more for what is compiled meanwhile");
+
+        constexpr size_t kHeader = rules::kDriverHeaderBytes;
+        Check(rules::CopyTaken(true, false, 5000) == rules::Copy::Whole, "VK_SUCCESS is the whole cache");
+        Check(rules::CopyTaken(false, true, 5000) == rules::Copy::Short,
+              "VK_INCOMPLETE is a cache, short of what was made meanwhile: written, not dropped");
+        Check(rules::CopyTaken(false, true, kHeader) == rules::Copy::Short, "down to the driver's header alone");
+        Check(rules::CopyTaken(false, false, 5000) == rules::Copy::None, "an error is nothing to write");
+        Check(rules::CopyTaken(false, true, 0) == rules::Copy::None &&
+                  rules::CopyTaken(false, true, kHeader - 1) == rules::Copy::None,
+              "VK_INCOMPLETE with less than the driver's header is nothing to write");
+        Check(rules::CopyTaken(true, false, 0) == rules::Copy::None, "VK_SUCCESS with no bytes is nothing to write");
+    }
+
     void CloseRule()
     {
         constexpr uint64_t kMB = 1u << 20;
-        // The closes of 2 Dec 2026 came to the write 2.4 to 4.5 s after the
-        // request (the teardown that is gone since is not in that), with 105
-        // to 178 MB to write.
-        for (const uint64_t megabytes : { 105u, 120u, 157u, 178u })
-            for (const uint64_t elapsed : { 0u, 600u, 2400u, 4500u })
+        // The closes of 3 and 4 Dec 2026 came to the write 0.1 to 1 s after
+        // the request, with 105 to 250 MB to write.
+        for (const uint64_t megabytes : { 105u, 148u, 189u, 219u, 250u })
+            for (const uint64_t elapsed : { 0u, 100u, 300u, 700u, 1000u })
                 Check(rules::WriteFitsTheClose(megabytes * kMB, elapsed),
-                      std::to_string(megabytes) + " MB, " + std::to_string(elapsed) + " ms after the request, is written");
-        // 178 MB counts as 5.7 s at 32 MB a second: with 3 s kept, it has to
-        // begin within 6.3 s.
-        Check(rules::WriteFitsTheClose(178 * kMB, 6300), "178 MB begun 6.3 s after the request is written");
-        Check(!rules::WriteFitsTheClose(178 * kMB, 6400), "178 MB begun 6.4 s after the request is not");
+                      std::to_string(megabytes) + " MB, " + std::to_string(elapsed) + " ms after the request, is begun");
+        // 178 MB counts as 5.7 s at 32 MB a second: it has to begin within
+        // 4.3 s of the request to be done 10 s after it.
+        Check(rules::WriteFitsTheClose(178 * kMB, 4300), "178 MB begun 4.3 s after the request is written");
+        Check(!rules::WriteFitsTheClose(178 * kMB, 4400), "178 MB begun 4.4 s after the request is not");
         Check(!rules::WriteFitsTheClose(400 * kMB, 0), "400 MB is not written at a close");
-        Check(rules::WriteFitsTheClose(375 * kMB, 0) && !rules::WriteFitsTheClose(376 * kMB, 0),
-              "the most a close writes at once is 375 MB");
-        Check(rules::WriteFitsTheClose(0, 12000) && !rules::WriteFitsTheClose(0, 12001),
-              "nothing is begun in the close's last 3 s");
+        Check(rules::WriteFitsTheClose(312 * kMB, 0) && !rules::WriteFitsTheClose(313 * kMB, 0),
+              "the most a close writes at once is 312 MB");
+        Check(rules::WriteFitsTheClose(0, 10000) && !rules::WriteFitsTheClose(0, 10001),
+              "nothing is begun once the write's 10 s are gone");
         // Later or larger never fits where sooner or smaller did not.
         bool ordered = true;
         for (uint64_t megabytes = 0; megabytes <= 512; megabytes += 16)
@@ -344,6 +394,634 @@ namespace
                     ordered = ordered && !rules::WriteFitsTheClose((megabytes + 16) * kMB, elapsed) &&
                               !rules::WriteFitsTheClose(megabytes * kMB, elapsed + 500);
         Check(ordered, "a write that does not fit does not fit later or larger");
+
+        // A write under way goes on to its next piece until the time is gone.
+        Check(rules::WriteGoesOn(0) && rules::WriteGoesOn(9999), "a write goes on through the 10 s it has");
+        Check(!rules::WriteGoesOn(10000) && !rules::WriteGoesOn(14000), "and is given up from then on");
+        // What follows it -- the piece at the card, at the slowest the card
+        // has been (3 MB a second), and the half second of the end reports,
+        // exit.txt and the exit -- has its time twice over.
+        const uint64_t piece = vk::pipeline::cache_file::kPieceBytes * 1000 / (3 * kMB);
+        Check(rules::kCloseWriteMs + 2 * (piece + 500) <= rules::kCloseAllowedMs,
+              "the write's time leaves the rest of the close twice what it takes");
+        // MW2_PIPELINE_CACHE_CLOSE_MS: another time for it.
+        Check(rules::WriteFitsTheClose(8 * kMB, 0, 300) && !rules::WriteFitsTheClose(16 * kMB, 0, 300) &&
+                  rules::WriteGoesOn(299, 300) && !rules::WriteGoesOn(300, 300),
+              "the write's time can be set");
+    }
+
+    namespace file = vk::pipeline::cache_file;
+
+    // A run that ends: thrown through cache_file's code, as the system taking
+    // the process away cuts it off.
+    struct Ended {};
+
+    // What is on the card where a file has its length and not yet its bytes.
+    constexpr uint8_t kUnwritten = 0xEE;
+
+    // Files in memory, as unkind as a card may be to a run that ends. The
+    // operation numbered `endAt` (from 1) is the one the run does not
+    // survive:
+    //   * a write has made the file as long as it was going to be and put
+    //     half its bytes there;
+    //   * a flush has not been made, and the piece written last, which the
+    //     system still held in memory, is not on the card: the file has its
+    //     length and not those bytes;
+    //   * any other has done nothing.
+    // `failing` names an operation that fails instead, from its `failFrom`th
+    // time on: "create", "write" (which puts half its bytes down), "flush",
+    // "close", "rename", "remove <path>".
+    struct FakeFiles
+    {
+        using Handle = int;
+        std::map<std::string, std::vector<uint8_t>> files;
+        std::map<Handle, std::string> open;
+        std::map<Handle, size_t> lastPiece;
+        // False: Horizon's file system, which will not rename over a file.
+        bool renameReplaces = true;
+        int operations = 0, endAt = 0, handles = 0;
+        std::string failing;
+        int failFrom = 1, failed = 0;
+        std::string why;
+
+        void Begin()
+        {
+            if (++operations == endAt) throw Ended{};
+        }
+        bool Fails(const std::string& what)
+        {
+            if (what != failing || ++failed < failFrom) return false;
+            why = what + " failed";
+            return true;
+        }
+        Handle Create(const std::string& path)
+        {
+            Begin();
+            if (Fails("create")) return 0;
+            files[path].clear();
+            open[++handles] = path;
+            return handles;
+        }
+        bool Write(Handle f, const void* bytes, size_t size)
+        {
+            const uint8_t* from = static_cast<const uint8_t*>(bytes);
+            std::vector<uint8_t>& to = files[open.at(f)];
+            const bool ends = ++operations == endAt, fails = !ends && Fails("write");
+            to.insert(to.end(), from, from + (ends || fails ? size / 2 : size));
+            if (ends)
+            {
+                to.insert(to.end(), size - size / 2, kUnwritten);
+                throw Ended{};
+            }
+            lastPiece[f] = fails ? size / 2 : size;
+            return !fails;
+        }
+        bool Flush(Handle f)
+        {
+            if (++operations == endAt)
+            {
+                std::vector<uint8_t>& to = files[open.at(f)];
+                std::fill(to.end() - std::ptrdiff_t(std::min(lastPiece[f], to.size())), to.end(), kUnwritten);
+                throw Ended{};
+            }
+            return !Fails("flush");
+        }
+        bool Close(Handle f)
+        {
+            Begin();
+            open.erase(f);
+            return !Fails("close");
+        }
+        bool Exists(const std::string& path) { return files.count(path) != 0; }
+        uint64_t Size(const std::string& path)
+        {
+            const auto found = files.find(path);
+            return found == files.end() ? 0 : found->second.size();
+        }
+        bool Remove(const std::string& path)
+        {
+            Begin();
+            if (Fails("remove " + path)) return false;
+            files.erase(path);
+            return true;
+        }
+        bool Rename(const std::string& from, const std::string& to)
+        {
+            Begin();
+            if (Fails("rename")) return false;
+            if (!files.count(from) || (!renameReplaces && files.count(to)))
+            {
+                why = "rename refused";
+                return false;
+            }
+            std::vector<uint8_t> bytes = std::move(files[from]);
+            files.erase(from);
+            files[to] = std::move(bytes);
+            return true;
+        }
+        const std::string& Why() const { return why; }
+    };
+
+    const std::string kCache = "cache/pipeline.vkcache";
+    const std::string kPartial = file::PartialOf(kCache);
+    const std::string kFinished = file::FinishedOf(kCache);
+    constexpr size_t kTestPiece = 16;
+
+    // The test's cache file: its payload's length, then the payload, as the
+    // runtime's header gives the length of what follows it.
+    std::vector<uint8_t> Head(size_t payload)
+    {
+        std::vector<uint8_t> head(8);
+        const uint64_t length = payload;
+        std::memcpy(head.data(), &length, 8);
+        return head;
+    }
+    std::vector<uint8_t> Payload(size_t size, uint8_t seed)
+    {
+        std::vector<uint8_t> out(size);
+        for (size_t i = 0; i < size; i++) out[i] = uint8_t(seed + i * 31);
+        return out;
+    }
+    std::vector<uint8_t> File(const std::vector<uint8_t>& payload)
+    {
+        std::vector<uint8_t> out = Head(payload.size());
+        out.insert(out.end(), payload.begin(), payload.end());
+        return out;
+    }
+    // What the runtime's header can say of a file: that it is as long as it
+    // says. Not that its bytes are there.
+    bool LooksWhole(const std::vector<uint8_t>& bytes)
+    {
+        uint64_t length = 0;
+        if (bytes.size() < 8) return false;
+        std::memcpy(&length, bytes.data(), 8);
+        return bytes.size() == 8 + length;
+    }
+
+    // A write as it is tried: given up before piece `stopBefore` (from 0; -1
+    // never), or with an operation failing.
+    struct Attempt
+    {
+        const char* name;
+        int stopBefore = -1;
+        const char* failing = "";
+        int failFrom = 1;
+    };
+
+    // What an earlier run left beside the cache.
+    enum class Beside
+    {
+        Nothing,
+        Unfinished,   // a `.partial` a few bytes long
+        Lookalike,    // a `.partial` with its whole length: a run that ended in its last piece
+        Finished,     // a `.new` a start could not put in place
+    };
+    const std::vector<uint8_t> kStub = { 9, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3 };
+    const std::vector<uint8_t> kLookalike = File(Payload(60, 0x33));
+    const std::vector<uint8_t> kEarlier = File(Payload(44, 0x55));
+
+    struct Outcome
+    {
+        FakeFiles files;
+        file::Result result;
+        bool ended = false;
+    };
+
+    // `payload` written over `old` (null: no file yet) with `beside` there;
+    // ended at operation `endAt`.
+    Outcome Write(const Attempt& attempt, bool renameReplaces, const std::vector<uint8_t>* old, Beside beside,
+                  const std::vector<uint8_t>& payload, int endAt)
+    {
+        Outcome out;
+        FakeFiles& files = out.files;
+        files.renameReplaces = renameReplaces;
+        if (old) files.files[kCache] = *old;
+        if (beside == Beside::Unfinished) files.files[kPartial] = kStub;
+        if (beside == Beside::Lookalike) files.files[kPartial] = kLookalike;
+        if (beside == Beside::Finished) files.files[kFinished] = kEarlier;
+        files.endAt = endAt;
+        files.failing = attempt.failing;
+        files.failFrom = attempt.failFrom;
+        const std::vector<uint8_t> head = Head(payload.size());
+        int piece = 0;
+        try
+        {
+            out.result = file::Replace(files, kCache, head.data(), head.size(), payload.data(), payload.size(),
+                                       [&] { return piece++ != attempt.stopBefore; }, kTestPiece);
+        }
+        catch (const Ended&)
+        {
+            out.ended = true;
+        }
+        return out;
+    }
+
+    // The caches a start may find under the cache's name: null for none.
+    using Caches = std::vector<const std::vector<uint8_t>*>;
+
+    // The starts after a run: Settle ended at operation `first`, the start
+    // after that at `second`, and the third left to run (0: not ended). True
+    // when the cache's name then holds one of `may`, whole, with nothing
+    // beside it. `is`: which.
+    bool NextStarts(FakeFiles files, const Caches& may, int first, int second,
+                    const std::vector<uint8_t>** is = nullptr)
+    {
+        const auto valid = [&files](const std::string& finished) { return LooksWhole(files.files.at(finished)); };
+        files.open.clear();
+        files.failing.clear();
+        for (const int endAt : { first, second, 0 })
+        {
+            files.operations = 0;
+            files.endAt = endAt;
+            try
+            {
+                file::Settle(files, kCache, valid);
+            }
+            catch (const Ended&)
+            {
+            }
+        }
+        if (files.files.count(kPartial) || files.files.count(kFinished)) return false;
+        const auto found = files.files.find(kCache);
+        for (const std::vector<uint8_t>* cache : may)
+            if (cache ? found != files.files.end() && found->second == *cache : found == files.files.end())
+            {
+                if (is) *is = cache;
+                return true;
+            }
+        return false;
+    }
+
+    void FileProtocol()
+    {
+        const std::vector<uint8_t> old = File(Payload(52, 0x11));
+        const std::vector<uint8_t> payload = Payload(100, 0x77);   // seven pieces of 16 after the header's one
+        const std::vector<uint8_t> fresh = File(payload);
+        Check(LooksWhole(old) && LooksWhole(fresh) && LooksWhole(kLookalike) && LooksWhole(kEarlier) &&
+                  !LooksWhole(kStub),
+              "the test's files say how long they are meant to be");
+
+        enum class Expect { Done, GivenUp, AsItWas, Beside };
+        const Attempt attempts[] = {
+            { "written through" },
+            { "given up before its first piece", 0 },
+            { "given up after the header", 1 },
+            { "given up half way", 4 },
+            { "given up before its last piece", 7 },
+            { "that cannot be made", -1, "create" },
+            { "whose first piece the card refuses", -1, "write" },
+            { "whose fifth piece the card refuses", -1, "write", 5 },
+            { "that cannot be pushed to the card", -1, "flush" },
+            { "that cannot be closed", -1, "close" },
+            { "that cannot be renamed", -1, "rename" },
+            { "that cannot be renamed a second time", -1, "rename", 2 },
+            { "that cannot be renamed a third time", -1, "rename", 3 },
+            { "whose old file cannot be removed", -1, "remove cache/pipeline.vkcache" },
+            { "beside a finished copy that cannot be removed", -1, "remove cache/pipeline.vkcache.new" },
+        };
+        const struct
+        {
+            Beside beside;
+            const char* name;
+        } besides[] = { { Beside::Nothing, "" },
+                        { Beside::Unfinished, ", an unfinished write beside it" },
+                        { Beside::Lookalike, ", a write beside it that ended in its last piece" },
+                        { Beside::Finished, ", a finished copy beside it that no start put in place" } };
+        int scenarios = 0, runs = 0;
+        for (const bool renameReplaces : { true, false })
+            for (const bool hadOld : { true, false })
+                for (const auto& [beside, besideName] : besides)
+                    for (const Attempt& attempt : attempts)
+                    {
+                        scenarios++;
+                        const std::vector<uint8_t>* before = hadOld ? &old : nullptr;
+                        const std::string where =
+                            std::string(" (a write ") + attempt.name +
+                            (renameReplaces ? ", a rename that replaces" : ", Horizon's rename") +
+                            (hadOld ? ", a cache there before" : ", no cache before") + besideName + ")";
+                        // Under the cache's name after any start: what was
+                        // there, what was written, or what an earlier run
+                        // had finished. Never anything else.
+                        Caches may = { before, &fresh };
+                        if (beside == Beside::Finished) may.push_back(&kEarlier);
+
+                        // What is to come of it. Only Horizon's rename, with
+                        // a file to replace, takes the steps past the first
+                        // rename: the finished name, the old file's removal,
+                        // the rename into place.
+                        const bool steps = !renameReplaces && hadOld;
+                        const std::string failing = attempt.failing;
+                        Expect expect = Expect::Done;
+                        if (attempt.stopBefore >= 0) expect = Expect::GivenUp;
+                        else if (failing == "create" || failing == "write" || failing == "flush" || failing == "close")
+                            expect = Expect::AsItWas;
+                        else if (failing == "rename")
+                            expect = attempt.failFrom == 1 || (steps && attempt.failFrom == 2) ? Expect::AsItWas
+                                     : steps ? Expect::Beside : Expect::Done;
+                        else if (failing == "remove " + kCache) expect = steps ? Expect::Beside : Expect::Done;
+                        else if (failing == "remove " + kFinished)
+                            expect = beside == Beside::Finished ? Expect::AsItWas : Expect::Done;
+
+                        // Left to run: what it says, and what is there.
+                        const Outcome whole = Write(attempt, renameReplaces, before, beside, payload, 0);
+                        const FakeFiles& files = whole.files;
+                        const file::Result& result = whole.result;
+                        const auto holds = [&files](const std::string& name, const std::vector<uint8_t>& bytes) {
+                            return files.files.count(name) && files.files.at(name) == bytes;
+                        };
+                        const bool isOld = hadOld ? holds(kCache, old) : !files.files.count(kCache);
+                        const std::vector<uint8_t>* next = nullptr;
+                        const bool starts = NextStarts(files, may, 0, 0, &next);
+                        switch (expect)
+                        {
+                        case Expect::Done:
+                            Check(result.how == file::Wrote::Done && result.bytes == fresh.size() && !result.whole,
+                                  "it says it is written" + where);
+                            Check(holds(kCache, fresh) && files.files.size() == 1,
+                                  "the cache is the new one and nothing is left beside it" + where);
+                            break;
+                        case Expect::GivenUp:
+                        {
+                            Check(result.how == file::Wrote::GivenUp, "it says it was given up" + where);
+                            Check(isOld && !files.files.count(kPartial),
+                                  "the cache is as it was and nothing of the write is left beside it" + where);
+                            const size_t pieces = size_t(attempt.stopBefore);
+                            Check(result.bytes == (pieces ? 8 + (pieces - 1) * kTestPiece : 0),
+                                  "it says how much had reached the card" + where);
+                            Check(starts && next != &fresh, "and the next start does not read it" + where);
+                            break;
+                        }
+                        case Expect::AsItWas:
+                        {
+                            Check(result.how == file::Wrote::Failed && result.step[0] && !result.why.empty() &&
+                                      !result.whole,
+                                  "it says it failed, at what, and what the files said" + where);
+                            // What could not even be made leaves what a dead
+                            // run had left there to the next start.
+                            const bool untouched = failing == "create" &&
+                                                   (beside == Beside::Unfinished || beside == Beside::Lookalike);
+                            Check(isOld && (untouched || !files.files.count(kPartial)),
+                                  "the cache is as it was and nothing of the write is left beside it" + where);
+                            Check(starts && next != &fresh, "and the next start does not read it" + where);
+                            break;
+                        }
+                        case Expect::Beside:
+                            Check(result.how == file::Wrote::Failed && result.step[0] && result.whole,
+                                  "it says it failed, at what, and that the new cache is whole beside the name" +
+                                      where);
+                            Check(holds(kFinished, fresh) && !files.files.count(kPartial),
+                                  "the new cache is there under its finished name" + where);
+                            Check(starts && next == &fresh, "and the next start takes it up" + where);
+                            break;
+                        }
+                        Check(files.open.empty(), "no file is left open" + where);
+                        Check(starts, "the next start finds a whole cache" + where);
+
+                        // Ended at each of its operations in turn, and the
+                        // two starts after it each at each of their own.
+                        int torn = 0;
+                        for (int endAt = 1; endAt <= files.operations; endAt++)
+                        {
+                            const Outcome cut = Write(attempt, renameReplaces, before, beside, payload, endAt);
+                            if (!cut.ended) torn++;
+                            for (int first = 0; first <= 5; first++)
+                                for (int second = 0; second <= 5; second++, runs++)
+                                    if (!NextStarts(cut.files, may, first, second)) torn++;
+                        }
+                        Check(files.operations >= 1 && torn == 0,
+                              "ended at any of its " + std::to_string(files.operations) +
+                                  " operations, the starts after it find the old cache or the new one whole" + where);
+                    }
+        Check(scenarios == 2 * 2 * 4 * 15 && runs > 50000,
+              "every write was tried on both file systems, with and without a cache, beside each thing a run can"
+              " leave (" + std::to_string(scenarios) + " writes, " + std::to_string(runs) + " runs ended)");
+
+        // What a start makes of what it finds.
+        const auto settle = [&](bool hasFile, const std::vector<uint8_t>* partial, const std::vector<uint8_t>* finished,
+                                bool renameReplaces) {
+            FakeFiles files;
+            files.renameReplaces = renameReplaces;
+            if (hasFile) files.files[kCache] = old;
+            if (partial) files.files[kPartial] = *partial;
+            if (finished) files.files[kFinished] = *finished;
+            const file::Found found = file::Settle(
+                files, kCache, [&files](const std::string& p) { return LooksWhole(files.files.at(p)); });
+            return std::pair<file::Found, FakeFiles>(found, files);
+        };
+        const std::vector<uint8_t> cut(fresh.begin(), fresh.begin() + 40);
+        // Its whole length, and its last piece never on the card.
+        std::vector<uint8_t> lastPieceLost = fresh;
+        std::fill(lastPieceLost.end() - 4, lastPieceLost.end(), kUnwritten);
+        for (const bool renameReplaces : { true, false })
+        {
+            const std::string on = renameReplaces ? " (a rename that replaces)" : " (Horizon's rename)";
+            auto [found, files] = settle(true, nullptr, nullptr, renameReplaces);
+            Check(!found.unfinished && found.how == file::Settled::Nothing && files.operations == 0 &&
+                      files.files.at(kCache) == old,
+                  "a start with nothing beside the cache touches nothing" + on);
+            std::tie(found, files) = settle(true, &cut, nullptr, renameReplaces);
+            Check(found.unfinished && found.unfinishedBytes == cut.size() && found.how == file::Settled::Nothing &&
+                      files.files.at(kCache) == old && files.files.size() == 1,
+                  "a write that never finished is removed and the cache read as it was" + on);
+            std::tie(found, files) = settle(false, &cut, nullptr, renameReplaces);
+            Check(found.unfinished && files.files.empty(),
+                  "a first write that never finished is removed: no cache, not a broken one" + on);
+            for (const std::vector<uint8_t>* looks : std::initializer_list<const std::vector<uint8_t>*>{ &lastPieceLost, &fresh })
+            {
+                std::tie(found, files) = settle(true, looks, nullptr, renameReplaces);
+                Check(LooksWhole(*looks) && found.unfinished && found.how == file::Settled::Nothing &&
+                          files.files.at(kCache) == old && files.files.size() == 1,
+                      "a file a run was still writing is not a cache, though it has its whole length" + on);
+            }
+            std::tie(found, files) = settle(false, nullptr, &fresh, renameReplaces);
+            Check(!found.unfinished && found.how == file::Settled::TakenUp && found.bytes == fresh.size() &&
+                      files.files.at(kCache) == fresh && files.files.size() == 1,
+                  "a finished cache whose old file was already gone is put in place" + on);
+            std::tie(found, files) = settle(true, nullptr, &fresh, renameReplaces);
+            Check(found.how == file::Settled::TakenUp && files.files.at(kCache) == fresh && files.files.size() == 1,
+                  "a finished cache beside the one it was to replace is the newer and takes its place" + on);
+            std::tie(found, files) = settle(true, &cut, &fresh, renameReplaces);
+            Check(found.unfinished && found.how == file::Settled::TakenUp && files.files.at(kCache) == fresh &&
+                      files.files.size() == 1,
+                  "with an unfinished write beside both, that goes and the finished one is taken up" + on);
+            std::tie(found, files) = settle(true, nullptr, &cut, renameReplaces);
+            Check(found.how == file::Settled::Removed && found.bytes == cut.size() &&
+                      files.files.at(kCache) == old && files.files.size() == 1,
+                  "a finished file that is no cache this device reads is removed and the cache read as it was" + on);
+        }
+        {
+            FakeFiles files;
+            files.renameReplaces = false;
+            files.files[kCache] = old;
+            files.files[kFinished] = fresh;
+            files.failing = "rename";
+            const file::Found found = file::Settle(
+                files, kCache, [&files](const std::string& p) { return LooksWhole(files.files.at(p)); });
+            Check(found.how == file::Settled::Left && files.files.at(kFinished) == fresh && !found.why.empty(),
+                  "a finished cache that cannot be put in place stays where it is, and the start says why");
+        }
+
+        // goOn is asked before every piece and no oftener.
+        {
+            FakeFiles files;
+            const std::vector<uint8_t> head = Head(payload.size());
+            int asked = 0;
+            file::Replace(files, kCache, head.data(), head.size(), payload.data(), payload.size(),
+                          [&] { asked++; return true; }, kTestPiece);
+            Check(asked == 8, "a write of eight pieces asks eight times whether to go on");
+            asked = 0;
+            file::Replace(files, kCache, head.data(), head.size(), nullptr, 0, [&] { asked++; return true; }, kTestPiece);
+            Check(asked == 1 && files.files.at(kCache) == head, "a file of one part is one piece");
+        }
+    }
+
+    std::vector<uint8_t> ReadFile(const std::string& path)
+    {
+        std::vector<uint8_t> out;
+        std::FILE* f = std::fopen(path.c_str(), "rb");
+        if (!f) return out;
+        uint8_t block[65536];
+        size_t got;
+        while ((got = std::fread(block, 1, sizeof block, f)) > 0) out.insert(out.end(), block, block + got);
+        std::fclose(f);
+        return out;
+    }
+
+    void PlantFile(const std::string& path, const std::vector<uint8_t>& bytes)
+    {
+        std::FILE* f = std::fopen(path.c_str(), "wb");
+        if (!f) return;
+        std::fwrite(bytes.data(), 1, bytes.size(), f);
+        std::fclose(f);
+    }
+
+    // This machine's files with Horizon's rename, which will not go over a
+    // file that is there.
+    struct NoRenameOver : file::StdFiles
+    {
+        bool Rename(const std::string& from, const std::string& to)
+        {
+            if (Exists(to))
+            {
+                refused++;
+                return false;
+            }
+            return file::StdFiles::Rename(from, to);
+        }
+        int refused = 0;
+    };
+
+    // The same steps on this machine's own files, in pieces of the size the
+    // game writes.
+    template <class Files>
+    void RealFilesWith(Files& files, const std::string& on)
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path dir = fs::temp_directory_path(ec) / "mw2_pipeline_cache_test";
+        fs::remove_all(dir, ec);
+        if (!fs::create_directories(dir, ec))
+        {
+            Check(false, "the test's folder can be made: " + ec.message());
+            return;
+        }
+        const std::string path = (dir / "pipeline.vkcache").string(), partial = file::PartialOf(path),
+                          finished = file::FinishedOf(path);
+        const auto there = [](const std::string& p) {
+            std::error_code e;
+            return fs::exists(p, e);
+        };
+        const auto alone = [&] { return there(path) && !there(partial) && !there(finished); };
+        const auto valid = [](const std::string& p) { return LooksWhole(ReadFile(p)); };
+        const auto always = [] { return true; };
+
+        const std::vector<uint8_t> first = Payload(3000, 0x21);
+        std::vector<uint8_t> head = Head(first.size());
+        file::Result r = file::Replace(files, path, head.data(), head.size(), first.data(), first.size(), always);
+        Check(r.how == file::Wrote::Done && r.bytes == 8 + first.size(), "a first cache is written" + on);
+        Check(ReadFile(path) == File(first) && alone(), "it reads back whole and nothing is left beside it" + on);
+
+        // Two pieces and a part of a third.
+        const std::vector<uint8_t> second = Payload(2 * file::kPieceBytes + 12345, 0x42);
+        head = Head(second.size());
+        int asked = 0;
+        r = file::Replace(files, path, head.data(), head.size(), second.data(), second.size(), [&] {
+            asked++;
+            return true;
+        });
+        Check(r.how == file::Wrote::Done && asked == 4, "a cache of two pieces and a part is written in four" + on);
+        Check(ReadFile(path) == File(second) && alone(), "it replaced the first, whole" + on);
+
+        // Given up: before anything, and with two of its pieces at the card.
+        const std::vector<uint8_t> third = Payload(3 * file::kPieceBytes, 0x63);
+        head = Head(third.size());
+        for (const int stopBefore : { 0, 3 })
+        {
+            int piece = 0;
+            r = file::Replace(files, path, head.data(), head.size(), third.data(), third.size(),
+                              [&] { return piece++ != stopBefore; });
+            Check(r.how == file::Wrote::GivenUp && r.bytes == (stopBefore ? 8 + 2 * file::kPieceBytes : 0),
+                  "a write given up before piece " + std::to_string(stopBefore) + " says so, and how far it was" + on);
+            Check(ReadFile(path) == File(second) && alone(),
+                  "the cache is as it was and nothing is left beside it" + on);
+        }
+
+        // What a run that died in a write left is written over, and what a
+        // start could not put in place gives way to the newer cache.
+        PlantFile(partial, { 1, 2, 3 });
+        PlantFile(finished, File(third));
+        head = Head(first.size());
+        r = file::Replace(files, path, head.data(), head.size(), first.data(), first.size(), always);
+        Check(r.how == file::Wrote::Done && ReadFile(path) == File(first) && alone(),
+              "the next write goes over what earlier runs left beside the cache" + on);
+
+        // A folder that is not there: said, with the file system's word.
+        const std::string nowhere = (dir / "not" / "there" / "pipeline.vkcache").string();
+        r = file::Replace(files, nowhere, head.data(), head.size(), first.data(), first.size(), always);
+        Check(r.how == file::Wrote::Failed && r.step[0] && !r.why.empty() && !r.whole && !there(nowhere),
+              "a cache that cannot be made says so: " + std::string(r.step) + " (" + r.why + ")" + on);
+
+        // A start over what a run left.
+        file::Found found = file::Settle(files, path, valid);
+        Check(!found.unfinished && found.how == file::Settled::Nothing && ReadFile(path) == File(first),
+              "nothing beside it: nothing done" + on);
+        std::vector<uint8_t> cut = File(second);
+        cut.resize(cut.size() / 2);
+        PlantFile(partial, cut);
+        found = file::Settle(files, path, valid);
+        Check(found.unfinished && found.unfinishedBytes == cut.size() && found.how == file::Settled::Nothing &&
+                  alone() && ReadFile(path) == File(first),
+              "a write cut short is removed and the cache read as it was" + on);
+        PlantFile(partial, File(second));
+        found = file::Settle(files, path, valid);
+        Check(found.unfinished && found.how == file::Settled::Nothing && alone() && ReadFile(path) == File(first),
+              "a file a run was still writing is not a cache, though it has its whole length" + on);
+        PlantFile(finished, File(second));
+        found = file::Settle(files, path, valid);
+        Check(found.how == file::Settled::TakenUp && found.bytes == 8 + second.size() && alone() &&
+                  ReadFile(path) == File(second),
+              "a finished cache beside the one it was to replace takes its place" + on);
+        fs::remove(path, ec);
+        PlantFile(finished, File(third));
+        found = file::Settle(files, path, valid);
+        Check(found.how == file::Settled::TakenUp && alone() && ReadFile(path) == File(third),
+              "a finished cache whose old file was already gone is put in place" + on);
+        PlantFile(finished, cut);
+        found = file::Settle(files, path, valid);
+        Check(found.how == file::Settled::Removed && alone() && ReadFile(path) == File(third),
+              "a finished file that is no cache is removed and the cache read as it was" + on);
+
+        fs::remove_all(dir, ec);
+    }
+
+    void RealFiles()
+    {
+        file::StdFiles files;
+        RealFilesWith(files, " (this machine's files)");
+        NoRenameOver horizon;
+        RealFilesWith(horizon, " (this machine's files, Horizon's rename)");
+        Check(horizon.refused >= 3, "Horizon's rename was refused where a file was there, and the cache replaced"
+                                    " all the same");
     }
 }
 
@@ -352,7 +1030,10 @@ int main()
     KeepRule();
     DriverHeader();
     MesaStream();
+    CopyRule();
     CloseRule();
+    FileProtocol();
+    RealFiles();
     std::printf("pipeline cache: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

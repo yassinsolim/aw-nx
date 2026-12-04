@@ -232,21 +232,67 @@ namespace vk::pipeline::cache_rules
         return out;
     }
 
-    // The Switch's close from the HOME menu. The system ends the process 15
-    // seconds after it asked, and a cache half written by then is no cache
-    // (its `.partial` stays, the file is as it was) and takes the end
-    // reports and the clean exit with it: the HOME menu then reports an
-    // error. So the cache is written only if that leaves the rest of the
-    // close its time: `bytes` begun `elapsedMs` after the request. The card
-    // took 2.0 s for 105 MB and 3.1 s for 178 MB (2 Dec 2026, 52 to 57 MB a
-    // second); a write is counted at 32. What is not written is what was
-    // compiled since the file last was, which the next start builds again
-    // from the list in shaders.bin.
-    constexpr uint64_t kCloseAllowedMs = 15000;
-    constexpr uint64_t kCloseKeptMs = 3000;          // the end reports, exit.txt, the exit itself
-    constexpr uint64_t kCardBytesAMs = 32 * 1024;    // 32 MB a second
-    constexpr bool WriteFitsTheClose(uint64_t bytes, uint64_t elapsedMs)
+    // The copy the cache is written from. The driver is asked how large its
+    // cache is and then for the bytes, and between the two answers another
+    // thread's creation can add to it: the threads that compile hold the
+    // caches' lock as the save does, shared (pipeline.cpp, CreationLock; one
+    // at a time only on the phones' drivers), and one that waited for the
+    // driver's own lock while the cache was measured is let in as the
+    // measuring ends. The bytes then no longer fit, and the driver says so
+    // (VK_INCOMPLETE) having written the objects that did: a cache as good as
+    // any, short of the last few. That answer was taken for a failure and the
+    // save dropped without a word. The Switch's close from the HOME menu is
+    // where it happens: the shader workers and the optimiser are told to stop
+    // and left to finish the pipeline they are in (renderer_libraries.cpp,
+    // LeavePreparing), which takes them up to 1.7 s, and the cache is
+    // measured and copied in that time. Six closes of 3 and 4 Dec 2026 wrote
+    // nothing that way, among them the one after thirteen maps in one launch,
+    // whose last 911 s of compiling (15 MB) were never written.
+    //
+    // So the copy has room for what is added meanwhile, a sixty-fourth of the
+    // cache and a megabyte more (a pipeline is some 10 KB of it), and a copy
+    // that is short all the same is written as what it is.
+    constexpr size_t CopyRoom(size_t measured) { return measured + measured / 64 + (size_t(1) << 20); }
+
+    enum class Copy
     {
-        return elapsedMs + bytes / kCardBytesAMs + kCloseKeptMs <= kCloseAllowedMs;
+        Whole,   // every object the cache held as it was copied
+        Short,   // the objects that fit: a cache, less the ones made meanwhile
+        None,    // nothing of use
+    };
+
+    // What the driver's answer to the copy is: `success` VK_SUCCESS,
+    // `incomplete` VK_INCOMPLETE, `got` the bytes it wrote.
+    constexpr Copy CopyTaken(bool success, bool incomplete, size_t got)
+    {
+        if (got < kDriverHeaderBytes) return Copy::None;
+        return success ? Copy::Whole : incomplete ? Copy::Short : Copy::None;
     }
+
+    // The Switch's close from the HOME menu. The system ends the process 15
+    // seconds after it asked, and a write still under way then takes the end
+    // reports and the clean exit with it: the HOME menu reports an error. So
+    // the cache's write has the first 10 of them and no more
+    // (MW2_PIPELINE_CACHE_CLOSE_MS), which leaves the piece of it that is at
+    // the card as they end (cache_file.h: 4 MB, 1.3 s at the slowest the
+    // card has been), the end reports, exit.txt and the exit itself their
+    // time twice over.
+    //
+    // A write is begun only if it should be done by then: `bytes` begun
+    // `elapsedMs` after the request, counted at 32 MB a second. The card took
+    // 2.0 s for 105 MB and 3.1 s for 178 MB at a close (2 Dec 2026, 52 to 57
+    // MB a second), and once 5.9 s for 119 MB (20 a second, 4 Dec). And one
+    // that is begun is given up at its next piece once the time is gone
+    // (WriteGoesOn), a write a level's own reads slow to 3 MB a second for
+    // one: its `.partial` is removed and the file is as it was. Either way
+    // what is not written is what was compiled since the file last was, which
+    // the next start builds again from the list in shaders.bin.
+    constexpr uint64_t kCloseAllowedMs = 15000;
+    constexpr uint64_t kCloseWriteMs = 10000;
+    constexpr uint64_t kCardBytesAMs = 32 * 1024;    // 32 MB a second
+    constexpr bool WriteFitsTheClose(uint64_t bytes, uint64_t elapsedMs, uint64_t writeMs = kCloseWriteMs)
+    {
+        return elapsedMs + bytes / kCardBytesAMs <= writeMs;
+    }
+    constexpr bool WriteGoesOn(uint64_t elapsedMs, uint64_t writeMs = kCloseWriteMs) { return elapsedMs < writeMs; }
 }

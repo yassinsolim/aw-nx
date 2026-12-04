@@ -4,6 +4,7 @@
 #include "../../env.h"
 #include "../../log.h"
 #include "../../report.h"
+#include "cache_file.h"
 #include "pipeline_cache_rules.h"
 
 #ifndef MW2_HAVE_VULKAN
@@ -110,6 +111,7 @@ namespace { bool OpenVulkan() { return true; } }
 namespace
 {
     namespace bindings = vk::bindings;
+    namespace cache_file = vk::pipeline::cache_file;
     namespace cache_rules = vk::pipeline::cache_rules;
 
     struct State
@@ -1204,8 +1206,10 @@ namespace
     std::string ClosedPath(const char* path, uint32_t number) { return std::string(path) + "." + std::to_string(number); }
 
     // A cache file, past the runtime's header, if it was written by this
-    // driver for this device; `payload` is what follows the header.
-    std::FILE* OpenCacheFile(const std::string& path, uint64_t& payload)
+    // driver for this device and is as long as that header says; `payload`
+    // is what follows the header. `quiet`: one that is not is not spoken of
+    // (SettleFile asks it of what a write may have left half done).
+    std::FILE* OpenCacheFile(const std::string& path, uint64_t& payload, bool quiet = false)
     {
         payload = 0;
         std::FILE* f = std::fopen(path.c_str(), "rb");
@@ -1215,8 +1219,8 @@ namespace
         PipelineCacheHeader header{};
         if (ec || fileSize <= sizeof header || std::fread(&header, sizeof header, 1, f) != 1)
         {
-            if (fileSize) LOGW("pipeline: cache file %s size invalid (%llu bytes), ignoring", path.c_str(),
-                               (unsigned long long)fileSize);
+            if (fileSize && !quiet) LOGW("pipeline: cache file %s size invalid (%llu bytes), ignoring", path.c_str(),
+                                         (unsigned long long)fileSize);
         }
         else if (header.magic != PipelineCacheHeader{}.magic || header.version != 1 ||
                  header.vendorID != g.deviceProperties.vendorID || header.deviceID != g.deviceProperties.deviceID ||
@@ -1224,8 +1228,9 @@ namespace
                  std::memcmp(header.pipelineCacheUUID, g.deviceProperties.pipelineCacheUUID, VK_UUID_SIZE) != 0 ||
                  header.dataSize != fileSize - sizeof header)
         {
-            LOGW("pipeline: cache header in %s invalidated (driver/device update or UUID mismatch), starting fresh",
-                 path.c_str());
+            if (!quiet)
+                LOGW("pipeline: cache header in %s invalidated (driver/device update or UUID mismatch), starting"
+                     " fresh", path.c_str());
         }
         else
         {
@@ -1378,28 +1383,58 @@ namespace
         return vkGetPipelineCacheData(g.device, cache, &size, nullptr) == VK_SUCCESS ? size : 0;
     }
 
-    // Beside it first, then in its place: a run that ends halfway through
-    // the write leaves the file it had, not a broken one.
-    bool ReplaceFile(const std::string& path, const void* first, size_t firstBytes, const void* rest,
-                     size_t restBytes)
+    // `first` and then `rest` in place of `path`'s contents, a piece at a
+    // time with `goOn()` asked before each (cache_file.h): a run that ends
+    // half way through leaves the file it had, not a broken one, and so does
+    // a write that is given up or fails, which is said here.
+    template <class GoOn>
+    cache_file::Result ReplaceFile(const std::string& path, const void* first, size_t firstBytes, const void* rest,
+                                   size_t restBytes, GoOn&& goOn)
     {
-        const std::string partial = path + ".partial";
-        std::FILE* f = std::fopen(partial.c_str(), "wb");
-        if (!f) return false;
-        const bool written = std::fwrite(first, 1, firstBytes, f) == firstBytes &&
-                             (!restBytes || std::fwrite(rest, 1, restBytes, f) == restBytes);
-        std::error_code ec;
-        if (std::fclose(f) != 0 || !written)
+        cache_file::StdFiles files;
+        const cache_file::Result result = cache_file::Replace(files, path, first, firstBytes, rest, restBytes, goOn);
+        if (result.how == cache_file::Wrote::Failed)
+            LOGW("pipeline: %s is not written: %s (%s); %s", path.c_str(), result.step, result.why.c_str(),
+                 result.whole ? "the whole of it is beside it as .new, which the next start puts in place"
+                              : "the file is as it was");
+        return result;
+    }
+
+    // What a run that ended while it wrote `path` left beside it, before the
+    // file is read (cache_file.h, Settle). `cache`: the file is the driver's
+    // cache, whose header says whether this device can read it; the index
+    // beside it is a few lines of text and is taken as it is.
+    void SettleFile(const std::string& path, bool cache)
+    {
+        cache_file::StdFiles files;
+        const cache_file::Found found = cache_file::Settle(files, path, [cache](const std::string& finished) {
+            if (!cache) return true;
+            uint64_t payload = 0;
+            std::FILE* f = OpenCacheFile(finished, payload, true);
+            if (f) std::fclose(f);
+            return f != nullptr;
+        });
+        if (found.unfinished)
+            LOGI("pipeline: the last run ended %llu KB into a write of %s; what it left is removed and the file is"
+                 " read as it was before that write", (unsigned long long)(found.unfinishedBytes / 1024),
+                 path.c_str());
+        switch (found.how)
         {
-            std::filesystem::remove(partial, ec);
-            LOGW("pipeline: failed to write %s", path.c_str());
-            return false;
+        case cache_file::Settled::Nothing: break;
+        case cache_file::Settled::TakenUp:
+            LOGI("pipeline: the last run wrote %llu KB of %s whole and ended before they were put in place; they are"
+                 " that file now", (unsigned long long)(found.bytes / 1024), path.c_str());
+            break;
+        case cache_file::Settled::Removed:
+            LOGW("pipeline: the %llu KB the last run finished beside %s are no cache of this driver's; removed, and"
+                 " the file is read as it was", (unsigned long long)(found.bytes / 1024), path.c_str());
+            break;
+        case cache_file::Settled::Left:
+            LOGW("pipeline: the last run wrote %llu KB of %s whole and they could not be put in place (%s); the"
+                 " file is read as it was", (unsigned long long)(found.bytes / 1024), path.c_str(),
+                 found.why.c_str());
+            break;
         }
-        std::filesystem::rename(partial, path, ec);
-        // Horizon's file system will not rename over a file that is there.
-        if (ec && std::filesystem::remove(path, ec)) std::filesystem::rename(partial, path, ec);
-        if (ec) LOGW("pipeline: %s could not be put in place (%s)", path.c_str(), ec.message().c_str());
-        return !ec;
     }
 
     struct Used
@@ -1436,7 +1471,8 @@ namespace
             text += "closed " + std::to_string(closed.number) + " " + std::to_string(closed.lastUsed) + " " +
                     std::to_string(closed.found) + "\n";
         }
-        if (ReplaceFile(std::string(path) + ".index", text.data(), text.size(), nullptr, 0))
+        if (ReplaceFile(std::string(path) + ".index", text.data(), text.size(), nullptr, 0, [] { return true; }).how ==
+            cache_file::Wrote::Done)
             c.indexed = c.foundClosed.load(std::memory_order_relaxed);
     }
 
@@ -1548,6 +1584,8 @@ namespace
         if (path)
         {
             LOGI("pipeline: checking persistent pipeline cache at: %s", path);
+            SettleFile(path, true);
+            SettleFile(std::string(path) + ".index", false);
             g.cache = LoadCache(path, loaded);
             taken = loaded != 0;
             if (g.cacheControl) OpenClosedCaches(path, loaded);
@@ -1647,23 +1685,50 @@ namespace
         return size_t(kilobytes) << 10;
     }
 
-    // The Switch's close from the HOME menu: when the system asked, for a
-    // write that has to be done in what is left of its 15 s, and a way to
-    // make room for the cache's copy. The copy is as large as the cache and
-    // malloc has to have it in one piece: at the close of a session of three
-    // matches (2 Dec 2026) the heap had 140 MB free in pieces of 32 MB for a
-    // cache of 137, and the cache was written only because the teardown
-    // before it had given the textures and the frame arena back -- the
-    // teardown such a close no longer makes. Not copied into the arena
-    // itself: read back from that memory the card got 0.7 MB a second
-    // (3 Dec, 10 MB of 148 written when the system's 15 s were over).
-    struct Closing
-    {
-        std::chrono::steady_clock::time_point asked;
-        void (*makeRoom)() = nullptr;
-    };
+    // The Switch's close from the HOME menu: when the system asked
+    // (vk::pipeline::CloseAsked), on this file's clock, for a write that has
+    // to be over in the first part of the system's 15 s
+    // (pipeline_cache_rules.h). A write under way as the system asks is held
+    // to the same time: the saver's thread is waited for before the close
+    // goes on, and one of its writes took 41 s under a level's own reads.
+    constexpr int64_t kNoClose = INT64_MIN;
+    std::atomic<int64_t> g_closeAsked{ kNoClose };
 
-    void SaveCache(bool last = false, const Closing* closing = nullptr)
+    int64_t NowMs()
+    {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    // The milliseconds since the system asked; under 0 while it has not.
+    int64_t CloseGoneMs()
+    {
+        const int64_t asked = g_closeAsked.load(std::memory_order_relaxed);
+        return asked == kNoClose ? -1 : std::max<int64_t>(0, NowMs() - asked);
+    }
+
+    // How many of them the cache's write has, MW2_PIPELINE_CACHE_CLOSE_MS.
+    uint64_t CloseWriteMs()
+    {
+        static const uint64_t ms = env::Number("MW2_PIPELINE_CACHE_CLOSE_MS", cache_rules::kCloseWriteMs);
+        return ms;
+    }
+
+    // `makeRoom`: a way to make room for the cache's copy, the close's. The
+    // copy is as large as the cache and malloc has to have it in one piece:
+    // at the close of a session of three matches (2 Dec 2026) the heap had
+    // 140 MB free in pieces of 32 MB for a cache of 137, and the cache was
+    // written only because the teardown before it had given the textures and
+    // the frame arena back -- the teardown such a close no longer makes. Not
+    // copied into the arena itself: read back from that memory the card got
+    // 0.7 MB a second (3 Dec, 10 MB of 148 written when the system's 15 s
+    // were over).
+    //
+    // Whatever comes of a save that was due, the log says: written, given up
+    // or failed with the file as it was, or not begun and why. At the run's
+    // end that is the only word there will be on what was compiled since the
+    // file was last written.
+    void SaveCache(bool last = false, void (*makeRoom)() = nullptr)
     {
         const heap::Owned owned(heap::kPipelineCache);
         // A Mali under a driver older than r38 keeps it within the run only
@@ -1681,12 +1746,17 @@ namespace
         // until it is to be written: asking it walks every object in it.
         if (!last && !budget && now - written < CacheWriteEvery()) return;
 
+        const auto unsavedKB = [](size_t size) {
+            return (size > g.cacheSavedBytes ? size - g.cacheSavedBytes : 0) / 1024;
+        };
         size_t size = 0, got = 0;
         std::unique_ptr<uint8_t[]> data;
         {
-            // Shared, and only while the copy is made: a creation is held
-            // back by it (alone, under NVK), and was by the write to storage
-            // as well -- the 1.9 second stalls of a Switch match.
+            // Shared, and only while the copy is made: the threads that
+            // compile hold it the same way, so none waits here for the write
+            // to storage -- the 1.9 second stalls of a Switch match -- and
+            // any of them can add to the cache between its being measured
+            // and its being copied (CopyRoom).
             std::shared_lock lock(c.lock);
             if (!g.cache) return;
             size = CacheBytes(g.cache);
@@ -1698,43 +1768,69 @@ namespace
             const bool closes = budget && size >= budget / kCacheParts;
             const bool grown = size >= g.cacheSavedBytes + CacheWriteGrowth();
             const bool due = last || closes || (now - written >= CacheWriteEvery() && grown);
-            if (size != g.cacheSavedBytes && due)
+            if (size == g.cacheSavedBytes)
             {
-                if (closing)
+                if (last)
+                    LOGI("pipeline: nothing to write as the run ends: the cache's file holds all %zu KB of it",
+                         size / 1024);
+            }
+            else if (due)
+            {
+                const int64_t gone = CloseGoneMs();
+                if (gone >= 0 && !cache_rules::WriteFitsTheClose(size, uint64_t(gone), CloseWriteMs()))
                 {
-                    const uint64_t gone = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now() - closing->asked).count());
-                    if (!cache_rules::WriteFitsTheClose(size, gone))
-                    {
-                        LOGW("pipeline: %zu KB of pipeline cache are not written: %llu ms of the close's 15 s are"
-                             " gone and the card would not be done in time; what was compiled since its file was"
-                             " written (%zu KB) is built again at the next start",
-                             size / 1024, (unsigned long long)gone,
-                             (size > g.cacheSavedBytes ? size - g.cacheSavedBytes : 0) / 1024);
-                        return;
-                    }
+                    LOGW("pipeline: %zu KB of pipeline cache are not written: %lld ms of the close's 15 s are gone"
+                         " and the card would not be done in the %llu the write has; its file is left as it was,"
+                         " and what was compiled since it was written (%zu KB) is built again at the next start",
+                         size / 1024, (long long)gone, (unsigned long long)CloseWriteMs(), unsavedKB(size));
+                    return;
                 }
-                got = size;
-                // The copy is as large as the cache, 48 MB a level in on the
-                // Switch; with no room for it the save waits for the next one
-                // instead of ending the game.
-                data.reset(new (std::nothrow) uint8_t[size]);
-                if (!data && closing && closing->makeRoom)
+                // The copy is as large as the cache and a little over, 48 MB
+                // a level in on the Switch; with no room for it the save
+                // waits for the next one instead of ending the game.
+                const size_t room = cache_rules::CopyRoom(size);
+                data.reset(new (std::nothrow) uint8_t[room]);
+                if (!data && makeRoom)
                 {
-                    closing->makeRoom();
-                    data.reset(new (std::nothrow) uint8_t[size]);
+                    makeRoom();
+                    data.reset(new (std::nothrow) uint8_t[room]);
                     LOGI("pipeline: no room for a %zu KB copy of the pipeline cache; the frame arena given back, %s",
-                         size / 1024, data ? "and there is" : "and still none");
+                         room / 1024, data ? "and there is" : "and still none");
                 }
                 if (!data)
                 {
-                    LOGW("pipeline: no room for a %zu KB copy of the pipeline cache; it is %s", size / 1024,
-                         closing ? "not written: what was compiled since its file was written is built again at"
-                                   " the next start"
-                                 : "saved later");
+                    LOGW("pipeline: no room for a %zu KB copy of the pipeline cache; it is %s", room / 1024,
+                         last ? "not written: its file is left as it was, and what was compiled since it was"
+                                " written is built again at the next start"
+                              : "saved later");
                     return;
                 }
-                if (vkGetPipelineCacheData(g.device, g.cache, &got, data.get()) != VK_SUCCESS) return;
+                got = room;
+                const VkResult result = vkGetPipelineCacheData(g.device, g.cache, &got, data.get());
+                switch (cache_rules::CopyTaken(result == VK_SUCCESS, result == VK_INCOMPLETE, got))
+                {
+                case cache_rules::Copy::Whole:
+                    if (got != size)
+                        LOGI("pipeline: the driver's cache went from %zu to %zu bytes between its being measured"
+                             " and its being copied (a pipeline another thread finished); all %zu KB of it are"
+                             " written", size, got, got / 1024);
+                    // What a later look at the cache's size is held against.
+                    size = got;
+                    break;
+                case cache_rules::Copy::Short:
+                    LOGW("pipeline: the driver's cache outgrew the %zu KB its copy had room for while it was"
+                         " copied; the %zu KB that fit are written, and what was compiled in that moment %s",
+                         room / 1024, got / 1024,
+                         last ? "is built again at the next start" : "waits for the next write");
+                    break;
+                case cache_rules::Copy::None:
+                    LOGW("pipeline: the driver gave no copy of its %zu KB of pipeline cache (%s, %zu bytes); it is"
+                         " %s", size / 1024, Explain(result), got,
+                         last ? "not written: its file is left as it was, and what was compiled since it was"
+                                " written is built again at the next start"
+                              : "saved later");
+                    return;
+                }
             }
         }
         if (data)
@@ -1746,12 +1842,29 @@ namespace
             std::memcpy(header.pipelineCacheUUID, g.deviceProperties.pipelineCacheUUID, VK_UUID_SIZE);
             header.dataSize = got;
             const auto began = std::chrono::steady_clock::now();
-            if (!ReplaceFile(path, &header, sizeof header, data.get(), got)) return;
+            const cache_file::Result wrote = ReplaceFile(path, &header, sizeof header, data.get(), got, [] {
+                const int64_t gone = CloseGoneMs();
+                return gone < 0 || cache_rules::WriteGoesOn(uint64_t(gone), CloseWriteMs());
+            });
             data.reset();
-            written = std::chrono::steady_clock::now();
-            g.cacheSavedBytes = size;
+            const auto ended = std::chrono::steady_clock::now();
+            const long long took =
+                (long long)std::chrono::duration_cast<std::chrono::milliseconds>(ended - began).count();
+            if (wrote.how == cache_file::Wrote::GivenUp)
+            {
+                LOGW("pipeline: %zu KB of pipeline cache are not written: the card had taken %llu KB of them in"
+                     " %lld ms when the %llu ms the close's write has were gone; its file is left as it was, and"
+                     " what was compiled since it was written (%zu KB) is built again at the next start",
+                     (got + sizeof header) / 1024, (unsigned long long)(wrote.bytes / 1024), took,
+                     (unsigned long long)CloseWriteMs(), unsavedKB(size));
+                return;
+            }
+            // ReplaceFile has said what failed.
+            if (wrote.how != cache_file::Wrote::Done) return;
+            written = ended;
+            g.cacheSavedBytes = got;
             LOGI("pipeline: wrote %zu KB of pipeline cache to %s in %lld ms", (got + sizeof header) / 1024, path,
-                 (long long)std::chrono::duration_cast<std::chrono::milliseconds>(written - began).count());
+                 took);
         }
 
         std::unique_lock lock(c.lock);
@@ -2098,11 +2211,11 @@ void*    vk::pipeline::SetLayout(uint32_t set) { return set < 3 ? g.sets[set] : 
 void*    vk::pipeline::Layout() { return g.layout; }
 void     vk::pipeline::SaveCache() { ::SaveCache(); }
 #ifdef MW2_SWITCH
-void     vk::pipeline::SaveCacheAtEnd(uint32_t closeAskedMsAgo, void (*makeRoom)())
+void     vk::pipeline::CloseAsked(uint32_t msAgo)
 {
-    const Closing closing{ std::chrono::steady_clock::now() - std::chrono::milliseconds(closeAskedMsAgo), makeRoom };
-    ::SaveCache(true, &closing);
+    g_closeAsked.store(NowMs() - int64_t(msAgo), std::memory_order_relaxed);
 }
+void     vk::pipeline::SaveCacheAtEnd(void (*makeRoom)()) { ::SaveCache(true, makeRoom); }
 #endif
 bool     vk::pipeline::OneCreation() { return g.oneCreation; }
 

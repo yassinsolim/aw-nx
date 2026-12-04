@@ -7,6 +7,30 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **The Switch's close from the HOME menu no longer drops the pipeline cache
+  without a word, and its file is never left torn.** Six closes of 3 and 4 Dec
+  wrote no cache and logged nothing about it, the one after thirteen maps in
+  one launch among them: the 15 MB compiled in its last 911 s were built again
+  at the next start. The driver is asked how large its cache is and then for
+  the bytes; the shader workers and the optimiser, told to stop at such a
+  close and left to finish the pipeline they are in, add to it in between;
+  the driver answers that the bytes did not all fit (`VK_INCOMPLETE`), and
+  that answer was taken for a failure and the save given up silently. The
+  copy now has room for what is added meanwhile, a copy that is short all the
+  same is written as the cache it is, and whatever comes of a save that was
+  due is a line of the log: written, not begun, given up or failed, each with
+  what the file is then. The write has the first 10 of the system's 15 s
+  (`MW2_PIPELINE_CACHE_CLOSE_MS`): one that would not be done by then is not
+  begun, and one under way -- the close's, or one begun in play as the system
+  asks, which took up to 41 s under a level's own reads -- is given up at its
+  next 4 MB piece, with the file left whole as it was. The file is replaced
+  through a `.partial` that no start reads, whatever its length, and a `.new`
+  that is whole by its name (Horizon will not rename over a file, so the old
+  one has to go first): a start removes the one and puts the other in place
+  (`runtime/gpu/vulkan/cache_file.h`). `tests/pipeline_cache_test.cpp` ends a
+  run at every operation of the write and of the two starts after it, on a
+  file system that renames over a file and on one that will not.
+
 - **Advanced Warfare's disc multiplayer: "Lost connection to host" as the next
   match loads, on the console that hosts it.** Back from a match the lobby's
   menu is up before the lobby's own level (the room behind it, a level on a

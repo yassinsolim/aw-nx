@@ -179,8 +179,13 @@ add_test(NAME demonware-aw17 COMMAND demonware-aw17-test)
 # driver release, and that a blob read back reaches the driver only when its
 # VkPipelineCacheHeaderVersionOne names this device
 # (runtime/gpu/vulkan/pipeline_cache_rules.h): no Mali phone is here to say so.
+# And how its file is written (runtime/gpu/vulkan/cache_file.h): a run that
+# ends at any operation of the write, or a write that is given up or fails,
+# leaves the next start a whole cache, the old one or the new -- on files in
+# memory that can end a run anywhere, and on this machine's own.
 add_executable(pipeline-cache-test
-    "${CMAKE_CURRENT_SOURCE_DIR}/pipeline_cache_test.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/pipeline_cache_test.cpp"
+    "${MW2_RUNTIME}/kernel/durable.cpp")
 target_include_directories(pipeline-cache-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME pipeline-cache COMMAND pipeline-cache-test)
 

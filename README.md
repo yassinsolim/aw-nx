@@ -526,7 +526,10 @@ Diagnostics on the Switch (all in [docs/switches.md](docs/switches.md)):
   15 s on: the close writes the shader list, the pipeline cache and the end
   reports and ends the process without destroying anything
   (`crash::RequestClose`). The driver's 140 MB pipeline cache is written only
-  once it has grown by 8 MB, or as the game closes.
+  once it has grown by 8 MB, or as the game closes: in 4 MB pieces to a
+  `.partial` beside it that takes the file's place once all of it is on the
+  card, in the first 10 of those 15 s or not at all, and the log says which
+  (`runtime/gpu/vulkan/cache_file.h`).
 - The heartbeat (`MW2_HEARTBEAT`) logs the heap's free megabytes; the process
   takes all its memory at the start, so that is the figure to watch.
 - libnx has no `pthread_detach`. `runtime/switch/posix_switch.c` supplies one

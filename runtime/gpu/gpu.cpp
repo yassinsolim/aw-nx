@@ -395,9 +395,12 @@ gpu::CloseTimes gpu::StopForClose(uint32_t closeAskedMsAgo)
 {
     CloseTimes took;
     if (!g.running.exchange(false)) return took;
+    // First: a write of the pipeline cache under way on the saver's thread,
+    // which stopping the renderer waits for, is held to the close's time
+    // from here.
+    vk::pipeline::CloseAsked(closeAskedMsAgo);
     using Clock = std::chrono::steady_clock;
-    const Clock::time_point began = Clock::now();
-    Clock::time_point from = began;
+    Clock::time_point from = Clock::now();
     const auto step = [&from] {
         const Clock::time_point now = Clock::now();
         const uint32_t ms = uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(now - from).count());
@@ -416,8 +419,7 @@ gpu::CloseTimes gpu::StopForClose(uint32_t closeAskedMsAgo)
     took.renderer = renderer.threadsMs;
     took.shaderList = renderer.shaderListMs;
     from = Clock::now();
-    vk::pipeline::SaveCacheAtEnd(closeAskedMsAgo + uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(
-        from - began).count()), vk::renderer::FreeArenaAtClose);
+    vk::pipeline::SaveCacheAtEnd(vk::renderer::FreeArenaAtClose);
     took.pipelineCache = step();
     // Not vk::textures::Shutdown, vk::pipeline::Shutdown or vk::Stop: they
     // write nothing but the cache above, and what they destroy the system
