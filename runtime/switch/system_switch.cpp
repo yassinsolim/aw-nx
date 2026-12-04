@@ -4,6 +4,7 @@
 #include "clock_choice.h"
 #include "home.h"
 #include "../log.h"
+#include "../report.h"
 #include "../run.h"
 #include "../online/service.h"
 
@@ -102,6 +103,16 @@ namespace
     constexpr u32 kHocGetApiVersion = 0, kHocGetContext = 2, kHocSetOverride = 8;
     u32 g_hocBefore[clocks::kModules]{};   // the overrides in place before the game's (0: none)
     int g_clockChanges = 0;   // the changes logged (KeepClocks)
+
+    // MW2_CLOCKS_TURN=<frames>, for a console to measure a choice against its
+    // own clocks in one run: the chosen rates and the console's own take
+    // turns every so many world frames, each second's report line saying
+    // which. The frames are counted on the renderer's thread
+    // (horizon::ClocksFrame); the clocks are changed where they are kept.
+    u32 g_turnEvery = 0;
+    std::atomic<u32> g_turnFrames{ 0 };
+    bool g_turnOwn = false;   // the console's own are in place for this turn
+    u64 g_guardCheck = 0;
 
     // A request for a service no one has registered waits until one does;
     // Atmosphère's sm answers whether it is there (65100).
@@ -261,6 +272,36 @@ namespace
              charger == PsmChargerType_EnoughPower ? "enough power" : "low power", rates);
     }
 
+    // The battery's guard (clock_choice.h), for the clocks MW2_CLOCKS chose:
+    // whether it holds now, with what was read.
+    bool Guards(u32& charge, bool& enough)
+    {
+        PsmChargerType charger = PsmChargerType_Unconnected;
+        charge = 0;
+        const bool known = g_psm && R_SUCCEEDED(psmGetBatteryChargePercentage(&charge)) &&
+                           R_SUCCEEDED(psmGetChargerType(&charger));
+        enough = charger == PsmChargerType_EnoughPower;
+        return clocks::Guarded(g_choice, known, charge, enough);
+    }
+
+    // The other turn's rates (MW2_CLOCKS_TURN): the console's own, as the
+    // system last had them for the mode it is in (hoc-clk: the override in
+    // place before the game's), or the chosen ones again.
+    void TakeTurn()
+    {
+        g_turnOwn = !g_turnOwn;
+        const bool docked = horizon::Docked();
+        for (Clock& clock : g_clocks)
+        {
+            if (!clock.open) continue;
+            const clocks::Module module = clocks::Module(&clock - g_clocks);
+            const u32 own = clock.held.system[docked] ? clock.held.system[docked] : clock.before;
+            if (g_hocOpen) HocOverride(clock, g_turnOwn ? g_hocBefore[module] : clock.held.wanted);
+            else if (const u32 hz = g_turnOwn ? own : clock.held.wanted) clkrstSetClockRate(&clock.session, hz);
+        }
+        report::Variant(g_turnOwn ? "clocks: the console's own" : "clocks: the chosen");
+    }
+
     // At most once every two seconds. The console's own rates and hoc-clk's
     // are only logged as they change; what the system put back over the
     // game's -- after sleep, or the console docked or taken out -- is set
@@ -274,9 +315,31 @@ namespace
             g_powerLast = now;
             LogPower();
         }
+        if (g_turnEvery && g_clocksSet.load() && g_turnFrames.load(std::memory_order_relaxed) >= g_turnEvery)
+        {
+            g_turnFrames.store(0, std::memory_order_relaxed);
+            TakeTurn();
+        }
         if (now - g_clockCheck < armNsToTicks(2000000000ull)) return;
         g_clockCheck = now;
-        const bool holding = g_clocksSet.load() && !g_hocOpen;
+        // The guard again every half minute while the game holds the clocks:
+        // a battery that has fallen under it gets the console's own back.
+        if (g_clocksSet.load() && now - g_guardCheck >= armNsToTicks(30000000000ull))
+        {
+            g_guardCheck = now;
+            u32 charge = 0;
+            bool enough = false;
+            if (Guards(charge, enough))
+            {
+                LOGW("clocks: the battery is at %u%% without a charger that gives enough: under %u%% %s is given"
+                     " up, and the console's own clocks are back for the rest of this run",
+                     charge, clocks::kGuardPercent, clocks::Name(g_choice));
+                report::Variant(nullptr);
+                horizon::RestoreClocks();
+                return;
+            }
+        }
+        const bool holding = g_clocksSet.load() && !g_hocOpen && !g_turnOwn;
         bool moved = false;
         for (Clock& clock : g_clocks)
         {
@@ -284,7 +347,8 @@ namespace
             if (!clock.open || R_FAILED(clkrstGetClockRate(&clock.session, &hz))) continue;
             if (!holding)
             {
-                if (hz != clock.seen && g_clockChanges < 40)
+                // A turn's own changes are the report line's to say.
+                if (hz != clock.seen && g_clockChanges < 40 && !g_turnEvery)
                 {
                     LOGI("clocks: %s has the %s at %.1f MHz%s", g_hocOpen ? "hoc-clk" : "the console", ClockName(clock),
                          hz / 1e6, ++g_clockChanges == 40 ? " (no more of these are logged)" : "");
@@ -443,9 +507,20 @@ void horizon::SetClocks()
         clkrstGetClockRate(&clock.session, &clock.before);
     }
     PutBackLeft();
+    g_psm = R_SUCCEEDED(psmInitialize());
     char line[200];
     int at = 0;
     bool leave = g_choice == clocks::Choice::Console;
+    u32 charge = 0;
+    bool enough = false;
+    if (!leave && Guards(charge, enough))
+    {
+        // In the log only: the game has nowhere on screen to say it.
+        LOGW("clocks: the battery is at %u%% without a charger that gives enough: under %u%% %s is not asked"
+             " for, and this run keeps the console's own clocks",
+             charge, clocks::kGuardPercent, clocks::Name(g_choice));
+        leave = true;
+    }
     if (!leave)
     {
         // MW2_CLOCKS_NO_HOC=1, for a test only: the clkrst path of a console
@@ -550,9 +625,16 @@ void horizon::SetClocks()
             else if (top)
                 LOGI("clocks: Horizon-OC's memory overclock is off (its rates go to %.1f MHz)", top / 1e6);
         }
+        const char* turn = std::getenv("MW2_CLOCKS_TURN");
+        g_turnEvery = turn ? u32(std::strtoul(turn, nullptr, 10)) : 0;
+        if (g_turnEvery)
+        {
+            LOGI("clocks: MW2_CLOCKS_TURN=%u: %s and the console's own take turns every %u world frames", g_turnEvery,
+                 clocks::Name(g_choice), g_turnEvery);
+            report::Variant("clocks: the chosen");
+        }
     }
-    g_clockCheck = armGetSystemTick();
-    g_psm = R_SUCCEEDED(psmInitialize());
+    g_clockCheck = g_guardCheck = armGetSystemTick();
     if (R_SUCCEEDED(tsInitialize()))
     {
         g_ts = R_SUCCEEDED(tsOpenSession(&g_soc, TsDeviceCode_LocationExternal));
@@ -614,6 +696,11 @@ void horizon::RestoreClocks()
                             hz / 1e6);
     }
     LOGI("clocks: given back%s: %s MHz (%s)", g_hocOpen ? " to hoc-clk" : "", line, docked ? "docked" : "handheld");
+}
+
+void horizon::ClocksFrame(bool world)
+{
+    if (world && g_turnEvery) g_turnFrames.fetch_add(1, std::memory_order_relaxed);
 }
 
 void horizon::Initialise(int, char**)
