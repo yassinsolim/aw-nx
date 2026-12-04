@@ -422,11 +422,12 @@ void gpu::stream::BeforeBatch(uint32_t base, uint32_t readIndex, uint32_t mask, 
     if (r.stage == Stage::Unasked)
     {
         r.path = diag::Text("MW2_RECORD_STREAM");
-#ifdef MW2_SWITCH
+#if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
         // Not on the Switch: the recorder keeps a second copy of the memory
         // it follows, the title's physical bank among it at 512 MB reserved
         // in one piece (Begin), and the console's heap has 64 MB as its
-        // largest. A stream is a PC's or a phone's to record.
+        // largest. A stream is a PC's or a phone's to record. (The Switch
+        // 2's heap is another, and its build is as it was.)
         if (r.path)
         {
             LOGW("stream: MW2_RECORD_STREAM is refused on the Switch: the recorder keeps a second copy of the memory"
