@@ -36,10 +36,12 @@ namespace gpu::cuts
 //   table  the frame goes to the image that is presented through the
 //          display's colour table in one pass, where the two are 8-bit images
 //          of one size; before, a copy and then a pass over what was copied
-// `all` takes both, `depth` or `table` the one, unset or 0 neither: no console
-// has drawn them yet. MW2_CHIP_CUTS_TURN=<frames> has what is chosen (both,
-// where nothing is) and none take turns every so many world frames, each
-// second's report line saying which.
+// `all` takes both, `depth` or `table` the one, unset or 0 neither. The
+// Switch's runtime sets `all` where .env names nothing
+// (horizon::ApplyDefaults): a console drew them on 4 December 2026, the same
+// picture with 0.8 to 2.6 ms less of the chip a frame. MW2_CHIP_CUTS_TURN=
+// <frames> has what is chosen (both, where nothing is) and none take turns
+// every so many world frames, each second's report line saying which.
 namespace gpu::chip_cuts
 {
     enum : uint32_t { kDepth = 1, kTable = 2 };

@@ -404,11 +404,24 @@ void horizon::ApplyDefaults()
 #endif
     if (std::strcmp(std::getenv("MW2_ADAPTIVE"), "0") != 0)
         setenv("MW2_LOD_BIAS", "4", 0);
+#ifndef MW2_SWITCH2
+    // What the graphics chip need not be asked for (gpu/draw_cuts.h): this
+    // console drew both on 4 December 2026, in turn with neither, with the
+    // same picture and 0.8 to 2.6 ms less of the chip a frame. A
+    // MW2_CHIP_CUTS line in .env stays what it says (0: neither).
+    setenv("MW2_CHIP_CUTS", "all", 0);
+#endif
 #if !defined(AW_TITLE_MP)
     // .env is the multiplayer's as well (the launcher writes one for both);
     // the campaign plays with no network, as the Android app's does.
     for (const char* name : { "MW2_NETWORK", "MW2_SERVER", "MW2_SERVER_PASSWORD", "MW2_LIVE", "MW2_BOTS" })
         unsetenv(name);
+    // The launcher's Campaign picture row: a lower floor for the dynamic
+    // scene (MW2_SCENE_FLOOR), the campaign's alone. On this console, 4
+    // December 2026, 46% for 58% gave Recovery 40.4 frames a second for 37.5
+    // and a match nothing. A MW2_SCENE_FLOOR line in .env is its own word.
+    if (const char* floor = std::getenv("MW2_CAMPAIGN_SCENE_FLOOR"); floor && *floor)
+        setenv("MW2_SCENE_FLOOR", floor, 0);
 #endif
     LOGI("switch: pipeline cache %s, shader cache %s, async pipelines %s, post effects %s, no MSAA %s, no shadow %s,"
          " host-order vertices %s, adaptive %s, detail bias %s",
