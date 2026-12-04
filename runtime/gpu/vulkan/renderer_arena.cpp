@@ -2,6 +2,7 @@
 // its entries in the draw table -- copied out of guest memory and the register
 // file into the frame arena.
 #include "renderer_state.h"
+#include "../draw_cuts.h"
 #include "../memory_watch.h"
 #include "../../guest.h"
 #include "../../kernel/physical.h"
@@ -352,7 +353,15 @@ namespace vk::renderer::detail
         // blocks lie apart, but a window kept alone lies over whatever is
         // around it.
         std::vector<uint32_t>& starts = slot.keptStarts;
-        size_t range = size_t(std::upper_bound(starts.begin(), starts.end(), physical) - starts.begin());
+        // The range the last window from this megabyte was in, when this
+        // one is in it too, which a draw's most often is: the search was
+        // 1.6% of the ring consumer on an AYN Thor.
+        uint32_t& hint = slot.keptHints[(physical >> 20) % std::size(slot.keptHints)];
+        size_t range = gpu::cuts::On() && hint < starts.size() && starts[hint] <= physical &&
+                               (hint + 1 == starts.size() || starts[hint + 1] > physical)
+                           ? size_t(hint) + 1
+                           : size_t(std::upper_bound(starts.begin(), starts.end(), physical) - starts.begin());
+        if (range) hint = uint32_t(range - 1);
         for (uint32_t tries = 0; tries < 6 && range; tries++)
         {
             --range;

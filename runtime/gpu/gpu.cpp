@@ -9,6 +9,7 @@
 #include "internal.h"
 #include "gpu.h"
 #include "stream.h"
+#include "draw_cuts.h"
 #include "texture_replace.h"
 #include "../crash.h"
 #include "../diagnostics.h"
@@ -368,6 +369,7 @@ void gpu::Initialise()
 {
     if (g.running.exchange(true)) return;
     g.start = std::chrono::steady_clock::now();
+    gpu::cuts::Start();
     vk::Start();
     g.watch = std::thread(WatchFrames);
     // Eagerly, not on the first draw: a renderer that comes up on the first

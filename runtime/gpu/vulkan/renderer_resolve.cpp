@@ -43,7 +43,13 @@ namespace vk::renderer::detail
     // one back.
     Resolved& ResolveCopyFor(uint32_t destination, bool depth)
     {
+        const size_t had = g.resolvedTo.size();
+        const uint32_t page = (destination >> 12) & ((1u << 17) - 1);
+        g.resolvedPages[page >> 6] |= 1ull << (page & 63);
         ResolveRing& ring = g.resolvedTo[ResolveKey(destination, depth)];
+        // The first copy at this address: a fetch from there is no longer
+        // answered by the texture cache (TexturesFor).
+        if (g.resolvedTo.size() != had) g.resolveDestinations++;
         if (ring.frame != g.frames)
         {
             ring.frame = g.frames;

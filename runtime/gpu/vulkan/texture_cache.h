@@ -51,6 +51,15 @@ namespace vk::textures
     // same six dwords answers the same and has nothing more to do, which is
     // what lets a draw keep the previous draw's binding (renderer_draw.cpp).
     uint64_t Epoch();
+    // How many times the image an id names has lost its names: let go, or
+    // made another fetch constant's image. Until it moves for an id Upload
+    // answered a fetch constant with, that id is still the constant's,
+    // whatever Epoch has done, and binding it again is Rebind.
+    uint32_t NameOf(uint64_t id);
+    // What Upload does for a fetch constant it has answered before, given
+    // the id it answered with: the image is bound in this frame and
+    // segment, and read again if its memory has changed.
+    void Rebind(uint64_t id);
 
     constexpr uint32_t kSlots = vk::bindings::kTextureSlots;
     constexpr uint64_t kNone = 0;     // "nothing uploaded", never a valid id
