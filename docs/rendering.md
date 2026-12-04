@@ -707,6 +707,14 @@ size and the renderer draws into a part of them, from the first pixel:
   its pixels.
 - **Occlusion counts** of a pass drawn smaller are divided by the share of
   the title's pixels it drew, as `MW2_SCALE`'s are by the scale squared.
+- **The floor.** The load takes the scene no further down than 58% of its
+  width unless `MW2_SCENE_FLOOR` names another step: 52, 46 and 40% are
+  there for a chip that is late even at 58%, which the Switch at the
+  console's own clocks is from a match's first second to its last (3
+  December 2026: 99.9% of 74,571 world frames at 58%, the chip 24 ms a
+  frame). A lower floor is a softer picture, so nothing takes it unasked.
+  `MW2_SCENE_SHARE=46,600,58` draws two steps in turn for a comparison in
+  one run.
 - **The steps** are 92, 84, 76, 70, 64 and 58% of the scene's width and
   height (85, 71, 58, 49, 41 and 34% of its pixels; the last two since every
   chip has them, for one that starts at the console's 1024x600 and is

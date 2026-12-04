@@ -7,6 +7,25 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **Frame rate at the console's own clocks: what is measured, and three things
+  to measure with** (branch `perf-0.4.0`, not on a console yet). By the
+  evening runs' logs a match with six bots waits for the graphics chip in a
+  third of its seconds, for the game's own threads in half and for the
+  renderer's thread in its heaviest; Exo Zombies and the campaign wait for
+  the chip. Nothing a player sees changes by default.
+  - `MW2_SCENE_FLOOR=<percent>` lets the scene be drawn below 58% of its
+    width while the chip is late (52, 46 or 40): a softer picture for more
+    frames, a player's choice. `MW2_SCENE_SHARE=46,600,58` compares two
+    steps in one run.
+  - With `MW2_REPORT=1` the Switch's log now ends with what each of the
+    game's threads took of a core in play, and their sum: whether the four
+    cores are all taken, and by whom.
+  - The command stream can be recorded and played back without the game
+    (`MW2_RECORD_STREAM`, `MW2_REPLAY_STREAM`) and every frame's pixels
+    signed (`MW2_FRAME_HASHES`), as in the Android runtime: what shows a
+    change draws the same frames, and what a draw costs the renderer's
+    thread ([docs/rendering.md](docs/rendering.md#timing-the-ring-consumer)).
+
 - **Advanced Warfare's disc multiplayer: "Lost connection to host" as the next
   match loads, on the console that hosts it.** Back from a match the lobby's
   menu is up before the lobby's own level (the room behind it, a level on a
