@@ -1357,8 +1357,9 @@ namespace vk::renderer::detail
     // because a frame read back has to be waited for.
     struct FrameReadBacks
     {
-        bool dump = false, keep = false;
-        bool Any() const { return dump || keep; }
+        // `hash`: MW2_FRAME_HASHES, a line a frame of what its pixels sign as.
+        bool dump = false, keep = false, hash = false;
+        bool Any() const { return dump || keep || hash; }
     };
     FrameReadBacks PlanReadBacks();
     ResolveRing* ResolvedAt(const gpu::TextureFetch& fetch);

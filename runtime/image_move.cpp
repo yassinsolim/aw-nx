@@ -57,6 +57,17 @@ namespace
     // The copy draw's vertex shader, once seen: the plain copy's, and the
     // striped one's.
     uint64_t g_copyShader[2]{};
+    // The copies queued while a command stream is recorded, for the
+    // recording (imagepool::TakeAsked). Under the lock.
+    bool g_recording = false;
+    std::vector<PendingCopy> g_recorded;
+
+    // A copy waiting for its draw. Under the lock.
+    void Pend(const PendingCopy& copy)
+    {
+        g_pending.push_back(copy);
+        if (g_recording) g_recorded.push_back(copy);
+    }
 
     // What the pool has moved lately, for the flash hunt's log lines
     // (diagnostics only).
@@ -186,8 +197,7 @@ GUEST_HOOK(T_Image_FlushMove)
     if (atItsDraw)
     {
         std::lock_guard held(g_pendingLock);
-        Asked(destination, source, size, flags,
-              [](const PendingCopy& copy) { g_pending.push_back(copy); });
+        Asked(destination, source, size, flags, Pend);
         g_pendingCount.store(uint32_t(g_pending.size()), std::memory_order_relaxed);
     }
     GUEST_ORIG(T_Image_FlushMove)(ctx, base);
@@ -203,6 +213,31 @@ GUEST_HOOK(T_Image_FlushMove)
 #endif
 
 bool imagepool::CopiesWaiting() { return g_pendingCount.load(std::memory_order_relaxed) != 0; }
+
+void imagepool::Record(bool on)
+{
+    std::lock_guard held(g_pendingLock);
+    g_recording = on;
+    g_recorded.clear();
+}
+
+void imagepool::TakeAsked(std::vector<AskedCopy>& out, uint64_t parsedFrames)
+{
+    std::lock_guard held(g_pendingLock);
+    for (const PendingCopy& copy : g_recorded)
+        out.push_back({ copy.destination, copy.source, copy.size, copy.streamConstant, copy.drawsLeft,
+                        copy.striped ? 1u : 0u, int32_t(int64_t(copy.frame) - int64_t(parsedFrames)) });
+    g_recorded.clear();
+}
+
+void imagepool::Queue(const AskedCopy& copy, uint64_t parsedFrames)
+{
+    std::lock_guard held(g_pendingLock);
+    g_pending.push_back({ copy.destination, copy.source, copy.size, copy.streamConstant,
+                          uint64_t(int64_t(parsedFrames) + copy.framesAhead), copy.drawsLeft, false,
+                          copy.striped != 0 });
+    g_pendingCount.store(uint32_t(g_pending.size()), std::memory_order_relaxed);
+}
 
 void imagepool::AtDraw(uint32_t streamConstant, uint64_t vertexShader)
 {
