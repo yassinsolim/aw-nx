@@ -413,6 +413,9 @@ namespace vk::renderer::detail
             std::vector<std::pair<uint32_t, uint32_t>> keptFreed;
             uint32_t keptBytes = 0;
             Let keptLet = Let::None;
+            // Which range the last window from each megabyte was found in
+            // or after (KeptWindow), tried before the ranges are searched.
+            uint32_t keptHints[16]{};
         };
         Slot slots[kFrameSlots];
         uint32_t slot = kFrameSlots - 1;   // BeginFrame moves on before it records
@@ -571,7 +574,10 @@ namespace vk::renderer::detail
         // is not the last one's: good while no pipeline has been replaced
         // by its optimised form since (pipelinesOptimised).
         struct RecentPipeline { PipelineKey key{}; VkPipeline pipeline = VK_NULL_HANDLE; uint64_t swaps = 0; };
-        static constexpr uint32_t kRecentPipelines = 128;
+        // 1,024 places: with 128 and the five hundred pipelines of Modern
+        // Warfare 3's Survival, one change of pipeline in three took the
+        // lock and looked the map up.
+        static constexpr uint32_t kRecentPipelines = 1024;
         RecentPipeline recentPipelines[kRecentPipelines];
         // MW2_ASYNC_PIPELINES: the pipelines draws are being skipped for
         // while the workers build them (PipelineWhenReady). The consumer's
@@ -605,8 +611,10 @@ namespace vk::renderer::detail
         // their hash: draws come in runs with the same pair, a pass goes
         // round a few dozen pairs, and an entry stays where it is until the
         // map is cleared. With the last one alone remembered, every change
-        // of shader took the lock and walked the map.
-        static constexpr uint32_t kRecentShaders = 64;
+        // of shader took the lock and walked the map; with 64 places and
+        // the 670 shaders of Modern Warfare 3's Survival, so did most
+        // draws' (3% of the consumer on an AYN Thor).
+        static constexpr uint32_t kRecentShaders = 1024;
         struct { uint64_t hash; const Shader* shader; } lastShader[2][kRecentShaders]{};
         // The state-only libraries: the input assembly for each topology, and
         // the output stage for each OutputKey.
@@ -744,6 +752,13 @@ namespace vk::renderer::detail
         // the volume's size: the next resolve there fills one as well.
         std::unordered_map<uint32_t, VolumeShape> fetchedVolume;
         uint64_t resolveEpoch = 0;     // moves on at every resolve: resolvedTo may have changed
+        // Moves on when a resolve goes to an address none has gone to
+        // before (ResolveCopyFor): until it does, a fetch that found no
+        // copy at its address finds none.
+        uint64_t resolveDestinations = 0;
+        // A bit for each 4 KB of the bank a resolve has gone to: a fetch
+        // from a page without one has no copy to be looked for.
+        uint64_t resolvedPages[(1u << 17) / 64]{};
 
         // The binding each texture slot got from the last draw that bound it,
         // kept while neither epoch has moved (TexturesFor).
@@ -751,13 +766,24 @@ namespace vk::renderer::detail
         {
             uint32_t fetch[6];
             uint64_t id, epoch, resolveEpoch;
+            // For a fetch that found no resolve's copy at its address and
+            // was answered by the texture cache (`plain`): what
+            // vk::textures::NameOf said of the id, and resolveDestinations,
+            // then. While both stand the id is still the fetch's when an
+            // epoch has moved, and binding it again is vk::textures::Rebind.
+            uint64_t destinations;
+            uint32_t named;
             uint32_t copyScale;   // the scale of the resolve's copy bound, 0 for none
-            bool valid;
+            bool valid, plain;
         };
         TextureSlot textureSlots[vk::textures::kSlots]{};
-        // The last answers for any slot, by a hash of the fetch: 64 entries.
-        TextureSlot recentTextures[64]{};
-        uint64_t textureSlotsKept = 0, textureSlotsLookedUp = 0;
+        // The last answers for any slot, by a hash of the fetch. 1,024
+        // places: Modern Warfare 3's Survival draws with a few hundred
+        // textures at a time, and with 64 places most answers had been
+        // pushed out by another's before they were asked for again -- nine
+        // in ten of the lookups a frame made were for that.
+        TextureSlot recentTextures[1024]{};
+        uint64_t textureSlotsKept = 0, textureSlotsBoundAgain = 0, textureSlotsLookedUp = 0;
         std::map<uint32_t, ResolveSurface> resolveSurfaces;
         std::map<RenderPassKey, VkRenderPass> legacyRenderPasses;
         std::map<FramebufferKey, VkFramebuffer> legacyFramebuffers;

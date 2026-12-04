@@ -1,6 +1,7 @@
 // Translated shaders, the pipelines built from them, and the shader cache that
 // rebuilds a previous run's pipelines before the title asks for them.
 #include "renderer_state.h"
+#include "../draw_cuts.h"
 #include "shader_build.h"
 #include "../internal.h"
 #include "../../diagnostics.h"
@@ -81,7 +82,7 @@ namespace vk::renderer::detail
     {
         if (compiling) *compiling = false;
         if (!code || !words) return nullptr;
-        auto& last = g.lastShader[type == shader::Type::Pixel][hash % State::kRecentShaders];
+        auto& last = g.lastShader[type == shader::Type::Pixel][hash % (gpu::cuts::On() ? State::kRecentShaders : 64u)];
         if (last.shader && last.hash == hash) return last.shader;
         {
             std::lock_guard lock(g_shadersMutex);
@@ -923,8 +924,8 @@ namespace vk::renderer::detail
         State::RecentPipeline& recent = g.recentPipelines[
             ((key.vertexShader ^ std::rotl(key.pixelShader, 21) ^ key.blendControl ^ (uint64_t(key.colourMask) << 32) ^
               (uint64_t(key.topology) << 40) ^ (uint64_t(key.colourFormat) << 44) ^ (uint64_t(key.samples) << 52)) *
-             0x9E3779B97F4A7C15ull) >> 57];
-        static_assert(State::kRecentPipelines == 1u << 7, "the place is the hash's top seven bits");
+             0x9E3779B97F4A7C15ull) >> (gpu::cuts::On() ? 54 : 57)];
+        static_assert(State::kRecentPipelines == 1u << 10, "the place is the hash's top ten bits");
         if (recent.pipeline && recent.swaps == g.pipelinesOptimised && recent.key == key)
         {
             g.lastPipelineKey = key;
