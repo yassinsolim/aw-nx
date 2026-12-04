@@ -1507,7 +1507,9 @@ consumer's own thread: that time is not counted, but it leaves the pages in
 the consumer's cache, where the title's writes come from another core. And the
 batches come back to back, with no limiter and no wait for the title.
 
-Where the time goes, from the scripted run sampled on Windows (the consumer's
+### What a draw costs, and what was cut
+
+Where the time went, from the scripted run sampled on Windows (the consumer's
 instruction pointer 2,000 times a second for 25 s; 31% of the samples were in
 `ntdll.dll`, taken for the thread asleep between batches) and from simpleperf
 on the Thor, which rank alike: `WriteIndices` first (9.8% of the thread on
@@ -1518,7 +1520,132 @@ image 2.6%, `Upload` 2.1%). A frame of that scene copies 10 MB of indices,
 4.7 MB of vertex data and 4.4 MB of constants into the arena (4,942 draws),
 and no index is reused: each is rewritten with its draw's table entry in its
 high half (`EncodeIndices16`), which is what lets a run of draws be one
-hardware draw.
+hardware draw. By the processor's counters on the Thor a draw is some 9,000
+instructions and 4,000 cycles of the thread, with a frame's other work in it.
+
+Cut in December 2026 (mw3-recomp#23), every frame the same bit for bit:
+
+- **The small tables in front of the maps a draw asks** were sized for a
+  scene of a few dozen shaders and textures. Survival goes round 670 shaders,
+  some five hundred pipelines and a few hundred textures at a time, and most
+  askings fell through to a lock and a walk through a hash map: the shaders
+  of a draw (`lastShader`, 64 places a stage, now 1,024), its pipeline
+  (`recentPipelines`, 128 to 1,024), the answers for a texture slot
+  (`recentTextures`, 64 to 1,024, and the texture cache's `recentFetches`,
+  1,024 to 4,096) and the shader loads (`recentLoads`, 256 to 2,048; a load's
+  own record says whether its hash has been counted, where every load asked a
+  set). The hash maps' own code was 200 ns of a draw's 1.7 µs on the Thor and
+  is 34.
+- **Textures bound again without a lookup** once a segment, a pool copy or a
+  resolve has moved the epoch, and not looked for among the resolves' copies
+  where no resolve has gone ([textures.md](textures.md#read-when-the-draw-would-execute)).
+  An image let go no longer makes every fetch constant be looked up again.
+- **The texture cache's walks over a range of memory** ask the images at the
+  range and not every image ([textures.md](textures.md)), and what a bind
+  reads and writes of an image is together in it.
+- **A kept vertex window** is looked for first in the range the last window
+  from the same megabyte was in (`KeptWindow`), before the search.
+- **The decode** asks once a packet whether a trace is on, where two traces
+  were each asked through two guards, and takes the packet's name from a
+  table.
+- **The first 512 bytes of a draw's indices** are asked of memory when its
+  packet is decoded, ahead of the copy (`MW2_INDEX_PREFETCH`): 1 to 2% of the
+  thread in the Thor's replay, 1.5% at the least of 52 passes on Windows.
+
+Tried and taken out: a table of `kernel::FromPhysical`'s answers by address.
+Its 64 KB were read at random, four or five times a draw, and it cost 2.3% of
+the consumer on the Thor against the 1.5% the look at the two heaps costs; the
+Thor's replay is 2% faster without it.
+
+Measured, the build before against the build after:
+
+- **The same frames.** Five recorded windows on Windows, two passes each by
+  both builds, every frame signed the same: Modern Warfare 3's Survival (300
+  frames signed, 758,910 draws a pass) and campaign (200, 520,364), World at
+  War's Semper Fi (200, 167,366), Black Ops III's bots on `mp_sector` (200,
+  102,859) and Advanced Warfare's Seoul (200, 97,298). On the Thor a replay
+  does not sign the same frames twice (half of a pass's frames differ from
+  the pass before by the same build: the app's scene follows the load), so
+  the phone's proof is the visualqa pass of Modern Warfare 3's three
+  scenarios, which both builds have.
+- **The Thor in play** (Survival at a 90 limit, 70% resolution, six runs of
+  each, 200 s each; five of the six after had the address table still in):
+  91.2 to 91.3 frames a second and a 1% low of 75 to 78 before and after. By
+  the runtime's count the consumer took 5.4 to 5.8 ms a frame before and 4.8
+  to 5.4 after, and in seconds of the same number of draws 8.6 to 9.4% less
+  (three sets of runs; 11.8% in the one run without the table); in the tenth
+  of seconds with most draws (6,100 a frame) 7.3 to 7.6 ms before and 6.6 to
+  6.9 after. By the processor's counters over 100 s of each of three runs,
+  16.5 million cycles a frame at 4,117 draws before and 14.6 million at 3,738
+  after (14.0 million at 3,747 without the table): 6% fewer at the same draws
+  by the line through the runs. simpleperf's 25 s windows say what a function
+  costs but not this: a draw came out at 1.60 to 1.81 µs before and 1.38 to
+  1.56 after, as the seconds sampled happened to be.
+- **The Thor's replay** of the Survival window, the consumer held to the
+  prime core: 1.063 µs a draw and 5.38 ms a frame at the least of 26 passes.
+  The app before the cuts was built before the replay existed, so it has no
+  figure there.
+- **Windows' time** is not settled: at the least of each build's passes the
+  five windows came out between 3% more and 12% less, as the PC's other work
+  fell, and the last set was taken with a game on the same graphics card.
+
+So a draw costs the thread a tenth less on a phone, not the fifth that was
+aimed at. What is left, in % of the consumer in play on the Thor: the index
+stream (`EncodeIndices16` 7; it waits for memory, and every draw's indices
+are written again); `DrawInSlot`'s own code (5, spread over all of it: state
+it derives again that has not changed); the vertex data copied (`CopyVertices`
+4.6, `KeptWindow` and `Unwritten` 3); what the image pool's copies bring (the
+textures signed, read and uploaded again: `SignatureOf` 3.6, `SwapWords` 1.4,
+the driver 2.6); the memory watch's protection changes (4,000 a second, 20 ms
+of each second, most of the kernel's 6.6); the register writes (`WriteRun`
+3.2) and the rest of the decode (4); the constants (4.5); a texture slot's
+binding (`TexturesFor` 2.6, `Rebind` 1.8 for the image's first line, `Handle`
+and `RefreshIfChanged` 2); `kernel::FromPhysical` (1.5, most of it the
+thread-local it keeps its answers in).
+
+### The same cuts on the Switch (4 December 2026)
+
+This fork took the cuts above from the Android runtime (`696405aa`) behind a
+switch, since no console has run them: `MW2_DRAW_CUTS=0` is the consumer as it
+was (the tables' old numbers of places, a lookup at every epoch, a look among
+the resolves' copies for every fetch, walks over every image, the set of
+shaders seen asked at every load, no hint, no prefetch), unset takes them, and
+`MW2_DRAW_CUTS_TURN=<frames>` has the two take turns inside one run with each
+second's report line saying which. What one keeps is good under the other.
+
+Three things are not as there, for the Switch's memory:
+
+- **No image is never bound again without a lookup.** An upload that found
+  no room answers with no image and is made again when its wait is up
+  ([textures.md](textures.md#images-and-samplers)), and the lookup is where
+  the wait is counted: bound again as it stood, a refused texture stayed the
+  black stand-in (the replay below under `MW2_TEXTURE_REFUSE=7` signed other
+  frames until this was so).
+- **The buckets are one piece of memory**, fifteen places for each 64 KB,
+  asked for once with the first texture. A vector a bucket would have asked
+  the heap for small pieces as a level's textures came, which lie between the
+  large ones for the rest of a launch. A bucket with more images than places
+  only counts them, a walk that meets one asks every image, and it is counted
+  again when an image leaves it; the end of the run says how many walks did.
+- The order of an image's members was not taken (this fork's image has
+  others), nor the one test a packet for two traces it does not have.
+
+The same frames, on the PC: 200 recorded frames of Retreat with six bots
+(655,406 draws a pass, three passes; the console's settings said out loud, the
+scene held at 58%). With the cuts, without them and with the two in turn
+every seven frames, all 600 frames sign as the build before the cuts signs
+them; with one upload in seven refused the three again sign alike and as the
+build before does, with the same 224 refusals and 202 textures made again; a
+texture budget of 48 MB the same. `MW2_VERIFY_TEXTURE_SPANS=1`: 7,674 walks, no
+span out of date, no full bucket. A frame asked the maps for a texture 1,956
+times without the cuts and 597 with them (1,039 bound again without).
+
+What it is worth is the console's to say. On the PC, with other work running
+beside it (the least of nine passes, three runs of each in turn): 3.40 ms a
+frame and 1.04 us a draw with the cuts, 3.59 and 1.10 without, 5% less; "without"
+here still walks the spans rather than the images, so it flatters the old
+code a little. Memory: about 1 MB more for good (0.35 MB of tables in the
+program's data, the buckets' 0.5 MB, 28 bytes an image slot).
 
 ## Not implemented
 

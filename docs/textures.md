@@ -313,7 +313,14 @@ texture whose pages were written is signed at once, whatever the schedule.
 
 **Ranges written by the runtime.** `vk::textures::MemoryWritten` marks any
 texture read from a range the runtime itself just wrote (the pool copy below)
-for signing at its next bind.
+for signing at its next bind. It and `BoundInThisSegment`, which the pool copy
+asks before it writes, find the images at a range through a list for each
+64 KB of the bank of the images with bytes there (`State::spanBuckets`, kept up
+wherever an image is made, let go or given another address), where they asked
+every image the cache holds: a dozen walks a frame over two thousand images
+were 3.5% of the ring consumer on an AYN Thor in Modern Warfare 3's Survival.
+`MW2_VERIFY_TEXTURE_SPANS=1` checks every walk against asking them all and
+says at the end how many differed.
 
 ### Read when the draw would execute
 
@@ -337,12 +344,27 @@ processor parses it. Two rules follow:
 
 A draw binding a slot to the same six fetch dwords as the last draw that bound
 it keeps that draw's image, without a lookup, and so does one binding fetch
-dwords another slot was answered for (64 recent answers, by a hash of the
-dwords), until `vk::textures::Epoch` moves: at a new frame or segment, when an image is let go, and at
-`MemoryWritten`. Until then a lookup would answer the same and find nothing
-more to check (the watch is consulted once a frame, and rewritten textures
-once a frame, or once a segment with `MW2_TEXTURES_AT_BIND=0`). A resolve also ends it, since it can change which copy an
-address names.
+dwords another slot was answered for (1,024 recent answers, by a hash of the
+dwords), until `vk::textures::Epoch` moves: at a new frame or segment, when an
+image is let go, and at `MemoryWritten`. Until then a lookup would answer the
+same and find nothing more to check (the watch is consulted once a frame, and
+rewritten textures once a frame, or once a segment with
+`MW2_TEXTURES_AT_BIND=0`). A resolve also ends it, since it can change which
+copy an address names.
+
+Once the epoch has moved, an answer the texture cache gave is still the image
+of those six dwords for as long as that image keeps its names
+(`vk::textures::NameOf` counts how often an id's image has lost them: let go,
+or made another constant's image) and no resolve has gone to an address none
+had gone to before (`resolveDestinations`; a fetch from a page no resolve has
+gone to is not looked up among the resolves' copies at all). The draw then
+binds the image again (`vk::textures::Rebind`: marked bound in this frame and
+segment, read again if its memory has changed, which is all `Upload` does for
+a constant it knows) without the lookup by the dwords. A frame of Modern
+Warfare 3's Survival has forty segments and a dozen pool copies, and each one
+used to send every texture drawn after it through `Upload` once more: 18% of
+the slots a draw bound on an AYN Thor were looked up, and 5% are (10% are
+bound again, 85% kept as they stand).
 
 A submission is therefore cut into **segments** at every point where the
 command processor tells the title that work has finished

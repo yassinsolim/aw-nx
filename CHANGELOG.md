@@ -17,6 +17,16 @@ port's changes, which this fork shares its runtime with, are in
     width while the chip is late (52, 46 or 40): a softer picture for more
     frames, a player's choice. `MW2_SCENE_SHARE=46,600,58` compares two
     steps in one run.
+  - The renderer's thread does less for each draw: larger tables in front of
+    the maps a draw asks, a texture bound again without being looked up, the
+    texture cache asking only the images at a range of memory (the Android
+    runtime's cuts of 2 December). The PC's replay of 200 frames of Retreat
+    with six bots signs every frame the same with them and without, also
+    with one texture upload in seven refused; a frame asks the maps for a
+    texture 597 times for 1,956, and the thread's time for a draw is 5% less
+    on a PC. `MW2_DRAW_CUTS=0` is the thread as it was, and
+    `MW2_DRAW_CUTS_TURN=<frames>` has the two take turns inside one run, for
+    the console to say what they are worth there. About 1 MB more memory.
   - With `MW2_REPORT=1` the Switch's log now ends with what each of the
     game's threads took of a core in play, and their sum: whether the four
     cores are all taken, and by whom.

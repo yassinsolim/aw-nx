@@ -3,6 +3,7 @@
 // memory writes, waits, events and draws, in stream order.
 #include <ppc_recomp_shared.h>
 #include "internal.h"
+#include "draw_cuts.h"
 #include "../pacing_trace.h"
 #include "gpu.h"
 #include "memory_watch.h"
@@ -124,6 +125,13 @@ namespace
         for (uint32_t op = 0; op < 128; op++) known[op] = OpcodeName(op) != nullptr;
         return known;
     }();
+    // And their names, for the same reason: the name of the packet being
+    // executed is kept for the stall report, at every packet.
+    constexpr auto kOpcodeNames = [] {
+        std::array<const char*, 128> names{};
+        for (uint32_t op = 0; op < 128; op++) names[op] = OpcodeName(op);
+        return names;
+    }();
 
     // The five constant windows SET_CONSTANT and LOAD_ALU_CONSTANT name by type.
     constexpr uint32_t kConstantWindows[5] = {
@@ -149,15 +157,21 @@ namespace
         // An IM_LOAD's microcode and its hash, by stage, address and length,
         // for as long as the memory watch says nothing has written its pages:
         // a frame loads thousands, a few hundred distinct ones, each of which
-        // was read, byte-swapped and hashed at every load.
-        struct Loaded { uint64_t stamp = 0, hash = 0; std::vector<uint32_t> code; };
+        // was read, byte-swapped and hashed at every load. `noted` is the
+        // hash `shadersSeen` was last given for it (LoadShader).
+        struct Loaded { uint64_t stamp = 0, hash = 0, noted = 0; std::vector<uint32_t> code; };
         std::unordered_map<uint64_t, Loaded> loads;
         // The entries of `loads` asked for lately, by their key: a frame's
         // thousands of loads go round a few hundred, an entry stays where
         // it is, and finding it in the map each time was a walk through
         // memory for every one. A key is never 0: a load has a length.
-        struct { uint64_t key; Loaded* loaded; } recentLoads[256]{};
+        // 2,048 places: Modern Warfare 3's Survival goes round 670 shaders,
+        // and with 256 places a load in three found another's entry there.
+        struct { uint64_t key; Loaded* loaded; } recentLoads[2048]{};
         std::unordered_set<uint64_t> shadersSeen;
+        // The hash `shadersSeen` was last given by an IM_LOAD_IMMEDIATE of
+        // each kind.
+        uint64_t immediateNoted[2]{};
 
         uint64_t swapsParsed = 0;         // PM4_XE_SWAP packets met
         uint64_t drawPackets = 0;         // draw packets executed
@@ -441,13 +455,23 @@ namespace
 
     // An IM_LOAD or IM_LOAD_IMMEDIATE: `type` 0 is the vertex shader, 1 the
     // pixel. `code` stays where it is until the next load of that kind.
-    void LoadShader(uint32_t type, const std::vector<uint32_t>& code, uint64_t hash)
+    // `noted` is the caller's record of the hash it last brought here: a
+    // frame's thousands of loads go round a few hundred shaders, each with
+    // a record of its own (State::Loaded), and asking `shadersSeen` at every
+    // load was a walk through memory for each (2% of the consumer on an AYN
+    // Thor).
+    void LoadShader(uint32_t type, const std::vector<uint32_t>& code, uint64_t hash, uint64_t& noted)
     {
         if (code.empty()) return;
         type &= 1;
         g.shaderHash[type] = hash;
         g.shader[type] = &code;
         if constexpr (!diag::kOn) return;
+        if (gpu::cuts::On())
+        {
+            if (noted == hash) return;
+            noted = hash;
+        }
         if (g.shadersSeen.insert(hash).second && ShaderDumpDirectory())
         {
             char path[512];
@@ -529,6 +553,19 @@ namespace
                 call.index32 = draw.Index32();
                 // Physical, as every address the GPU is handed is.
                 call.indexAddress = indexed ? kernel::FromPhysical(dmaBase) : 0;
+                // The indices are the first memory a draw reads that nothing
+                // here has touched since the title wrote it, and waiting for
+                // them was most of what copying them cost (5.4% of the
+                // consumer on an AYN Thor, of 9.2% in the copy): asked for
+                // here, their first lines are on the way while the draw's
+                // shaders and targets are found.
+                if (call.indexAddress && gpu::cuts::On())
+                {
+                    static const uint32_t most = uint32_t(env::Number("MW2_INDEX_PREFETCH", 512));
+                    const uint8_t* indices = guest::Base() + call.indexAddress;
+                    const uint32_t bytes = std::min<uint32_t>(call.indexCount * (call.index32 ? 4 : 2), most);
+                    for (uint32_t at = 0; at < bytes; at += 64) __builtin_prefetch(indices + at);
+                }
                 call.vertexCode = g.shader[0] ? g.shader[0]->data() : nullptr;
                 call.vertexWords = g.shader[0] ? g.shader[0]->size() : 0;
                 call.vertexHash = g.shaderHash[0];
@@ -648,7 +685,7 @@ namespace
         const uint32_t opcode = (header >> 8) & 0x7F;
         g.opcodeCount[opcode]++;
         g_currentOpcode.store(opcode, std::memory_order_relaxed);
-        g_currentOpcodeName.store(OpcodeName(opcode), std::memory_order_relaxed);
+        g_currentOpcodeName.store(kOpcodeNames[opcode], std::memory_order_relaxed);
         g_currentDepth.store(uint32_t(depth), std::memory_order_relaxed);
 
         if (!kKnownOpcodes[opcode])
@@ -794,7 +831,7 @@ namespace
             TraceShaderLoad(type & 1, code, 0);
             std::vector<uint32_t>& kept = g.immediate[type & 1];
             kept = std::move(code);
-            LoadShader(type, kept, vk::renderer::ShaderHash(kept.data(), kept.size()));
+            LoadShader(type, kept, vk::renderer::ShaderHash(kept.data(), kept.size()), g.immediateNoted[type & 1]);
             break;
         }
 
@@ -810,7 +847,7 @@ namespace
             if (!va || !sizeDwords || sizeDwords > (64u << 10)) break;
             const uint32_t physical = addressType & ~3u;
             const uint64_t key = uint64_t(physical) << 17 | uint64_t(sizeDwords) << 1 | (addressType & 1);
-            auto& recent = g.recentLoads[(key * 0x9E3779B97F4A7C15ull) >> 56];
+            auto& recent = g.recentLoads[(key * 0x9E3779B97F4A7C15ull) >> (gpu::cuts::On() ? 53 : 56)];
             if (recent.key != key) recent = { key, &g.loads[key] };
             State::Loaded& loaded = *recent.loaded;
             const bool watched = va == guest::kPhysicalBase + physical && gpu::watch::Enabled();
@@ -825,7 +862,7 @@ namespace
                 loaded.hash = vk::renderer::ShaderHash(loaded.code.data(), sizeDwords);
                 TraceShaderLoad(addressType & 3u, loaded.code, va);
             }
-            LoadShader(addressType & 3u, loaded.code, loaded.hash);
+            LoadShader(addressType & 3u, loaded.code, loaded.hash, loaded.noted);
             break;
         }
 

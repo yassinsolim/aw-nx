@@ -1086,8 +1086,10 @@ void vk::renderer::Report()
         LOGI("renderer: %llu occlusion queries left without a count by the driver, counted as nothing",
              (unsigned long long)g.guestQueriesUnanswered);
     if (g.textureSlotsKept || g.textureSlotsLookedUp)
-        LOGI("renderer: texture slots bound: %llu kept from the draw before, %llu looked up",
-             (unsigned long long)g.textureSlotsKept, (unsigned long long)g.textureSlotsLookedUp);
+        LOGI("renderer: texture slots bound: %llu kept from the draw before, %llu bound again without a lookup,"
+             " %llu looked up",
+             (unsigned long long)g.textureSlotsKept, (unsigned long long)g.textureSlotsBoundAgain,
+             (unsigned long long)g.textureSlotsLookedUp);
     if (g.drawNanoseconds || g.submitNanoseconds)
         LOGI("renderer: %llu ms in Draw (%llu ms of it binding textures), %llu ms in Resolve,"
              " %llu ms in Submit, %llu ms waiting for the queue",

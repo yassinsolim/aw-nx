@@ -728,6 +728,7 @@ void vk::renderer::Shutdown()
     g.fetchedWidth.clear();
     g.fetchedVolume.clear();
     g.resolveEpoch++;
+    g.resolveDestinations++;
     if (g.readBack) vkDestroyBuffer(g.device, g.readBack, nullptr);
     if (g.readBackMemory) vkFreeMemory(g.device, g.readBackMemory, nullptr);
     g.readBack = VK_NULL_HANDLE;

@@ -1,6 +1,7 @@
 // Command buffers and their submission: the frame slots, the end of a frame,
 // and the title's occlusion queries, which live and die with the render passes.
 #include "renderer_state.h"
+#include "../draw_cuts.h"
 #include "capture.h"
 #include "gpu_time.h"
 #include "presenter.h"
@@ -606,6 +607,7 @@ namespace vk::renderer::detail
         SceneFrame(worldDrawn);
         ZcullFrame(worldDrawn);
         EarlyZFrame(worldDrawn);
+        gpu::cuts::Frame(worldDrawn);
         adaptive::Frame(worldDrawn, SceneNow());
         SetCutsceneActive(!worldDrawn);
         if (worldDrawn)
