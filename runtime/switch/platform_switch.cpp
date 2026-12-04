@@ -110,6 +110,14 @@ namespace
 // left to allocate it.
 extern "C" Result __real_threadCreate(Thread* t, ThreadFunc entry, void* arg, void* stack_mem,
                                       size_t stack_sz, int prio, int cpuid);
+namespace
+{
+    // The handle of every thread made, the driver's and libnx's own with the
+    // runtime's: the cores' line counts those nobody registered by name
+    // (crash_switch.cpp). A handle's number may come back for a later thread.
+    std::mutex g_createdLock;
+    std::vector<uint32_t> g_created;
+}
 extern "C" Result __wrap_threadCreate(Thread* t, ThreadFunc entry, void* arg, void* stack_mem,
                                       size_t stack_sz, int prio, int cpuid)
 {
@@ -117,7 +125,20 @@ extern "C" Result __wrap_threadCreate(Thread* t, ThreadFunc entry, void* arg, vo
     if (prio == 0x3B) prio = kNormalPriority;
     if (!stack_mem && stack_sz < kLeast) stack_sz = kLeast;
     const heap::Owned owned(heap::kThreads);
-    return __real_threadCreate(t, entry, arg, stack_mem, stack_sz, prio, cpuid);
+    const Result rc = __real_threadCreate(t, entry, arg, stack_mem, stack_sz, prio, cpuid);
+    if (R_SUCCEEDED(rc) && t)
+    {
+        std::lock_guard g(g_createdLock);
+        if (std::find(g_created.begin(), g_created.end(), uint32_t(t->handle)) == g_created.end())
+            g_created.push_back(uint32_t(t->handle));
+    }
+    return rc;
+}
+
+void horizon::CreatedThreads(std::vector<uint32_t>& handles)
+{
+    std::lock_guard g(g_createdLock);
+    handles = g_created;
 }
 
 void platform::Initialise() { g_mainThread.store(CurrentThread(), std::memory_order_relaxed); }

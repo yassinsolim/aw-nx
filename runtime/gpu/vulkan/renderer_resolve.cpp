@@ -929,7 +929,8 @@ void vk::renderer::Swap(uint32_t frontBuffer, [[maybe_unused]] void (*deliver)(u
     const bool whole = gpu::chip_cuts::Table() && frame.view && frame.scale == 1 &&
                        frame.format == vk::sharpen::kFrameFormat && frame.width == g.presentWidth &&
                        frame.height == g.presentHeight && !(g.presentWidth & 7) && !(g.presentHeight & 7);
-    if (!whole || !vk::display::Copy(frame.view, present, g.presentWidth, g.presentHeight))
+    const bool onePass = whole && vk::display::Copy(frame.view, present, g.presentWidth, g.presentHeight);
+    if (!onePass)
     {
         RecordBarrier(frame.image, VK_IMAGE_ASPECT_COLOR_BIT,
                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -968,6 +969,9 @@ void vk::renderer::Swap(uint32_t frontBuffer, [[maybe_unused]] void (*deliver)(u
                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                   VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                   VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    // Its own row of MW2_TIME_PASSES, out of "between passes".
+    PassTimesMark(onePass ? "the frame to the presented image through the display's colour table, in one pass"
+                          : "the frame to the presented image: a copy, then the display's colour table");
     FinishFrame(present);
 }
 

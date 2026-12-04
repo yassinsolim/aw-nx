@@ -33,10 +33,13 @@ namespace pacing
     // `r1`: whoever called the wrapper that waited.
     void NoteCallers(uint32_t r1);
     void Write();
+    // The title's own name for the calling thread, for the file's thread column.
+    void Named(const char* name);
 #else
     inline bool On() { return false; }
     inline void Note(Event, uint32_t = 0) {}
     inline void NoteCallers(uint32_t) {}
     inline void Write() {}
+    inline void Named(const char*) {}
 #endif
 }
