@@ -4,6 +4,7 @@
 // into every file that includes it, and the runtime's sources have names of
 // their own. Everything here is defined in runtime/switch/.
 #include <cstdint>
+#include <vector>
 
 namespace horizon
 {
@@ -29,10 +30,12 @@ namespace horizon
 
     // The clocks MW2_CLOCKS chose (clock_choice.h: the console's own, which
     // the game only reads, unless the player chose Nintendo's highest or the
-    // overclock), after the switches are read; and the system's own again,
-    // first on every way out.
+    // overclock, and the battery's guard lets it), after the switches are
+    // read; and the system's own again, first on every way out. ClocksFrame:
+    // a frame is finished, on the renderer's thread, for MW2_CLOCKS_TURN.
     void SetClocks();
     void RestoreClocks();
+    void ClocksFrame(bool world);
 
     // The switches the Android app sets for a player, where .env has not:
     // the pipeline and shader caches on the SD card, and pipelines compiled
@@ -129,6 +132,10 @@ namespace horizon
     // The title's own name for the calling thread, for the threads' shares
     // the log says (crash_switch.cpp).
     void ThreadNamed(const char* name);
+    // The handle of every thread the process has made (platform_switch.cpp's
+    // threadCreate): the driver's and libnx's with the runtime's, which the
+    // cores' line sums where nobody registered them by name.
+    void CreatedThreads(std::vector<uint32_t>& handles);
 
     namespace audio
     {

@@ -151,6 +151,16 @@ namespace
         Check(!clocks::Known("stock") && !clocks::Known("1"), "0.3.0's stock and the rest are not");
         Check(clocks::Parse("max") == Choice::Max && clocks::Parse("oc") == Choice::Overclock, "max and oc");
 
+        // The battery's guard: under 30 % with no charger that gives enough,
+        // neither choice is asked for; the console's own never is anyway.
+        Check(clocks::Guarded(Choice::Max, true, 29, false) && clocks::Guarded(Choice::Overclock, true, 4, false),
+              "under 30 % on a weak charger or none, the clocks are left");
+        Check(!clocks::Guarded(Choice::Max, true, 30, false) && !clocks::Guarded(Choice::Overclock, true, 100, false),
+              "from 30 % up the choice stands");
+        Check(!clocks::Guarded(Choice::Max, true, 4, true), "a charger that gives enough lifts the guard");
+        Check(!clocks::Guarded(Choice::Max, false, 0, false), "a charge that could not be read guards nothing");
+        Check(!clocks::Guarded(Choice::Console, true, 4, false), "the console's own has nothing to guard");
+
         const uint32_t max[] = { 1785000000u, 921600000u, 1600000000u };
         const uint32_t oc[] = { 1963500000u, 1075200000u, 1600000000u };
         for (int m = 0; m < clocks::kModules; m++)
