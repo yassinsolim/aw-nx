@@ -183,6 +183,16 @@ port's changes, which this fork shares its runtime with, are in
   and build `awmp17.nro` again (the runtime only: the recompiled code is kept),
   then copy it over the one in `sdmc:/aw-nx/bin/`.
 
+Known: opening the Tesla overlay menu (L + D-pad down + right stick click by
+default) while the game runs can end on Atmosphère's error screen, 2168-0002
+with program 420000000007E51A, which needs the POWER button. Seen once, in a
+match (3 Dec): Atmosphère's report names the menu's own process (`ovlloader`,
+module Tesla-Menu), a read through a bad pointer as one of its threads ended,
+and the game had 684 MB of its heap free four seconds before; the console
+already held a report of the same fault at the same address from an earlier
+date. Not the game's memory; whether the game running makes it likelier is
+not known.
+
 ## 0.3.0
 
 Smoother: sound without gaps, no freezes where something new comes into view
