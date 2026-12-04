@@ -544,12 +544,16 @@ bool vk::display::Copy(void* frameViewHandle, void* imageHandle, uint32_t width,
     const VkDescriptorSet set = g.copySets[slot];
     vk::record::Command([=](VkCommandBuffer command) {
         // What the frame's image holds was written by a resolve earlier in
-        // this frame; the presented image's old contents are not wanted.
+        // this frame, which left it in the layout a shader reads for the
+        // draws' stages (renderer_resolve.cpp); from those stages too, then,
+        // or the read here would not be ordered after that change of layout.
+        // The presented image's old contents are not wanted.
         VkMemoryBarrier resolved{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
         resolved.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
         resolved.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         vkCmdPipelineBarrier(command,
-                             VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                 VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &resolved, 0, nullptr, 0, nullptr);
         vk::util::Barrier(command, image, VK_IMAGE_ASPECT_COLOR_BIT,
                           VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
