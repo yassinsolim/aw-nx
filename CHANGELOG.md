@@ -295,7 +295,16 @@ with the new programs.
   ending the match (1 Dec: `std::bad_alloc` 72 s into a match with 96 MB
   free). `runtime/gpu/vulkan/renderer_pipelines.cpp`, `pipeline.cpp`,
   `pipeline_cache_rules.h`, `runtime/gpu/texture.cpp`;
-  `tests/pipeline_cache_test.cpp`.
+  `tests/pipeline_cache_test.cpp`. The warm-up asks how much of the heap is
+  free once for every 64 pipelines it builds and never for one that is there
+  already: the question is a walk of every free piece of the heap, and asked
+  before each record of a list it held the start at the logo for as long as
+  the list is: three minutes for a player's 31,402 records, the multiplayer
+  menu after 240 s (4 Dec, before this release was cut). It is there after
+  60 s now, where 0.3.0 has it after 70, on the same console with the same
+  files; Ascend and Retreat with six bots under that list played with nothing
+  refused (`runtime/gpu/vulkan/warmup_floor.h`,
+  `tests/warmup_floor_test.cpp`, `tests/warmup_list_test.cpp`).
 
 - **The repository also builds the Nintendo Switch 2's programs** (`aw-nx2`,
   run under kaiHEN: [README-switch2.md](README-switch2.md), pull request #2).
