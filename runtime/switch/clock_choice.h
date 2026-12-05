@@ -16,7 +16,9 @@
 //       memory as they are (kHandheldBoost). Docked nothing changes.
 //   "max" -- Nintendo's highest rates: CPU 1785, GPU 921.6, memory 1600 MHz.
 //   "oc"  -- the overclock: CPU 1963.5, GPU 1075.2, memory 1600 MHz, asked of
-//       Horizon-OC's hoc-clk; without its loader they land on "max"'s.
+//       Horizon-OC's hoc-clk; without its loader they land on "max"'s. The
+//       GPU's 1075.2 MHz only while a charger that gives enough powers the
+//       console; on the battery it is 998.4 (GpuOnPower).
 // Versions 0.1.0 to 0.3.0 overclocked with the setting unset.
 //
 // MW2_CPU_MHZ, MW2_GPU_MHZ, MW2_EMC_MHZ: one clock at a rate of one's own
@@ -99,6 +101,62 @@ namespace clocks
         const long mhz = ownMhz ? std::strtol(ownMhz, nullptr, 10) : 0;
         if (mhz > 0 && mhz < 4000) return uint32_t(mhz) * 1000000u;
         return choice == Choice::Overclock ? kRows[module].overclockHz : kRows[module].maxHz;
+    }
+
+    // The GPU's rate by what powers the console. Above 998.4 MHz it is asked
+    // only while a charger that gives enough is in (the system's own word:
+    // psm's "enough power"; a hub's or a laptop's port is "low power" and is
+    // the battery here, and so is a charge the system would not tell). The
+    // rule is the owner's (5 December 2026): 998.4 is the battery's limit in
+    // the table of rates bo2-360-nx links (AlvaroEPena/bo2-360-nx), by his
+    // word; that table was not read here. Whatever chose the rate: the
+    // overclock's 1075.2 or a MW2_GPU_MHZ of one's own. Nintendo's highest
+    // (921.6) is under it and is the same on both.
+    // Without Horizon-OC's loader the console has no rate above 921.6, and
+    // 998.4 and 1075.2 both land there: the rule then changes nothing.
+    inline constexpr uint32_t kBatteryGpuHz = 998400000u;
+    inline uint32_t GpuOnPower(uint32_t wantedHz, bool onCharger)
+    {
+        return !onCharger && wantedHz > kBatteryGpuHz ? kBatteryGpuHz : wantedHz;
+    }
+
+    // The charger while the game holds the clocks, looked at every two
+    // seconds. Pulled, the GPU's rate is chosen again at that look: the
+    // battery is not asked for the charger's rate a moment longer than it
+    // takes to see. Plugged, only once it has been in for kChargerSteady
+    // seconds in a row: a plug that is being seated, or a cable that drops
+    // out, changes no clock. `applied`: what the rate in place was chosen for.
+    constexpr uint32_t kChargerSteady = 10;
+    struct ChargerWatch
+    {
+        bool applied = false;
+        bool waiting = false;   // a charger is in, and not yet for long enough
+        uint64_t since = 0;     // the second it was first seen in
+    };
+
+    // True: the GPU's rate is to be chosen again, for `watch.applied`.
+    inline bool ChargerLook(ChargerWatch& watch, bool chargerNow, uint64_t seconds)
+    {
+        if (chargerNow == watch.applied)
+        {
+            watch.waiting = false;
+            return false;
+        }
+        if (!chargerNow)
+        {
+            watch.applied = watch.waiting = false;
+            return true;
+        }
+        if (!watch.waiting)
+        {
+            watch.waiting = true;
+            watch.since = seconds;
+            return false;
+        }
+        if (seconds - watch.since < kChargerSteady) return false;
+        watch.applied = true;
+        watch.waiting = false;
+        return true;
     }
 
     // The battery's guard. Nintendo's highest and the overclock take more

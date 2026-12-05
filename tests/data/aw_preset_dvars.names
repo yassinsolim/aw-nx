@@ -22,6 +22,8 @@ ragdoll_mp_limit
 cg_brass
 ai_corpseCount
 ai_corpseLimit
+# Performance's rows (kPerformance)
+fx_draw_omniLight
 # read, never written
 sm_enable
 sv_running

@@ -25,6 +25,7 @@ ragdoll_mp_limit	absent	int:0x0:20:0:40	int:0x0:20:0:40
 cg_brass	bool:0x0:1:?:?	bool:0x0:1:?:?	bool:0x0:1:?:?
 ai_corpseCount	int:0xC0:16:0:16	absent	absent
 ai_corpseLimit	int:0x80:16:0:16	absent	absent
+fx_draw_omniLight	bool:0x44:1:?:?	bool:0x44:1:?:?	bool:0x44:1:?:?
 sm_enable	bool:0x0:1:?:?	bool:0x0:1:?:?	bool:0x0:1:?:?
 sv_running	bool:0x2000:0:?:?	bool:0x2000:0:?:?	bool:0x2000:0:?:?
 r_flame_allowed	absent	absent	absent

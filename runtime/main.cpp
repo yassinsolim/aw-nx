@@ -7,6 +7,7 @@
 #include "stutters.h"
 #include "diagnostics.h"
 #include "env.h"
+#include "graphics_preset.h"
 #include "kernel/kernel.h"
 #include "kernel/volume.h"
 #include "kernel/read_pace.h"
@@ -277,6 +278,9 @@ int mw2::Run(int argc, char** argv)
 
     LOGI("--- MW2 recompilation runtime (%s) ---", MW2_TITLE_NAME);
     if (!kept.empty()) LOGI("settings: %s", kept.c_str());
+    // MW2_PRESET=performance: its rows that are switches, before anything
+    // reads one (the Switch's defaults below among them).
+    graphics_preset::SetSwitches();
 #if defined(MW2_SWITCH)
     // Before the guest's memory and the device: they are the large pieces.
     horizon::ConfigureHeap();

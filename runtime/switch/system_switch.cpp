@@ -128,6 +128,11 @@ namespace
     u64 g_guardCheck = 0;
     clocks::TestBattery g_testBattery;   // MW2_CLOCKS_TEST_BATTERY (clock_choice.h)
     u64 g_clocksStart = 0;               // SetClocks' tick: the test's seconds count from it
+    // The GPU's rate by the charger (clock_choice.h's GpuOnPower): the rate
+    // the choice or MW2_GPU_MHZ names, before the charger's say, and what
+    // the rate in place was chosen for.
+    u32 g_gpuChosen = 0;
+    clocks::ChargerWatch g_charger;
 
     // The clocks are changed by one thread at a time: the pump's (a turn, a
     // rate set again after the system put its own back, the battery's guard)
@@ -479,6 +484,8 @@ namespace
              charger == PsmChargerType_EnoughPower ? "enough power" : "low power", rates);
     }
 
+    u32 ClockSeconds() { return u32(armTicksToNs(armGetSystemTick() - g_clocksStart) / 1000000000ull); }
+
     // The battery's guard (clock_choice.h), for the clocks MW2_CLOCKS chose:
     // whether it holds now, with what was read (or a test's battery).
     bool Guards(u32& charge, bool& enough)
@@ -488,9 +495,50 @@ namespace
         bool known = g_psm && R_SUCCEEDED(psmGetBatteryChargePercentage(&charge)) &&
                      R_SUCCEEDED(psmGetChargerType(&charger));
         enough = charger == PsmChargerType_EnoughPower;
-        clocks::WithTestBattery(g_testBattery, u32(armTicksToNs(armGetSystemTick() - g_clocksStart) / 1000000000ull),
-                                known, charge, enough);
+        clocks::WithTestBattery(g_testBattery, ClockSeconds(), known, charge, enough);
         return clocks::Guarded(g_choice, known, charge, enough);
+    }
+
+    // Whether a charger that gives enough powers the console now, by the
+    // system's word (psm); one it would not say, or a test's battery once
+    // its second has come, is none.
+    bool OnCharger()
+    {
+        PsmChargerType charger = PsmChargerType_Unconnected;
+        u32 charge = 0;
+        bool known = g_psm && R_SUCCEEDED(psmGetChargerType(&charger));
+        bool enough = known && charger == PsmChargerType_EnoughPower;
+        clocks::WithTestBattery(g_testBattery, ClockSeconds(), known, charge, enough);
+        return enough;
+    }
+
+    // The GPU's rate chosen again for the charger as it is now
+    // (g_charger.applied), with the clocks taken and held by the game.
+    // clocks.txt first, as at the start: it names the rate a run the system
+    // ends is undone by.
+    void GpuByCharger()
+    {
+        Clock& gpu = g_clocks[clocks::kGpu];
+        if (!gpu.open) return;
+        const u32 was = gpu.held.wanted, asked = clocks::GpuOnPower(g_gpuChosen, g_charger.applied);
+        gpu.held.wanted = asked;
+        WriteLeft(Holding());
+        u32 now = 0;
+        if (g_hocOpen) HocOverride(gpu, asked);
+        else if (R_SUCCEEDED(clkrstSetClockRate(&gpu.session, asked)) &&
+                 R_SUCCEEDED(clkrstGetClockRate(&gpu.session, &now)) && now && now != asked)
+        {
+            // Landed on a rate of the console's table: that is what is held.
+            gpu.held.wanted = now;
+            WriteLeft(Holding());
+        }
+        char tail[96] = "";
+        if (g_hocOpen) std::snprintf(tail, sizeof tail, " (of hoc-clk, which sets it on its next tick)");
+        else if (now && now != asked)
+            std::snprintf(tail, sizeof tail, ", and lands on the console's %.1f (no such rate without Horizon-OC)", now / 1e6);
+        LOGI("clocks: %s: the GPU's %.1f MHz is asked in place of %.1f%s",
+             g_charger.applied ? "a charger that gives enough is in, and has been for a while" : "no charger that gives enough is in",
+             asked / 1e6, was / 1e6, tail);
     }
 
     // The other turn's rates (MW2_CLOCKS_TURN), with the clocks taken. The
@@ -558,6 +606,12 @@ namespace
                 return;
             }
         }
+        // The charger, at every look: pulled or plugged, the GPU's rate is
+        // chosen again (clock_choice.h's ChargerLook). Not during a turn of
+        // the console's own, which has no rate of the game's in place.
+        if (g_clocksSet.load() && !g_turnOwn && g_gpuChosen > clocks::kBatteryGpuHz &&
+            clocks::ChargerLook(g_charger, OnCharger(), ClockSeconds()))
+            GpuByCharger();
         const bool holding = g_clocksSet.load() && !g_hocOpen && !g_turnOwn;
         bool moved = false;
         u32 had[clocks::kModules]{};   // what the system had put back, by clock; 0, nothing to set again
@@ -767,7 +821,9 @@ void horizon::ApplyDefaults()
          std::getenv("MW2_POST") ? std::getenv("MW2_POST") : "the level's", std::getenv("MW2_NO_MSAA"),
          std::getenv("MW2_NO_SHADOW"), std::getenv("MW2_HOST_ORDER"), std::getenv("MW2_ADAPTIVE"),
          std::getenv("MW2_LOD_BIAS") ? std::getenv("MW2_LOD_BIAS") : "1",
-         !plan.active ? "none (the port's own defaults)" : graphics_preset::Info(plan.level).key);
+         plan.active        ? graphics_preset::Info(plan.level).key
+         : plan.performance ? "performance (the port's own defaults, less Performance's rows)"
+                            : "none (the port's own defaults)");
 }
 
 void horizon::SetClocks()
@@ -802,7 +858,7 @@ void horizon::SetClocks()
     g_testBattery = clocks::ParseTestBattery(std::getenv("MW2_CLOCKS_TEST_BATTERY"));
     if (g_testBattery.set && g_choice != clocks::Choice::Console)
         LOGW("clocks: MW2_CLOCKS_TEST_BATTERY=%s (a test): from %u s into the run the battery's guard is asked with a"
-             " battery at %u%% and no charger that gives enough",
+             " battery at %u%% and no charger that gives enough, and the GPU's rate is chosen as on the battery",
              std::getenv("MW2_CLOCKS_TEST_BATTERY"), g_testBattery.fromSeconds, g_testBattery.percent);
     char line[200];
     int at = 0;
@@ -871,6 +927,14 @@ void horizon::SetClocks()
             if (!clock.open) continue;
             const clocks::Module module = clocks::Module(&clock - g_clocks);
             clock.held.wanted = clocks::WantedHz(g_choice, module, std::getenv(clocks::kRows[module].setting));
+            if (module == clocks::kGpu)
+            {
+                // Above 998.4 MHz only on a charger that gives enough.
+                g_gpuChosen = clock.held.wanted;
+                g_charger = clocks::ChargerWatch{};
+                g_charger.applied = OnCharger();
+                clock.held.wanted = clocks::GpuOnPower(g_gpuChosen, g_charger.applied);
+            }
             clock.held.system[Docked()] = clock.before;
             if (g_hocOpen)
                 HocOverride(clock, clock.held.wanted);
@@ -911,6 +975,12 @@ void horizon::SetClocks()
         LOGI("clocks: %s (%s, %s, chosen in MW2_CLOCKS%s; the console's own come back at exit)", line,
              Docked() ? "docked" : "handheld", clocks::Name(g_choice),
              g_hocOpen ? ", asked of Horizon-OC's hoc-clk" : "");
+        if (g_gpuChosen > clocks::kBatteryGpuHz)
+            LOGI("clocks: the GPU's %.1f MHz is for a charger that gives enough: %s, so %.1f MHz is asked; a charger"
+                 " pulled in play brings %.1f at the next look (2 s), one plugged in %.1f once it has been in %u s",
+                 g_gpuChosen / 1e6, g_charger.applied ? "one is in" : "none is in (the battery, or a port that gives too little)",
+                 clocks::GpuOnPower(g_gpuChosen, g_charger.applied) / 1e6, clocks::kBatteryGpuHz / 1e6, g_gpuChosen / 1e6,
+                 unsigned(clocks::kChargerSteady));
         if (g_hocOpen)
         {
             for (Clock& clock : g_clocks)

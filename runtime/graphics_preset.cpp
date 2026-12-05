@@ -14,7 +14,11 @@
 //    `asked X, reads X`. One that did not within four passes is asked again
 //    with the cheat flag (0x4) lifted on that dvar alone and put back as soon
 //    as the write is over; one that still does not is `refused`, with its
-//    flags in the line. Nothing is skipped without a line.
+//    flags in the line. Nothing is skipped without a line. The four passes
+//    count from the console's hand-over of the line to the title
+//    (console::Waiting): frames are presented at the start and through a
+//    level's load while the title's console does not run. A refused dvar
+//    that reads what was asked later on took late, and is held from there.
 //  * The title's own value is what the dvar held before the preset's first
 //    write, and what it holds whenever the value is not one the preset wrote
 //    (a level script set it): High and a withheld row put that back, and a
@@ -161,6 +165,12 @@ void graphics_preset::Engine::Note(const char* name, uint32_t dvar)
     if (!name || !dvar) return;
     for (size_t i = 0; i < kSettingCount; i++)
         if (std::strcmp(name, kSettings[i].dvar) == 0) { m_slots[i].dvar.store(dvar, std::memory_order_release); return; }
+    for (size_t i = 0; i < kPerformanceCount; i++)
+        if (kPerformance[i].dvar && std::strcmp(name, kPerformance[i].dvar) == 0)
+        {
+            m_performance[i].dvar.store(dvar, std::memory_order_release);
+            return;
+        }
     if (std::strcmp(name, kShadowMaster) == 0) m_master.dvar.store(dvar, std::memory_order_release);
     else if (std::strcmp(name, kRunning) == 0) m_running.dvar.store(dvar, std::memory_order_release);
 }
@@ -182,6 +192,22 @@ graphics_preset::Engine::Counts graphics_preset::Engine::Count() const
     Counts counts;
     for (const Slot& slot : m_slots)
     {
+        if (!slot.dvar.load(std::memory_order_acquire)) { counts.absent++; continue; }
+        counts.asked++;
+        if (slot.took) counts.took++;
+        if (slot.phase == Phase::Refused) counts.refused++;
+        if (slot.hold) counts.held++;
+    }
+    return counts;
+}
+
+graphics_preset::Engine::Counts graphics_preset::Engine::CountPerformance() const
+{
+    Counts counts;
+    for (size_t i = 0; i < kPerformanceCount; i++)
+    {
+        const Slot& slot = m_performance[i];
+        if (!kPerformance[i].dvar) continue;
         if (!slot.dvar.load(std::memory_order_acquire)) { counts.absent++; continue; }
         counts.asked++;
         if (slot.took) counts.took++;
@@ -250,15 +276,16 @@ void graphics_preset::Engine::Apply(Level level, const char* why)
     m_levelChanges++;
     // Every dvar is asked again, and a refusal is tried again at the new
     // level: its answer may not be the same for another value.
-    for (Slot& slot : m_slots)
-    {
-        slot.took = false;
-        if (slot.phase == Phase::Refused) slot.phase = Phase::Idle;
-    }
+    for (Slot* slots : { m_slots, m_performance })
+        for (size_t i = 0; i < (slots == m_slots ? kSettingCount : kPerformanceCount); i++)
+        {
+            slots[i].took = false;
+            if (slots[i].phase == Phase::Refused) slots[i].phase = Phase::Idle;
+        }
     m_summarised = false;
     m_dirty = true;
 
-    // What this level owns, in a line.
+    // What this level owns, in a line; Performance's rows after the level's.
     std::string owned, held;
     for (int cut = 0; cut < kCuts; cut++)
     {
@@ -266,15 +293,22 @@ void graphics_preset::Engine::Apply(Level level, const char* why)
         if (OwnsRow(m_plan, Cut(cut))) owned += (owned.empty() ? "" : ", ") + name;
         else if (m_plan.active) held += (held.empty() ? "" : ", ") + name;
     }
-    LOGI("preset: %s (%s): %s%s%s", Info(level).label, why, owned.empty() ? "no rows" : owned.c_str(),
-         held.empty() ? "" : "; held back, not the preset's: ", held.c_str());
+    for (const PerformanceRow& row : kPerformance)
+    {
+        if (!m_plan.performance) break;
+        std::string& list = m_plan.Performs(row) ? owned : held;
+        list += (list.empty() ? "" : ", ") + std::string(row.name);
+    }
+    LOGI("preset: %s%s (%s): %s%s%s", m_plan.active ? Info(level).label : kPerformanceLabel,
+         m_plan.active && m_plan.performance ? " with Performance" : "", why,
+         owned.empty() ? "no rows" : owned.c_str(), held.empty() ? "" : "; held back, not the preset's: ", held.c_str());
     if (m_plan.sightHeld && !m_heldSaid)
     {
         m_heldSaid = true;
         LOGW("preset: this multiplayer program may have other people in it (MW2_NETWORK=%s): the cuts that change what "
-             "a player sees of another (draw distance, far objects, sun and spot shadows, dynamic lights, screen "
-             "effects) are left to what the port does without a level; MW2_PRESET_ONLINE=1 applies them where every "
-             "player of the match has the same level",
+             "a player sees of another (draw distance, far objects, sun and spot shadows, dynamic lights, effects' "
+             "lights, screen effects) are left to what the port does without a level; MW2_PRESET_ONLINE=1 applies "
+             "them where every player of the match has the same level",
              env::Text("MW2_NETWORK") ? env::Text("MW2_NETWORK") : "");
     }
     ApplySun();
@@ -309,20 +343,23 @@ void graphics_preset::Engine::Turn(uint64_t milliseconds)
 }
 
 // One look at every dvar. The dvars are asked for here, read back here, and
-// the title's own value is kept here.
+// the title's own value is kept here: a level's by what the level asks, a
+// row of Performance's by the row's value.
 void graphics_preset::Engine::Pass(uint64_t milliseconds)
 {
     m_pass++;
     m_dirty = false;
     const float mapFar = MapFar();
     bool busy = false;
+    // A line is the title's once the console's pump has handed it over, and
+    // the pump runs with the title's own frame: at the start and through a
+    // level's load frames are presented and it does not. The wait for an
+    // answer counts from the hand-over.
+    const bool unsent = console::Waiting() != 0;
     int farAt = -1;
-    for (size_t i = 0; i < kSettingCount; i++)
+    const auto look = [&](const Setting& setting, Slot& slot, bool owned, float asked)
     {
-        const Setting& setting = kSettings[i];
-        Slot& slot = m_slots[i];
         const uint32_t dvar = slot.dvar.load(std::memory_order_acquire);
-        if (setting.cut == Cut::DrawDistance) farAt = int(i);
         if (!dvar)
         {
             // Some of the title's dvars are registered with the level and not at start, so this is no proof that
@@ -333,20 +370,20 @@ void graphics_preset::Engine::Pass(uint64_t milliseconds)
                 LOGI("preset: %s: not registered by the title yet (not in this executable, or registered with the level)",
                      setting.dvar);
             }
-            continue;
+            return;
         }
         if (slot.reportedAbsent)
         {
             slot.reportedAbsent = false;
             LOGI("preset: %s was registered after all (with the level)", setting.dvar);
         }
-        if (slot.wrongType) continue;
+        if (slot.wrongType) return;
         if (Load8(dvar + kTypeAt) != TypeOf(setting.kind))
         {
             slot.wrongType = true;
             LOGW("preset: %s is type %u here and the table says %u: left alone", setting.dvar, unsigned(Load8(dvar + kTypeAt)),
                  unsigned(TypeOf(setting.kind)));
-            continue;
+            return;
         }
         const Value current = Read(setting.kind, dvar);
 
@@ -369,9 +406,10 @@ void graphics_preset::Engine::Pass(uint64_t milliseconds)
                 slot.written = slot.pending;
                 slot.took = true;
                 slot.phase = Phase::Idle;
-                continue;
+                return;
             }
-            if (m_pass - slot.pendingSince < kWaitPasses) continue;
+            if (unsent) { slot.pendingSince = m_pass; return; }
+            if (m_pass - slot.pendingSince < kWaitPasses) return;
             const uint32_t flags = Load32(dvar + kFlagsAt);
             if (slot.phase == Phase::Asked && (flags & kCheat))
             {
@@ -384,7 +422,7 @@ void graphics_preset::Engine::Pass(uint64_t milliseconds)
                 slot.pendingSince = m_pass;
                 const std::string command = std::string(setting.dvar) + " " + Text(slot.pending);
                 console::RunNow(command.c_str());
-                continue;
+                return;
             }
             if (slot.lifted)
             {
@@ -397,9 +435,20 @@ void graphics_preset::Engine::Pass(uint64_t milliseconds)
                  slot.phase == Phase::AskedLifted ? "; asked twice, the second time with the cheat flag lifted" : "");
             slot.phase = Phase::Refused;
             slot.writtenKnown = false;
-            continue;
+            return;
         }
-        if (slot.phase == Phase::Refused) continue;
+        if (slot.phase == Phase::Refused)
+        {
+            // Taken after all, later than the wait allows for: it is held
+            // from here as one that took at once is.
+            if (!current.Same(slot.pending)) return;
+            LOGI("preset: %s reads %s now: the title took it late", setting.dvar, Text(current).c_str());
+            slot.writtenKnown = !(slot.ownKnown && slot.pending.Same(slot.own));
+            slot.written = slot.pending;
+            slot.took = true;
+            slot.phase = Phase::Idle;
+            return;
+        }
 
         // Idle. The title's own value: what it holds when nothing of ours is
         // in force, or when it is not what was written (a script set it). A
@@ -424,7 +473,7 @@ void graphics_preset::Engine::Pass(uint64_t milliseconds)
             }
         }
 
-        const bool owned = OwnsRow(m_plan, setting.cut);
+        // `owned`: the row is the preset's in this run.
         const float own = slot.own.AsFloat();
         // The draw distance waits for a level: with no map far plane held there is nothing to hold the level's
         // distance against, and one beyond the map's own would be a raise above High.
@@ -434,32 +483,32 @@ void graphics_preset::Engine::Pass(uint64_t milliseconds)
             slot.waitSaid = true;
             LOGI("preset: %s waits for a level's far plane (the title holds none yet, as in the menus)", setting.dvar);
         }
-        const float wanted = owned && !waiting ? Wanted(setting, m_level, own, mapFar > 0 ? mapFar : 0) : own;
+        const float wanted = owned && !waiting ? Held(setting, asked, own, mapFar > 0 ? mapFar : 0) : own;
         const Value goal = Make(setting.kind, wanted);
         if (current.Same(goal))
         {
             if (!slot.took && !waiting)
             {
                 slot.took = true;
-                if (owned && m_level != Level::High && Asked(setting, m_level) != kOwn)
+                if (owned && asked != kOwn)
                 {
-                    // What the level asked for, and why the dvar is not at it where it is not.
-                    const Value asked = Make(setting.kind, Asked(setting, m_level));
-                    LOGI("preset: %s asked %s, reads %s (%s)", setting.dvar, Text(asked).c_str(), Text(current).c_str(),
-                         goal.Same(asked)                         ? "it was so already"
+                    // What was asked for, and why the dvar is not at it where it is not.
+                    const Value want = Make(setting.kind, asked);
+                    LOGI("preset: %s asked %s, reads %s (%s)", setting.dvar, Text(want).c_str(), Text(current).c_str(),
+                         goal.Same(want)                          ? "it was so already"
                          : setting.quality == Quality::FarPlane ? "the map's own far plane is no farther: kept"
                                                                   : "the title's own is already cut further: kept");
                 }
             }
             if (slot.hold && goal.Same(slot.own)) { slot.hold = false; slot.writtenKnown = false; }
-            continue;
+            return;
         }
         if (slot.hold && slot.writtenKnown)
         {
             // Held: the write is made at every present; this pass only moves
             // what is wanted on.
             slot.written = goal;
-            continue;
+            return;
         }
         const std::string command = std::string(setting.dvar) + " " + Text(goal);
         console::RunNow(command.c_str());
@@ -467,7 +516,17 @@ void graphics_preset::Engine::Pass(uint64_t milliseconds)
         slot.pendingSince = m_pass;
         slot.phase = Phase::Asked;
         busy = true;
+    };
+    // A level's dvars where a level is in force, Performance's where it is:
+    // the other table's are not looked at, as with neither there is no engine.
+    for (size_t i = 0; i < kSettingCount && m_plan.active; i++)
+    {
+        if (kSettings[i].cut == Cut::DrawDistance) farAt = int(i);
+        look(kSettings[i], m_slots[i], OwnsRow(m_plan, kSettings[i].cut), Asked(kSettings[i], m_level));
     }
+    for (size_t i = 0; i < kPerformanceCount && m_plan.performance; i++)
+        if (kPerformance[i].dvar)
+            look(AsSetting(kPerformance[i]), m_performance[i], m_plan.Performs(kPerformance[i]), kPerformance[i].value);
 
     // The draw distance in force, for the version hook: what a far plane the
     // preset set (not the title's own, not the map's) allows.
@@ -490,21 +549,32 @@ void graphics_preset::Engine::Pass(uint64_t milliseconds)
 
 void graphics_preset::Engine::Summary()
 {
-    const Counts counts = Count();
-    LOGI("preset: %s: %d of %zu dvars here; %d took, %d refused, %d held by writing, %d not in this executable",
-         Info(m_level).label, counts.asked, kSettingCount, counts.took, counts.refused, counts.held, counts.absent);
+    if (m_plan.active)
+    {
+        const Counts counts = Count();
+        LOGI("preset: %s: %d of %zu dvars here; %d took, %d refused, %d held by writing, %d not in this executable",
+             Info(m_level).label, counts.asked, kSettingCount, counts.took, counts.refused, counts.held, counts.absent);
+    }
+    if (m_plan.performance)
+    {
+        const Counts counts = CountPerformance();
+        LOGI("preset: %s: %d of its dvars here; %d took, %d refused, %d held by writing, %d not in this executable",
+             kPerformanceLabel, counts.asked, counts.took, counts.refused, counts.held, counts.absent);
+    }
 }
 
 // Held dvars: written into guest memory at every present.
 void graphics_preset::Engine::Hold()
 {
-    for (size_t i = 0; i < kSettingCount; i++)
+    const auto hold = [](const Setting& setting, Slot& slot)
     {
-        Slot& slot = m_slots[i];
         const uint32_t dvar = slot.dvar.load(std::memory_order_acquire);
-        if (!slot.hold || !slot.writtenKnown || !dvar || slot.wrongType) continue;
-        if (!Read(kSettings[i].kind, dvar).Same(slot.written)) Write(dvar, slot.written);
-    }
+        if (!slot.hold || !slot.writtenKnown || !dvar || slot.wrongType) return;
+        if (!Read(setting.kind, dvar).Same(slot.written)) Write(dvar, slot.written);
+    };
+    for (size_t i = 0; i < kSettingCount; i++) hold(kSettings[i], m_slots[i]);
+    for (size_t i = 0; i < kPerformanceCount; i++)
+        if (kPerformance[i].dvar) hold(AsSetting(kPerformance[i]), m_performance[i]);
 }
 
 void graphics_preset::Engine::Tick(uint64_t milliseconds)
@@ -590,23 +660,31 @@ constexpr uint32_t kStaticFrom = 0x82587C40u, kStaticTo = 0x82589000u;
 
 namespace
 {
-    graphics_preset::Engine* Make()
-    {
 #if defined(AW_TITLE)
+    // The run's plan, from the environment.
+    graphics_preset::Plan RunPlan()
+    {
 #if defined(AW_TITLE_MP)
         constexpr bool kMultiplayer = true;
 #else
         constexpr bool kMultiplayer = false;
 #endif
-        const graphics_preset::Plan plan = graphics_preset::Resolve(
-            std::getenv("MW2_PRESET"), std::getenv("MW2_PRESET_TURN"), std::getenv("MW2_NETWORK"),
-            env::Flag("MW2_PRESET_ONLINE"), kMultiplayer);
+        return graphics_preset::Resolve(std::getenv("MW2_PRESET"), std::getenv("MW2_PRESET_TURN"),
+                                        std::getenv("MW2_NETWORK"), env::Flag("MW2_PRESET_ONLINE"), kMultiplayer);
+    }
+#endif
+
+    graphics_preset::Engine* Make()
+    {
+#if defined(AW_TITLE)
+        const graphics_preset::Plan plan = RunPlan();
         if (plan.wrongLevel)
-            LOGW("preset: MW2_PRESET=%s is none of high, medium, low, verylow, lowest: no preset", std::getenv("MW2_PRESET"));
+            LOGW("preset: MW2_PRESET=%s is none of high, medium, low, verylow, lowest or performance: no preset",
+                 std::getenv("MW2_PRESET"));
         if (plan.wrongTurn)
             LOGW("preset: MW2_PRESET_TURN=%s is not a whole number of seconds from %u to 3600: no turn",
                  std::getenv("MW2_PRESET_TURN"), unsigned(graphics_preset::kTurnLeast));
-        if (!plan.active) return nullptr;
+        if (!plan.active && !plan.performance) return nullptr;
         graphics_preset::FarMode far = graphics_preset::FarMode::Skip;
         if (const char* text = env::Text("MW2_PRESET_FAR"))
             far = std::strcmp(text, "0") == 0 ? graphics_preset::FarMode::Off
@@ -630,6 +708,22 @@ namespace
         return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
     }
+}
+
+void graphics_preset::SetSwitches()
+{
+#if defined(AW_TITLE)
+    PerformanceSwitches(RunPlan(), kPerformance, kPerformanceCount, [](const char* key, const char* word) {
+        // The player's own line decides (settings::Load has set it by now).
+        if (std::getenv(key)) return;
+#ifdef _WIN32
+        _putenv_s(key, word);
+#else
+        setenv(key, word, 0);
+#endif
+        LOGI("preset: %s sets %s=%s", kPerformanceLabel, key, word);
+    });
+#endif
 }
 
 void graphics_preset::Present()

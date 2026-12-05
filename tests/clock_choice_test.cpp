@@ -30,6 +30,14 @@
 //     the console is in, and the exit leaves that mode's own, wherever in a
 //     turn the console was docked or taken out and whichever turn the exit
 //     falls in.
+//   * The GPU above 998.4 MHz only on a charger that gives enough: the
+//     overclock's 1075.2 is 998.4 on the battery, and so is a higher rate of
+//     one's own; Nintendo's highest and every other clock are the same on
+//     both. A charger pulled is seen at the next look and one plugged only
+//     once it has been in ten seconds, so a plug being seated changes
+//     nothing. Without Horizon-OC's table both rates land on 921.6. What a
+//     run holds on the battery is given back, and undone at the next start,
+//     as any rate is; the battery's guard stays above the rule.
 #include "switch/clock_choice.h"
 
 #include <cstddef>
@@ -1049,6 +1057,146 @@ namespace
         NextStartAfterBoost(hand, ended.file);
         Check(hand.Own(), "strict apm: the run's configuration asked once more, then the one before it, puts it back");
     }
+
+    // ---- the GPU's rate by the charger ----------------------------------------
+    void TheCharger()
+    {
+        using clocks::GpuOnPower;
+        const uint32_t oc = clocks::kRows[clocks::kGpu].overclockHz, max = clocks::kRows[clocks::kGpu].maxHz;
+        Check(clocks::kBatteryGpuHz == 998400000u && oc == 1075200000u, "the battery's limit is 998.4 MHz, the overclock's GPU 1075.2");
+        Check(GpuOnPower(oc, true) == oc, "on a charger the overclock's GPU is 1075.2");
+        Check(GpuOnPower(oc, false) == 998400000u, "on the battery it is 998.4");
+        Check(GpuOnPower(max, true) == max && GpuOnPower(max, false) == max, "Nintendo's highest, 921.6, is the same on both");
+        Check(GpuOnPower(998400000u, false) == 998400000u && GpuOnPower(998400001u, false) == 998400000u, "998.4 itself stays; a hertz more does not");
+        Check(GpuOnPower(0, false) == 0 && GpuOnPower(0, true) == 0, "no rate asked stays no rate");
+        Check(GpuOnPower(clocks::WantedHz(Choice::Overclock, clocks::kGpu, "1100"), false) == 998400000u &&
+                  GpuOnPower(clocks::WantedHz(Choice::Max, clocks::kGpu, "1100"), false) == 998400000u,
+              "a MW2_GPU_MHZ of one's own above it is 998.4 on the battery too, with either choice");
+        Check(GpuOnPower(clocks::WantedHz(Choice::Overclock, clocks::kGpu, "950"), false) == 950000000u, "and one under it is itself");
+        Check(GpuOnPower(clocks::WantedHz(Choice::Console, clocks::kGpu, "1100"), false) == 0, "the console's own asks for nothing, on the battery or not");
+        // only the GPU: the rule is given no other clock
+        Check(clocks::WantedHz(Choice::Overclock, clocks::kCpu, nullptr) == 1963500000u &&
+                  clocks::WantedHz(Choice::Overclock, clocks::kMemory, nullptr) == 1600000000u,
+              "the overclock's CPU and memory are what they were");
+
+        // A test's battery is no charger: the GPU's rate is the battery's from its second on.
+        {
+            const clocks::TestBattery test = clocks::ParseTestBattery("50,60");
+            bool known = true, enough = true;
+            uint32_t percent = 90;
+            clocks::WithTestBattery(test, 59, known, percent, enough);
+            Check(enough && GpuOnPower(oc, enough) == oc, "before the test's second the charger is the console's");
+            clocks::WithTestBattery(test, 60, known, percent, enough);
+            Check(!enough && GpuOnPower(oc, enough) == 998400000u && !clocks::Guarded(Choice::Overclock, known, percent, enough),
+                  "from it on there is none: 998.4, and at 50 % the guard does not take the overclock away");
+        }
+        // The guard is above the rule: under 30 % without a charger no clock is asked at all.
+        Check(clocks::Guarded(Choice::Overclock, true, 29, false) && !clocks::Guarded(Choice::Overclock, true, 29, true),
+              "under 30 % on the battery the overclock is not asked for, whatever its GPU rate would be");
+
+        // ---- the looks: one every two seconds
+        struct Run
+        {
+            clocks::ChargerWatch watch;
+            uint64_t second = 0;
+            int changes = 0;
+            // `looks` looks with the charger in or out; true if any chose the rate again.
+            bool Looks(bool charger, int looks)
+            {
+                bool any = false;
+                for (int i = 0; i < looks; i++)
+                {
+                    second += 2;
+                    if (clocks::ChargerLook(watch, charger, second)) { any = true; changes++; }
+                }
+                return any;
+            }
+        };
+        {
+            Run run;
+            run.watch.applied = true;                       // started on a charger
+            Check(!run.Looks(true, 100), "a charger that stays changes nothing");
+            Check(run.Looks(false, 1) && !run.watch.applied, "pulled: the rate is chosen again at the first look, for the battery");
+            Check(!run.Looks(false, 100), "and once");
+            Check(!run.Looks(true, 4), "plugged: nothing for the first eight seconds");
+            Check(run.Looks(true, 2) && run.watch.applied, "in for ten seconds: chosen again, for the charger");
+            Check(run.changes == 2 && !run.Looks(true, 100), "two changes in all, and no more while it stays");
+        }
+        {
+            Run run;                                        // started on the battery
+            Check(!run.watch.applied && !run.Looks(false, 50), "the battery that stays changes nothing");
+            for (int i = 0; i < 20; i++)
+            {
+                run.Looks(true, 4);                         // in for eight seconds
+                run.Looks(false, 1);                        // and out again
+            }
+            Check(run.changes == 0 && !run.watch.applied, "a plug that is in for eight seconds and out again, twenty times, changes nothing");
+            run.Looks(true, 2);
+            run.Looks(false, 1);
+            run.Looks(true, 4);
+            Check(run.changes == 0, "the ten seconds count from when it was last put in");
+            Check(run.Looks(true, 2) && run.changes == 1 && run.watch.applied, "and then it is the charger's rate");
+            run.Looks(false, 1);
+            run.Looks(true, 1);
+            Check(run.changes == 2 && !run.watch.applied, "pulled for one look: the battery's, and the plug back in starts its ten seconds again");
+        }
+        {
+            // The first look after a long gap (sleep): a charger first seen then still waits its ten seconds.
+            clocks::ChargerWatch watch;
+            Check(!clocks::ChargerLook(watch, true, 5000) && !clocks::ChargerLook(watch, true, 5008) && clocks::ChargerLook(watch, true, 5010),
+                  "the ten seconds are counted from the look that first saw it");
+        }
+
+        // ---- on the console: with Horizon-OC's table, and without it
+        for (const bool docked : { false, true })
+        {
+            Console console(true);
+            console.docked = docked;
+            console.SystemApplies();
+            clocks::Held held;
+            held.system[docked] = console.rate[clocks::kGpu];
+            const uint32_t own = console.rate[clocks::kGpu];
+            const auto ask = [&](bool charger) {
+                console.Set(clocks::kGpu, GpuOnPower(clocks::WantedHz(Choice::Overclock, clocks::kGpu, nullptr), charger));
+                held.wanted = console.rate[clocks::kGpu];
+            };
+            ask(false);
+            Check(console.rate[clocks::kGpu] == 998400000u, "Horizon-OC's table, on the battery: the GPU runs at 998.4");
+            // a run the system ends there is undone at the next start
+            clocks::Left left;
+            left.docked = docked;
+            left.system[clocks::kGpu] = own;
+            left.set[clocks::kGpu] = held.wanted;
+            clocks::Left read;
+            Check(clocks::Read(clocks::Write(left).c_str(), read) && clocks::Undo(read, clocks::kGpu, docked, console.rate[clocks::kGpu]) == own,
+                  "what clocks.txt says of it puts the system's rate back at the next start");
+            ask(true);
+            Check(console.rate[clocks::kGpu] == 1075200000u, "the charger in: 1075.2");
+            // the file as it was before the change no longer names the rate in place: it is written again
+            Check(clocks::Undo(read, clocks::kGpu, docked, console.rate[clocks::kGpu]) == 0, "the file of the rate before does not undo the rate after: it is written again at each change");
+            ask(false);
+            Check(clocks::GiveBack(held, docked) == own, "at exit, on the battery, the system's own rate is given back");
+
+            // hoc-clk's override likewise: undone only where it is still the run's
+            clocks::Left hoc;
+            hoc.hoc = true;
+            hoc.set[clocks::kGpu] = 998400000u;
+            uint32_t value = 9;
+            Check(clocks::UndoHoc(hoc, clocks::kGpu, 998400000u, value) && value == 0, "hoc-clk's override at the battery's rate is cleared at the next start");
+            Check(!clocks::UndoHoc(hoc, clocks::kGpu, 1075200000u, value), "and one the file does not name is left");
+        }
+        {
+            Console console;                                // no Horizon-OC: the table ends at 921.6
+            for (const bool charger : { true, false })
+            {
+                console.SystemApplies();
+                console.Set(clocks::kGpu, GpuOnPower(clocks::WantedHz(Choice::Overclock, clocks::kGpu, nullptr), charger));
+                Check(console.rate[clocks::kGpu] == 921600000u,
+                      std::string("without Horizon-OC's table the overclock's GPU lands on 921.6 ") + (charger ? "on a charger" : "on the battery") +
+                          ": the rule changes nothing there");
+            }
+        }
+    }
 }
 
 int main()
@@ -1070,6 +1218,7 @@ int main()
     }
     TheLeftFile();
     TheFilesRule();
+    TheCharger();
     for (const bool docked : { false, true })
     {
         TheFilesMode("max", "1785.0/921.6/1600.0", docked);

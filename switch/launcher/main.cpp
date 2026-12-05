@@ -10,6 +10,7 @@
 #include "disc.h"
 #include "report.h"
 #include "../../runtime/switch/home.h"
+#include "../../runtime/switch/clock_choice.h"
 #include "../../runtime/graphics_preset.h"
 #include "third_party/qrcodegen/qrcodegen.h"
 
@@ -336,6 +337,10 @@ namespace
         void Load()
         {
             env.Load();
+            // The Clocks row says what the overclock's graphics rate is by the
+            // charger (Shown), looked at once a second (Step).
+            psm = R_SUCCEEDED(psmInitialize());
+            onCharger = OnCharger();
             found = content::Scan(GameFolder(), DlcFolder());
             console = report::Read();
             nickname = Nickname();
@@ -362,6 +367,15 @@ namespace
         // without a program for hbloader to load.
         bool Step(u64 down)
         {
+            if (const u64 now = armGetSystemTick(); now - chargerLook >= armNsToTicks(1000000000ull))
+            {
+                chargerLook = now;
+                if (const bool on = OnCharger(); on != onCharger)
+                {
+                    onCharger = on;
+                    dirty = true;
+                }
+            }
             if (continuing) StepContinue(down);
             else if (screen == Screen::Settings) StepSettings(down);
             else if (screen == Screen::Tools) StepTools(down);
@@ -406,13 +420,25 @@ namespace
         const char* statusStyle = kWarn;
         bool dirty = true;
         bool leaving = false;
+        bool psm = false, onCharger = false;
+        u64 chargerLook = 0;
+
+        // A charger that gives enough, by the system's word; one it does
+        // not say is none (as the game reads it: system_switch.cpp).
+        bool OnCharger() const
+        {
+            PsmChargerType charger = PsmChargerType_Unconnected;
+            return psm && R_SUCCEEDED(psmGetChargerType(&charger)) && charger == PsmChargerType_EnoughPower;
+        }
 
         void MakeSettings()
         {
             std::vector<Choice> bots{ { "0", "None" } };
             for (int n = 1; n <= 11; n++) bots.push_back({ std::to_string(n), std::to_string(n) });
-            // Best first; the words are MW2_PRESET's (runtime/graphics_preset.h has every level's table).
-            std::vector<Choice> levels{ { "", "Default: as before" } };
+            // Default, then Performance (the default's picture with what costs most for least taken out), then the
+            // levels, best first; the words are MW2_PRESET's (runtime/graphics_preset.h has every table).
+            std::vector<Choice> levels{ { "", "Default: as before" },
+                                        { graphics_preset::kPerformanceKey, graphics_preset::kPerformanceLabel } };
             for (int l = graphics_preset::kLevels - 1; l >= 0; l--)
                 levels.push_back({ graphics_preset::Info(graphics_preset::Level(l)).key,
                                    graphics_preset::Info(graphics_preset::Level(l)).label });
@@ -509,10 +535,13 @@ namespace
                   "a rate the system itself gives games that ask for it (no overclock; docked is unchanged); it "
                   "uses more battery. Nintendo's highest: CPU 1785, graphics 921.6, memory 1600 MHz, more frames for "
                   "more heat and battery. Overclock: 1963.5 and 1075.2 MHz with Horizon-OC (V2, Lite, OLED; keep its "
-                  "RAM overclock off, which crashed the game), Nintendo's highest without it. The console's own "
-                  "come back when the game closes. With the battery under 30% and no charger that gives enough, "
-                  "Nintendo's highest and Overclock are not used: the game keeps the console's own clocks, and "
-                  "goes back to them if the battery falls that low while it plays.",
+                  "RAM overclock off, which crashed the game). The graphics chip's 1075.2 is only for a charger that "
+                  "gives enough: on the battery, or on a port that gives too little, it is 998.4, and it changes as "
+                  "the charger is pulled or plugged in play. Without Horizon-OC both are Nintendo's highest, 921.6, "
+                  "on a charger or not. The console's own come back when the game closes. With the battery under "
+                  "30% and no charger that gives enough, Nintendo's highest and Overclock are not used: the game "
+                  "keeps the console's own clocks, and goes back to them if the battery falls that low while it "
+                  "plays.",
                   { { "", "Console's own" },
                     { "gpu460", "Handheld boost" },
                     { "max", "Nintendo's highest" },
@@ -553,6 +582,14 @@ namespace
         std::string Help(const Setting& s) const
         {
             if (std::strcmp(s.key, "MW2_PRESET") != 0) return s.help;
+            if (graphics_preset::IsPerformance(Value(s).c_str()))
+            {
+                std::string text = graphics_preset::kPerformanceLoses;
+                if (env.Get("MW2_NETWORK", "server") != "none")
+                    text += " In multiplayer, Online or on a LAN, it changes nothing yet: what an effect lights is "
+                            "something another player is seen by, so it is held back there.";
+                return text;
+            }
             graphics_preset::Level level = graphics_preset::Level::High;
             bool named = false;
             graphics_preset::Parse(Value(s).c_str(), level, named);
@@ -572,6 +609,15 @@ namespace
         std::string Shown(const Setting& s) const
         {
             const std::string value = Value(s);
+            if (std::strcmp(s.key, "MW2_CLOCKS") == 0 && value == "oc")
+            {
+                // What the game will ask for the graphics chip as the console is powered now.
+                char text[64];
+                std::snprintf(text, sizeof text, "Overclock (Horizon-OC): GPU %.1f, %s",
+                              clocks::GpuOnPower(clocks::kRows[clocks::kGpu].overclockHz, onCharger) / 1e6,
+                              onCharger ? "charger" : "battery");
+                return text;
+            }
             if (s.choices.empty()) return s.secret ? (value.empty() ? "(none)" : "********") : value;
             for (const Choice& c : s.choices)
                 if (c.value == value) return c.label;

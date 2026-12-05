@@ -13,6 +13,13 @@
 // that name a level, and the turn's seconds; and what each row says a level costs a player is there exactly where
 // the level cuts the row.
 //
+// Performance (MW2_PRESET=performance), which is no level: the word; that it owns no row of the levels and its own
+// rows offline, and that a Sight row of it is held back in a networked multiplayer program; each row is a dvar or a
+// switch and never both, and no dvar of it is a level's; its dvars against the executables as a level's are; the
+// switches are handed to the caller exactly where the plan performs the row. The engine with it: the row's dvar
+// asked and read back (the cheat flag lifted for that write alone and put back), a refusal said, and no other dvar,
+// nor the sun's shadows, nor the model detail touched; a level alone never touches a dvar of Performance's.
+//
 // The engine, driven by a fake title that has the dvars in guest memory with their flags, a console that carries a
 // command out after a few frames, and the policies a real one might have (takes everything; refuses a dvar with
 // the cheat flag, as a console build might; refuses everything):
@@ -118,6 +125,10 @@ namespace
         std::vector<std::string> sent;
         Policy policy = Policy::Accept;
         int frame = 0, delay = 2;
+        // The console's pump runs with the title's own frame: until `pumpFrom` the title only presents (its
+        // start, a level's load), and what is sent waits to be handed over.
+        int pumpFrom = 0;
+        std::vector<Command> waiting;
         // dvar name -> the value the title puts it back to, every `forcedEvery` frames (a script or the code forcing it)
         std::map<std::string, float> forced;
         int forcedEvery = 1;
@@ -166,6 +177,7 @@ namespace
             std::istringstream words(text);
             Command c;
             words >> c.name >> c.value;
+            if (frame < pumpFrom) { waiting.push_back(c); return; }
             c.due = frame + delay;
             queue.push_back(c);
         }
@@ -174,6 +186,11 @@ namespace
         void Frame()
         {
             frame++;
+            if (frame >= pumpFrom)
+            {
+                for (Command& c : waiting) { c.due = frame + delay; queue.push_back(c); }
+                waiting.clear();
+            }
             for (size_t i = 0; i < queue.size();)
             {
                 if (queue[i].due > frame) { i++; continue; }
@@ -197,7 +214,11 @@ namespace
     std::vector<std::string> g_variants;
 }
 
-namespace console { void RunNow(const char* text) { if (g_title) g_title->Send(text); } }
+namespace console
+{
+    void RunNow(const char* text) { if (g_title) g_title->Send(text); }
+    size_t Waiting() { return g_title ? g_title->waiting.size() : 0; }
+}
 namespace live
 {
     void SetSunShadows(int asked) { g_sun.push_back(asked); }
@@ -563,6 +584,13 @@ namespace
                 uint32_t flags = cell.flagsKnown ? cell.flags : 0;
                 title.Make(s.dvar, s.kind, flags, def);
             }
+            for (const PerformanceRow& row : kPerformance)
+            {
+                if (!row.dvar) continue;
+                const Cell& cell = g_atlas[row.dvar][e];
+                if (!cell.present) continue;
+                title.Make(row.dvar, row.kind, cell.flagsKnown ? cell.flags : 0, cell.defaultKnown ? float(cell.def) : 0.0f);
+            }
             title.Make(kShadowMaster, Kind::Bool, 0, 1);
             title.Make(kRunning, Kind::Bool, 0x2000, 0);
             (void)lowerOwns;
@@ -690,6 +718,75 @@ namespace
         }
         Check(counts.refused == wanted && counts.took < counts.asked, "every dvar that had to change is refused: " + std::to_string(counts.refused) + " of " + std::to_string(wanted));
         Check(world.Get("r_zfar") == 0, "a refused dvar is not changed");
+        g_title = nullptr;
+    }
+
+    // The start of a run and a level's load: frames are presented and the title's console does not run, for longer
+    // than both waits. Nothing is refused and no cheat flag is lifted before the line is the title's; and a line
+    // the title carries out later than the waits allow for is a dvar that took late, held from there.
+    void TestEngineWaits()
+    {
+        Clear("MW2_SHADOWS"); Clear("MW2_LOD_BIAS"); Clear("MW2_POST");
+        const char* const light = kPerformance[0].dvar;
+        for (int e = 0; e < 3; e++)
+            for (Policy policy : { Policy::Accept, Policy::Cheats })
+                for (const bool performance : { true, false })
+                {
+                    World world(e, policy);
+                    g_title = &world.title;
+                    world.title.pumpFrom = 400;
+                    Engine engine(performance ? Resolve("performance", nullptr, nullptr, false, e != 0) : Offline(Level::Lowest),
+                                  FarMode::Skip, 65);
+                    world.Register(engine);
+                    std::map<std::string, uint32_t> flags;
+                    std::map<std::string, float> own;
+                    for (const Dvar& d : world.title.dvars) { flags[d.name] = world.title.Flags(d); own[d.name] = world.title.Get(d); }
+                    const std::string in = std::string(" in ") + kExecutable[e] + (policy == Policy::Cheats ? " (a title that refuses cheat dvars)" : "") +
+                                           (performance ? ", Performance" : ", Lowest");
+                    world.Run(engine, 399);
+                    Engine::Counts counts = performance ? engine.CountPerformance() : engine.Count();
+                    Check(counts.refused == 0 && counts.took < counts.asked, "nothing is refused before the console has run" + in);
+                    std::map<std::string, int> times;
+                    for (const std::string& command : world.title.sent) times[command]++;
+                    for (const auto& [command, n] : times) Check(n == 1, "'" + command + "' is sent once while it waits" + in + " (" + std::to_string(n) + ")");
+                    for (const Dvar& d : world.title.dvars)
+                        Check(world.title.Flags(d) == flags[d.name] && world.title.Get(d) == own[d.name], d.name + " is untouched while the line waits" + in);
+                    world.Run(engine, 900);
+                    counts = performance ? engine.CountPerformance() : engine.Count();
+                    Check(counts.asked > 0 && counts.took == counts.asked && counts.refused == 0,
+                          "every dvar took once the console ran" + in + ": " + std::to_string(counts.took) + " of " + std::to_string(counts.asked));
+                    for (const Dvar& d : world.title.dvars) Check(world.title.Flags(d) == flags[d.name], d.name + "'s flags are back" + in);
+                    if (!performance) continue;
+                    Check(world.Get(light) == 0, std::string(light) + " reads 0" + in);
+                    // A level's load: the title puts its own value back and its console stands still again.
+                    world.title.pumpFrom = world.title.frame + 400;
+                    world.SetValue(light, 1);
+                    world.Run(engine, 399);
+                    Check(engine.CountPerformance().refused == 0 && world.Get(light) == 1, "through a load the light is asked off and not refused" + in);
+                    world.Run(engine, 600);
+                    Check(world.Get(light) == 0 && engine.CountPerformance().refused == 0 && engine.CountPerformance().took == 1,
+                          "and it is off again once the level's console runs" + in);
+                    Check(world.Flags(light) == flags[light], "with its flags back" + in);
+                }
+        {
+            // Handed over, and carried out later than both waits.
+            World world(0);
+            g_title = &world.title;
+            world.title.delay = 400;
+            Engine engine(Resolve("performance", nullptr, nullptr, false, false), FarMode::Skip, 65);
+            world.Register(engine);
+            const uint32_t flags = world.Flags(light);
+            world.Run(engine, 300);
+            Check(engine.CountPerformance().refused == 1 && world.Get(light) == 1 && world.Flags(light) == flags,
+                  "a line not carried out within the waits is a refusal, the flags back");
+            world.Run(engine, 300);
+            Check(world.Get(light) == 0 && engine.CountPerformance().refused == 0 && engine.CountPerformance().took == 1,
+                  "carried out after all, it took late");
+            world.title.delay = 2;
+            world.SetValue(light, 1);
+            world.Run(engine, 300);
+            Check(world.Get(light) == 0, "and a dvar that took late is asked off again when the title sets it");
+        }
         g_title = nullptr;
     }
 
@@ -1011,6 +1108,204 @@ namespace
         g_title = nullptr;
     }
 
+    // ---- Performance -------------------------------------------------------------------------------------------
+    void TestPerformanceTables()
+    {
+        Check(kPerformanceCount >= 1 && *kPerformanceLoses, "Performance has rows and a summary");
+        std::set<std::string> names;
+        for (const Row& row : kRows) names.insert(row.name);
+        for (const PerformanceRow& row : kPerformance)
+        {
+            const std::string name = row.name ? row.name : "(unnamed)";
+            Check(row.name && *row.name && row.how && *row.how && row.lost && *row.lost, name + ": named, says how and what a player loses");
+            Check(names.insert(name).second, name + ": no other row has the name");
+            Check((row.dvar != nullptr) != (row.key != nullptr), name + " is a dvar or a switch, and not both");
+            Check(!row.key || (row.word && *row.word), name + ": a switch has its word");
+            if (!row.dvar) continue;
+            Check(row.where != 0 && (row.where & ~kEverywhere) == 0 && (row.cheat & ~row.where) == 0, name + ": in some executable, the cheat flag only where it is");
+            for (const Setting& s : kSettings)
+                Check(std::strcmp(s.dvar, row.dvar) != 0, name + ": " + row.dvar + " is no level's dvar (one place decides each)");
+            const Setting as = AsSetting(row);
+            for (int l = 0; l < kLevels - 1; l++) Check(as.at[l] == row.value, name + ": the same value whatever the level");
+            Check(Held(as, row.value, 0, 0) <= 0 || row.quality != Quality::MoreIsBetter, name + ": never better than a title's own of 0");
+        }
+        // the words
+        Level level = Level::Medium;
+        bool named = true;
+        for (const char* word : { "performance", "Performance", "PERFORMANCE", "perform-ance" })
+        {
+            Check(IsPerformance(word), std::string(word) + " is Performance");
+            Check(Parse(word, level, named) && !named, std::string(word) + " names no level, and is not wrong");
+        }
+        for (const char* word : { "", "perf", "performances", "default", "high", "lowest" })
+            Check(!IsPerformance(word), std::string("'") + word + "' is not Performance");
+        Check(!IsPerformance(nullptr), "no word is not Performance");
+        for (int l = 0; l < kLevels; l++) Check(!IsPerformance(Info(Level(l)).key), "no level's word is Performance's");
+
+        // the plan
+        Plan plan = Resolve("performance", nullptr, nullptr, false, false);
+        Check(!plan.active && plan.performance && !plan.wrongLevel, "performance is no level, is Performance, and is not wrong");
+        for (int c = 0; c < kCuts; c++) Check(!plan.Owns(Cut(c)), std::string(kRows[c].name) + " is not Performance's: the default's picture");
+        for (const PerformanceRow& row : kPerformance) Check(plan.Performs(row), std::string(row.name) + " is performed in the campaign");
+        plan = Resolve("performance", nullptr, "server", false, false);
+        for (const PerformanceRow& row : kPerformance) Check(plan.Performs(row), std::string(row.name) + ": the campaign has no network");
+        for (const char* network : { "server", "lan" })
+        {
+            plan = Resolve("performance", nullptr, network, false, true);
+            for (const PerformanceRow& row : kPerformance)
+                Check(plan.Performs(row) == (row.group == Group::Picture),
+                      std::string(row.name) + " is " + (row.group == Group::Sight ? "held back" : "performed") + " in a networked match");
+            plan = Resolve("performance", nullptr, network, true, true);
+            for (const PerformanceRow& row : kPerformance) Check(plan.Performs(row), std::string(row.name) + ": MW2_PRESET_ONLINE lifts it");
+        }
+        plan = Resolve("performance", nullptr, "none", false, true);
+        for (const PerformanceRow& row : kPerformance) Check(plan.Performs(row), std::string(row.name) + " is performed in a multiplayer program with no network");
+        for (const char* word : { static_cast<const char*>(nullptr), "", "default", "high", "medium", "low", "verylow", "lowest", "ultra" })
+        {
+            plan = Resolve(word, nullptr, nullptr, false, false);
+            Check(!plan.performance, std::string(word ? word : "(no word)") + " is not Performance");
+            for (const PerformanceRow& row : kPerformance) Check(!plan.Performs(row), "and performs no row of it");
+        }
+        plan = Resolve("performance", "30", nullptr, false, true);
+        Check(plan.active && plan.performance && plan.level == Level::High, "with a turn the levels walk and Performance's rows stay");
+        // the effect light is a Sight row: what it lights is what a player is seen by
+        Check(std::strcmp(kPerformance[0].dvar, "fx_draw_omniLight") == 0 && kPerformance[0].group == Group::Sight && kPerformance[0].value == 0,
+              "the first row is the effects' omni light, off, and a Sight row");
+
+        // the switches: handed to the caller where the plan performs the row, a dvar row never
+        const PerformanceRow rows[] = {
+            { "a dvar", Group::Sight, "x", "y", "some_dvar", Kind::Bool, Quality::MoreIsBetter, kEverywhere, 0, 0, nullptr, nullptr },
+            { "a picture switch", Group::Picture, "x", "y", nullptr, Kind::Bool, Quality::MoreIsBetter, 0, 0, 0, "MW2_ONE", "1" },
+            { "a sight switch", Group::Sight, "x", "y", nullptr, Kind::Bool, Quality::MoreIsBetter, 0, 0, 0, "MW2_TWO", "on" },
+        };
+        const auto switches = [&](const Plan& with) {
+            std::string all;
+            PerformanceSwitches(with, rows, 3, [&](const char* key, const char* word) { all += std::string(key) + "=" + word + ";"; });
+            return all;
+        };
+        Check(switches(Resolve("performance", nullptr, nullptr, false, false)) == "MW2_ONE=1;MW2_TWO=on;", "Performance's switches are set, in the table's order");
+        Check(switches(Resolve("performance", nullptr, "server", false, true)) == "MW2_ONE=1;", "a Sight switch is held back in a networked match");
+        Check(switches(Resolve("performance", nullptr, "server", true, true)) == "MW2_ONE=1;MW2_TWO=on;", "and MW2_PRESET_ONLINE lifts it");
+        Check(switches(Resolve(nullptr, nullptr, nullptr, false, false)).empty() && switches(Resolve("lowest", nullptr, nullptr, false, false)).empty(),
+              "no switch without the word: not by default, not at a level");
+        std::string own;
+        PerformanceSwitches(Resolve("performance", nullptr, nullptr, false, false), kPerformance, kPerformanceCount,
+                            [&](const char* key, const char*) { own += key; });
+        int keyed = 0;
+        for (const PerformanceRow& row : kPerformance) keyed += row.key != nullptr;
+        Check(own.empty() == (keyed == 0), "the table's own switches are handed out exactly when it has some");
+    }
+
+    void TestPerformanceAtlas()
+    {
+        for (const PerformanceRow& row : kPerformance)
+        {
+            if (!row.dvar) continue;
+            auto found = g_atlas.find(row.dvar);
+            if (found == g_atlas.end()) { Check(false, std::string(row.dvar) + " is in the atlas"); continue; }
+            for (int e = 0; e < 3; e++)
+            {
+                const Cell& cell = found->second[e];
+                const bool where = (row.where & kExecutableBit[e]) != 0;
+                const std::string at = std::string(row.dvar) + " in " + kExecutable[e];
+                Check(cell.present == where, at + (where ? " is in the image" : " is not in the image, as the table says"));
+                if (!where) continue;
+                Check(cell.read, at + " has a registration decoded");
+                const char* kind = row.kind == Kind::Bool ? "bool" : row.kind == Kind::Int ? "int" : "float";
+                Check(cell.kind == kind, at + " is a " + kind + " (the atlas says " + cell.kind + ")");
+                Check(cell.flagsKnown && ((cell.flags & 0x4) != 0) == ((row.cheat & kExecutableBit[e]) != 0), at + " carries the cheat flag exactly where the table says");
+                if (cell.minKnown) Check(row.value >= cell.min - 1e-6, at + " is not asked under its minimum");
+                if (cell.maxKnown) Check(row.value <= cell.max + 1e-6, at + " is not asked over its maximum");
+                Check(cell.defaultKnown && (row.quality != Quality::MoreIsBetter || row.value <= cell.def + 1e-6), at + " is not asked above its default");
+                Check(cell.defaultKnown && row.value != cell.def, at + ": the default is not the row's value, so Default keeps what the row takes out");
+            }
+        }
+    }
+
+    void TestEnginePerformance()
+    {
+        Clear("MW2_SHADOWS"); Clear("MW2_LOD_BIAS"); Clear("MW2_POST");
+        const char* const light = kPerformance[0].dvar;
+        for (int e = 0; e < 3; e++)
+            for (Policy policy : { Policy::Accept, Policy::Cheats })
+            {
+                World world(e, policy);
+                g_title = &world.title;
+                g_sun.clear(); g_bias.clear();
+                Engine engine(Resolve("performance", nullptr, nullptr, false, e != 0), FarMode::Skip, 65);
+                world.Register(engine);
+                std::map<std::string, float> own;
+                std::map<std::string, uint32_t> flags;
+                for (const Dvar& d : world.title.dvars) { own[d.name] = world.title.Get(d); flags[d.name] = world.title.Flags(d); }
+                Check(own[light] == 1, std::string("the effects' light is on by the title's default in ") + kExecutable[e]);
+                world.Run(engine, 900);
+                const std::string in = std::string(" in ") + kExecutable[e] + (policy == Policy::Cheats ? " (a title that refuses cheat dvars)" : "");
+                Check(world.Get(light) == 0, std::string(light) + " reads 0" + in);
+                for (const Dvar& d : world.title.dvars)
+                {
+                    if (d.name != light) Check(world.title.Get(d) == own[d.name], d.name + " is as the title had it" + in);
+                    Check(world.title.Flags(d) == flags[d.name], d.name + "'s flags are as the title made them" + in);
+                }
+                const int asked = policy == Policy::Cheats ? 2 : 1;
+                Check(int(world.title.sent.size()) == asked, "one dvar is asked for, " + std::to_string(asked) + " times" + in + ": " + std::to_string(world.title.sent.size()));
+                for (const std::string& command : world.title.sent) Check(command == std::string(light) + " 0", "what is sent is '" + command + "'");
+                Check(g_sun.empty() && g_bias.empty(), "the sun's shadows and the model detail are not Performance's" + in);
+                const Engine::Counts counts = engine.CountPerformance();
+                Check(counts.asked == 1 && counts.took == 1 && counts.refused == 0 && counts.absent == 0, "its one dvar took" + in);
+                Check(!engine.Owns(Cut::ScreenEffects) && engine.FarLimit() == 0 && !engine.SunOffReason(), "no row of a level is its" + in);
+                // The title's own value comes back by its own hand (a level's script), and is asked off again.
+                world.SetValue(light, 1);
+                world.Run(engine, 300);
+                Check(world.Get(light) == 0, std::string(light) + " set again by the title is asked off again" + in);
+            }
+        {
+            // A title that takes nothing: said, and the flags back.
+            World world(2, Policy::Refuse);
+            g_title = &world.title;
+            Engine engine(Resolve("performance", nullptr, nullptr, false, true), FarMode::Skip, 65);
+            world.Register(engine);
+            const uint32_t flags = world.Flags(light);
+            world.Run(engine, 900);
+            Check(world.Get(light) == 1 && world.Flags(light) == flags, "refused: the light stays and its flags are back");
+            Check(engine.CountPerformance().refused == 1, "and the refusal is counted");
+        }
+        {
+            // A networked match: held back, nothing sent.
+            World world(2);
+            g_title = &world.title;
+            Engine engine(Resolve("performance", nullptr, "server", false, true), FarMode::Skip, 65);
+            world.Register(engine);
+            world.Run(engine, 600);
+            Check(world.Get(light) == 1 && world.title.sent.empty(), "in a networked match the light stays and nothing is asked");
+            Engine online(Resolve("performance", nullptr, "server", true, true), FarMode::Skip, 65);
+            world.Register(online);
+            world.Run(online, 600);
+            Check(world.Get(light) == 0, "MW2_PRESET_ONLINE=1 asks it there");
+        }
+        // No level touches Performance's dvar, and the title's own cut of it is kept.
+        for (int l = 0; l < kLevels; l++)
+        {
+            World world(0);
+            g_title = &world.title;
+            Engine engine(Offline(Level(l)), FarMode::Skip, 65);
+            world.Register(engine);
+            world.Run(engine, 600);
+            bool sent = false;
+            for (const std::string& command : world.title.sent) sent |= command.rfind(std::string(light) + " ", 0) == 0;
+            Check(world.Get(light) == 1 && !sent, std::string(Info(Level(l)).label) + " leaves the effects' light alone");
+        }
+        {
+            World world(0);
+            g_title = &world.title;
+            world.SetValue(light, 0);
+            Engine engine(Resolve("performance", nullptr, nullptr, false, false), FarMode::Skip, 65);
+            world.Register(engine);
+            world.Run(engine, 600);
+            Check(world.Get(light) == 0 && world.title.sent.empty(), "a light the title has off already is not asked for");
+        }
+        g_title = nullptr;
+    }
+
     void PrintMarkdown()
     {
         std::printf("| Row | What it is | ");
@@ -1042,6 +1337,9 @@ namespace
             }
             std::printf(" own |\n");
         }
+        std::printf("\n| Performance's row | What it is | What a player loses | Seen by a player |\n|---|---|---|---|\n");
+        for (const PerformanceRow& row : kPerformance)
+            std::printf("| %s | %s | %s | %s |\n", row.name, row.how, row.lost, row.group == Group::Sight ? "yes: held back online" : "no");
     }
 }
 
@@ -1061,6 +1359,7 @@ int main(int argc, char** argv)
     TestPlan();
     TestSlack();
     TestAtlas();
+    TestPerformanceTables();
     if (!g_atlas.empty())
     {
         TestEngineAccepts();
@@ -1074,6 +1373,9 @@ int main(int argc, char** argv)
         TestEngineSpecificWords();
         TestEngineAbsent();
         TestFarObjects();
+        TestPerformanceAtlas();
+        TestEnginePerformance();
+        TestEngineWaits();
     }
     std::printf("graphics-preset: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

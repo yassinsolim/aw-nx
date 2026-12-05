@@ -7,6 +7,31 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **Three decisions of the owner's (5 December), none of them a default's
+  change.** *Handheld boost* stays one choice of the launcher's Clocks row,
+  off unless chosen (`MW2_CLOCKS=gpu460`). *Performance*
+  (`MW2_PRESET=performance`, the launcher's Graphics level row): no level,
+  the Default's picture and settings less one thing, the light an effect
+  casts on what is around it (`fx_draw_omniLight 0`), which is a second pass
+  over every surface near it and a third of the chip's time under
+  Induction's first checkpoint (30.0 to 20.0 ms of the scene's pass, measured
+  on the console); Default keeps it, and in a networked match it is held
+  back as the levels' dynamic lights are. Its table takes later cuts as rows
+  ([docs/switches.md](docs/switches.md)). *Overclock*: the graphics chip's
+  1075.2 MHz only on a charger that gives enough, 998.4 on the battery, at
+  the start and as the charger is pulled (within 2 s) or plugged (after
+  10 s) in play; the launcher's row says which. Without Horizon-OC both land
+  on 921.6 and nothing changes. Rules in `tests/clock_choice_test.cpp` and
+  `tests/graphics_preset_test.cpp`; Performance's read-back shown on
+  Windows; the charger rule has not run on a console. **A fault of the
+  graphics levels' found by that Windows run and fixed for them too**: a
+  dvar asked at a run's start was said `REFUSED` a quarter of a second
+  later, before the title's console had run at all (frames are presented
+  first), and was then left alone for the run, so the title's own value
+  came back with the level and stayed. The wait for a dvar's answer now
+  counts from the console's hand-over of the line (the same through a
+  level's load), and a refused dvar that reads what was asked later on is
+  said to have taken late and is held from there.
 - **A draw wholly outside the view is not made (`MW2_VIEW_CULL=1`, off unless
   set)**. Advanced Warfare culls an object by its box and then draws every
   surface of an object it keeps; on the Switch a triangle costs its vertices

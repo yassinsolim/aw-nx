@@ -1,7 +1,10 @@
 #pragma once
 // Graphics levels for Advanced Warfare (MW2_PRESET=high|medium|low|verylow|lowest),
 // each a table in this one file: what the title's own dvars are asked for at
-// that level, and what a player loses by it.
+// that level, and what a player loses by it. And MW2_PRESET=performance, which
+// is no level: the port's default picture and settings with the rows of its
+// own table below (kPerformance) taken out, each a thing that costs the
+// console much and the picture next to nothing.
 //
 // The levels and most of their numbers are bo2-360-nx's (AlvaroEPena/bo2-360-nx,
 // GPL-3.0; app/src/bo2zm_preset.cpp, docs/features.md): High is the Xbox 360's
@@ -248,6 +251,72 @@ namespace graphics_preset
 
     constexpr bool IsSight(Cut cut) { return kRows[int(cut)].group == Group::Sight; }
 
+    // ---- Performance ---------------------------------------------------------
+    //
+    // MW2_PRESET=performance, the launcher's "Performance". Not a rung of the
+    // levels above: none of their rows is its, so the picture and every other
+    // setting are the port's defaults (what Default is), and to that it adds
+    // its own rows, kPerformance. A row is one of two things:
+    //   a dvar of the title's held at a value (`dvar`): asked through the
+    //     title's console and read back by the engine as a level's dvars are,
+    //     the cheat flag lifted for its own write alone, never better than the
+    //     title's own; or
+    //   a switch of the runtime's (`key`, `word`): set at the start where the
+    //     player's own settings do not name it (PerformanceSwitches), so a
+    //     line in .env still decides.
+    // A Sight row is held back in a networked multiplayer program as a
+    // level's is. So a later cut joins by one row here and nothing else: no
+    // new word, no new code. The word is the only thing called Performance in
+    // this port (the earlier line's "Performance mode", clocks and MSAA from
+    // the game's menu, was never brought over; the clocks are MW2_CLOCKS).
+    constexpr const char* kPerformanceKey = "performance";
+    constexpr const char* kPerformanceLabel = "Performance";
+
+    struct PerformanceRow
+    {
+        const char* name;
+        Group group;
+        const char* how;        // what is written
+        const char* lost;       // what a player loses by it
+        // The dvar, or null: its type, how a value compares with the title's
+        // own, the executables that register it, those where it carries the
+        // cheat flag, and the value it is held at.
+        const char* dvar;
+        Kind kind;
+        Quality quality;
+        uint8_t where, cheat;
+        float value;
+        // The switch, or null, and the word it is set to.
+        const char* key;
+        const char* word;
+    };
+
+    constexpr PerformanceRow kPerformance[] = {
+        // One effect's omni light is a second pass over every surface near
+        // it: under Induction's first checkpoint 234 draws and 200,858
+        // triangles, 10.0 ms of the Switch's chip in a 30 ms scene (measured
+        // on the console; `r_dlightLimit 0` takes the same pass away, and
+        // every other dynamic light with it). Effects' spot lights and the
+        // limit stay.
+        { "Effect lights", Group::Sight, "`fx_draw_omniLight 0`",
+          "an effect casts no light of its own on what is around it: a fire's glow or an explosion's flash on the "
+          "walls and the ground; the effect itself, spot lights and the level's own lights stay",
+          "fx_draw_omniLight", Kind::Bool, Quality::MoreIsBetter, kEverywhere, kEverywhere, 0, nullptr, nullptr },
+    };
+    constexpr size_t kPerformanceCount = sizeof kPerformance / sizeof kPerformance[0];
+
+    constexpr const char* kPerformanceLoses =
+        "Default's picture and settings, with what costs the console most for the least of the picture taken out: "
+        "effects cast no light of their own on what is around them (a fire's glow, an explosion's flash on the "
+        "walls), which is a third of the graphics chip's time in the heaviest campaign views.";
+
+    // A dvar row as the engine's Setting: the same value whatever the level.
+    constexpr Setting AsSetting(const PerformanceRow& row)
+    {
+        return { row.dvar, row.kind, Cut::Count, row.quality, row.where, row.cheat,
+                 { row.value, row.value, row.value, row.value } };
+    }
+
     struct LevelInfo
     {
         Level level;
@@ -291,12 +360,15 @@ namespace graphics_preset
         }
     }
 
+    inline bool IsPerformance(const char* text) { return text && SameWord(text, kPerformanceKey); }
+
     // False for a word that is none of the five; `default`, empty or null say
-    // no preset (the port as it is) and are not wrong.
+    // no preset (the port as it is) and are not wrong, and neither is
+    // `performance`, which names no level (IsPerformance).
     inline bool Parse(const char* text, Level& level, bool& named)
     {
         named = false;
-        if (!text || !*text || SameWord(text, "default") || SameWord(text, "0")) return true;
+        if (!text || !*text || SameWord(text, "default") || SameWord(text, "0") || IsPerformance(text)) return true;
         for (const LevelInfo& info : kLevelInfo)
             if (SameWord(text, info.key))
             {
@@ -334,10 +406,16 @@ namespace graphics_preset
         bool wrongTurn = false;
         bool networked = false;     // a multiplayer program that people may join
         bool sightHeld = false;     // networked, and MW2_PRESET_ONLINE is not given
+        bool performance = false;   // MW2_PRESET=performance: kPerformance's rows, and no level's
 
         // Whether the preset decides a row. A Sight row is not its in a
         // networked match, where it is left to what the code does without it.
         constexpr bool Owns(Cut cut) const { return active && !(sightHeld && IsSight(cut)); }
+        // The same for a row of Performance.
+        constexpr bool Performs(const PerformanceRow& row) const
+        {
+            return performance && !(sightHeld && row.group == Group::Sight);
+        }
     };
 
     // `multiplayer`: the program is one of the two multiplayer ones; the
@@ -352,6 +430,7 @@ namespace graphics_preset
         plan.wrongTurn = wrong;
         plan.active = named || plan.turn != 0;
         if (!named) plan.level = Level::High;
+        plan.performance = IsPerformance(level);
         plan.networked = multiplayer && network && (SameWord(network, "server") || SameWord(network, "lan"));
         plan.sightHeld = plan.networked && !online;
         return plan;
@@ -364,14 +443,13 @@ namespace graphics_preset
         return level == Level::High ? kOwn : setting.at[int(level)];
     }
 
-    // The value to hold `setting` at for `level`, where the title's own is
-    // `own` and the map's own far plane is `mapFar` (0: it has none). Never a
-    // better picture than `own`: a level script that has cut a dvar further
-    // than the level asks keeps its cut, and a far plane the map has nearer
-    // than the level's is left to the map (0, which is the map's).
-    constexpr float Wanted(const Setting& setting, Level level, float own, float mapFar)
+    // The value to hold `setting` at where `asked` is asked for, the title's
+    // own is `own` and the map's own far plane is `mapFar` (0: it has none).
+    // Never a better picture than `own`: a level script that has cut a dvar
+    // further than is asked keeps its cut, and a far plane the map has nearer
+    // than the one asked is left to the map (0, which is the map's).
+    constexpr float Held(const Setting& setting, float asked, float own, float mapFar)
     {
-        const float asked = Asked(setting, level);
         if (asked == kOwn) return own;
         switch (setting.quality)
         {
@@ -383,6 +461,21 @@ namespace graphics_preset
             return asked;
         }
         return own;
+    }
+
+    // The same for what `level` asks.
+    constexpr float Wanted(const Setting& setting, Level level, float own, float mapFar)
+    {
+        return Held(setting, Asked(setting, level), own, mapFar);
+    }
+
+    // Performance's switches, for a run's start: `set(key, word)` for each
+    // row that is a switch and is the plan's. The caller sets it only where
+    // the player's settings have not (setenv without overwrite).
+    template<class Set> void PerformanceSwitches(const Plan& plan, const PerformanceRow* rows, size_t count, Set&& set)
+    {
+        for (size_t i = 0; i < count; i++)
+            if (rows[i].key && plan.Performs(rows[i])) set(rows[i].key, rows[i].word);
     }
 
     // The distance a far plane value is: 0 is the map's own, so the map's far
@@ -402,6 +495,10 @@ namespace graphics_preset
 
     // ---- the runtime's side (graphics_preset.cpp) ----------------------------
 
+    // The run's start, after the settings are loaded and before any switch is
+    // read (main.cpp): Performance's rows that are switches of the runtime's,
+    // each set where the player's settings do not name it.
+    void SetSwitches();
     // The title presented a frame (gpu/d3d_hooks.cpp, on the presenting
     // thread): the preset's dvars are asked for, read back and kept.
     void Present();
@@ -454,6 +551,8 @@ namespace graphics_preset
         // refused, are held by writing, and are not here.
         struct Counts { int asked = 0, took = 0, refused = 0, absent = 0, held = 0; };
         Counts Count() const;
+        // The same of Performance's dvars.
+        Counts CountPerformance() const;
         // Where the map's own far plane is: the float the title's far-plane
         // routine reads when `r_zfar` is 0. None, where it is not listed.
         void SetMapFar(uint32_t address) { m_mapFarAt = address; }
@@ -492,6 +591,7 @@ namespace graphics_preset
         double m_fov;
         Level m_level;
         Slot m_slots[kSettingCount];
+        Slot m_performance[kPerformanceCount];
         Slot m_master, m_running;
         uint64_t m_frame = 0;
         uint64_t m_turnStartMs = 0, m_nextFarLog = 0;

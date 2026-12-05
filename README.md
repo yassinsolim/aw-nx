@@ -305,7 +305,7 @@ Nintendo's highest again for 1785.
 | **Console's own** (default) | no `MW2_CLOCKS` line (or `console`, `0`) | 1020 / the console's handheld or docked rate / the console's | the game sets nothing |
 | **Handheld boost** | `MW2_CLOCKS=gpu460` | 1020 / 460.8 in the hand, the console's own docked / the console's | the graphics chip half as fast again in the hand, at a rate the system itself gives games that ask: no overclock and no Horizon-OC; shorter battery |
 | **Nintendo's highest** | `MW2_CLOCKS=max` | 1785 / 921.6 / 1600 | the highest rates in the console's own tables: more frames, more heat, shorter battery |
-| **Overclock** | `MW2_CLOCKS=oc` | 1963.5 / 1075.2 / 1600 with Horizon-OC; Nintendo's highest without it | about a tenth more frames than Nintendo's highest; needs [Horizon-OC](#overclock-with-horizon-oc) |
+| **Overclock** | `MW2_CLOCKS=oc` | 1963.5 / 1075.2 on a charger, 998.4 on the battery / 1600 with Horizon-OC; Nintendo's highest without it | about a tenth more frames than Nintendo's highest; needs [Horizon-OC](#overclock-with-horizon-oc) |
 
 **Handheld boost is not an overclock.** In the hand a game gets the graphics
 chip at 307.2 MHz unless it asks the system for more, and the system has a
@@ -335,6 +335,16 @@ a hub's or a laptop's USB port is "low power"), the game plays at the
 console's own clocks, and goes back to them if the battery falls that low
 while you play. The log's `clocks:` line says when. Handheld boost is not
 held back: it is the system's own setting for play on the battery.
+
+With Overclock the graphics chip's 1075.2 MHz is only for a charger that
+gives enough (the dock's, or the console's own adapter). On the battery, or
+on a port that gives too little, it is 998.4 MHz, the CPU and the memory as
+they are. The launcher's row says which it will be: `Overclock (Horizon-OC):
+GPU 1075.2, charger` or `GPU 998.4, battery`. Pull the charger while you
+play and the game asks for 998.4 within two seconds; plug it in and 1075.2
+comes back once it has been in for ten seconds. Without Horizon-OC both are
+Nintendo's highest, 921.6 MHz, so there the charger changes nothing; and
+with it, Horizon-OC's own cap for the hand may hold the chip lower still.
 
 ### Overclock with Horizon-OC
 
