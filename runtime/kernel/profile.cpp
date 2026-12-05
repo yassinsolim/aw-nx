@@ -63,11 +63,15 @@ namespace
     //    a target when the sights come up, runs only with that byte set. "Not
     //    set" read as 0 and left it off, though the title's own default for a
     //    new profile is on (sub_82250450): no pad of the port ever had the snap.
+    //    Not on Android, where the player's look is a finger or the gyroscope
+    //    and its aim is not changed here.
     struct SystemDefault { uint32_t id, value; };
     constexpr SystemDefault kSystemDefaults[] = {
         { 0x1004000E, 100 },
         { 0x10040003, 3 },
+#ifndef MW2_ANDROID
         { 0x10040022, 1 },
+#endif
     };
 
     // The type is the top nibble of the setting id: 6 is a byte blob, and
@@ -148,7 +152,7 @@ namespace
         return ok;
     }
 
-#ifdef AW_TITLE
+#if defined(AW_TITLE) && !defined(MW2_ANDROID)
     // Advanced Warfare's Auto Aim in a profile saved before the system setting above was answered. Such a profile
     // stored the title's "not set", off, with its other options: in the blob XPROFILE_TITLE_SPECIFIC2 (0x63E83FFF),
     // whose second field is a byte, number 1, at byte 17 (after "SEMV", the version 0x15 and a word, and the first
@@ -188,7 +192,7 @@ namespace
         {
             LOGK("profile: %zu settings read from %s", settings.size(),
                  profile.file.string().c_str());
-#ifdef AW_TITLE
+#if defined(AW_TITLE) && !defined(MW2_ANDROID)
             MigrateAutoAim(settings);
 #endif
             return settings;
