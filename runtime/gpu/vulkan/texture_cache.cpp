@@ -39,6 +39,7 @@ uint64_t vk::textures::UploadData(const gpu::TextureData&, uint32_t, const char*
 }
 uint64_t vk::textures::Adopt(uint64_t, void*, const gpu::TextureFetch&, uint32_t, uint32_t, uint32_t) { return kNone; }
 void vk::textures::ForgetViews() {}
+void vk::textures::ForgetView(void*) {}
 uint32_t vk::textures::Handle(uint64_t, uint8_t, const float**) { return 0; }
 void* vk::textures::Set() { return nullptr; }
 bool  vk::textures::Readback(uint64_t, std::vector<uint8_t>&, const char** error)
@@ -3609,6 +3610,13 @@ void vk::textures::ForgetViews()
 {
     for (Image& image : g.images)
         if (image.borrowed) image.written = VK_NULL_HANDLE;
+}
+
+void vk::textures::ForgetView(void* view)
+{
+    if (!view) return;
+    for (Image& image : g.images)
+        if (image.borrowed && image.written == static_cast<VkImageView>(view)) image.written = VK_NULL_HANDLE;
 }
 
 uint32_t vk::textures::Handle(uint64_t id, uint8_t kind, const float** perTexel)

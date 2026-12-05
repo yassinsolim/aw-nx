@@ -80,7 +80,7 @@ namespace vk::renderer::detail
     // the title's size as that surface. `attachment`: a multisampled depth
     // surface is resolved into it (Resolved::attachmentView).
     bool MakeResolveImage(Resolved& into, uint32_t width, uint32_t height, uint32_t scale,
-                          VkFormat format, bool depth = false, bool exact = false, bool attachment = false)
+                          VkFormat format, bool depth, bool exact, bool attachment)
     {
         // Grow only within a frame: the second shadow cascade lands inside the
         // surface the first one made, and must not throw the first away.
@@ -742,6 +742,9 @@ void vk::renderer::Resolve(const gpu::RegisterFile& r)
 
     EndPass();
     PassTimesBetween();
+    // The frame's surface is read as the title drew it: its scene draws
+    // kept aside are stretched over it first (renderer_postscene.cpp).
+    PostSceneBeforeResolve(sourceKey, control.ClearsColor());
     source->rowsRead = std::max(source->rowsRead, uint32_t(rect.offset.y) + rect.extent.height);
 
     // The image is the destination surface RB_COPY_DEST_PITCH describes, not
@@ -778,6 +781,11 @@ void vk::renderer::Resolve(const gpu::RegisterFile& r)
         SubmitIfFilling();
         return;
     }
+    // The scene's part itself, kept beside the copy it is stretched into,
+    // for the title's scene draws into its frame (renderer_postscene.cpp).
+    // Asked before any command of this resolve: the images of a new size
+    // may wait for the chip.
+    Resolved* const part = PostScenePartFor(destination, *source, destX, destY, width, height);
     into.writtenFrame = g.frames;
     into.from = sourceKey;
     // After the draws that sampled this copy's last contents.
@@ -794,6 +802,7 @@ void vk::renderer::Resolve(const gpu::RegisterFile& r)
     {
         const VkImage sourceImage = BeginReadingColour(*source, at, width, height);
         const VkImage intoImage = into.image;
+        if (part) PostSceneKeepPart(*part, *source, sourceImage);
         if (DrawnSmaller(*source))
         {
             // The part of the scene this frame drew, over the rectangle the
@@ -870,6 +879,7 @@ void vk::renderer::Swap(uint32_t frontBuffer, [[maybe_unused]] void (*deliver)(u
     if (!frame.image || frame.depth) return;
     if (!g.recording && !BeginFrame()) return;
     EndPass();
+    PostSceneSwap(frame);
     if (Target* source = FindTarget(frame.from)) source->presented++;
 
     // Copying the frame into an image of its own, rather than handing the

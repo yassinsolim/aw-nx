@@ -607,6 +607,7 @@ namespace vk::renderer::detail
         NoteFrame(worldDrawn);
         loadboost::WorldFrame(worldDrawn);
         SceneFrame(worldDrawn);
+        PostSceneFrame(worldDrawn);
         ZcullFrame(worldDrawn);
         EarlyZFrame(worldDrawn);
         ViewCullFrame(worldDrawn);

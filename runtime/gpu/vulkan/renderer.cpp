@@ -375,6 +375,7 @@ bool vk::renderer::Initialise()
     // The chip's time is what the scene's size follows, and what the frame
     // rate and the sun's shadows do where the run follows the device.
     const bool scene = StartScene();
+    StartPostScene();
     vk::gpu_time::Start(g.physical, g.device, g.queue, vk::pipeline::QueueFamily(), scene || adaptive::On());
     StartPassTimes();
 
@@ -673,6 +674,7 @@ void vk::renderer::Shutdown()
     vk::gpu_time::Stop();
     StopPassTimes();
     SceneReport();
+    PostSceneReport();
     StopPreparing();
     steps.Done("the shader workers");
     vk::display::Shutdown();
@@ -697,6 +699,7 @@ void vk::renderer::Shutdown()
         if (shader.module) vkDestroyShaderModule(g.device, shader.module, nullptr);
     }
     for (auto& [key, target] : g.targets) DestroyTarget(target);
+    StopPostScene();
     g.pipelines.clear();
     g.lastPipeline = VK_NULL_HANDLE;
     for (State::RecentPipeline& recent : g.recentPipelines) recent = {};
@@ -795,6 +798,7 @@ vk::renderer::Stopped vk::renderer::StopForClose()
     vk::gpu_time::Stop();
     StopPassTimes();
     SceneReport();
+    PostSceneReport();
     stopped.threadsMs = since(began);
     // The saver's thread has stopped (StopWarmupScheduler): the list is
     // written here, whole, as SaveCachesAtEnd writes it.
