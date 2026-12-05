@@ -166,42 +166,6 @@ port's changes, which this fork shares its runtime with, are in
     copy and the display's colour table) as a row of its own, and
     `MW2_TRACE_PACING` fits the Switch (24 MB) and names its threads;
     `tools/pacing_table.py` reads it.
-- **How the recompiled code reaches guest memory is a choice of the
-  library's build**, so that two programs can be held against each other on
-  a console; none is taken unless asked for, and without them the library is
-  byte for byte what it was
-  ([docs/guest-memory.md](docs/guest-memory.md)). The log names the form
-  where the memory watch starts.
-  - `MW2_STACK_UNMARKED`: a store through the stack pointer no longer clears
-    its page's byte of the Switch's memory watch. Nothing reads that byte:
-    the watch looks at the physical bank's pages alone, every stack comes
-    from the heap below it, and the code moves `r1` only relative to itself
-    (every assignment in the three executables was read). Two stores in
-    five (93,343 of title update 17's 219,064), two instructions each: the
-    library is 4.0% smaller, and in the console's profile of a match those
-    marks are up to 2.4% of the server thread's time and 1.8% of the main
-    thread's. Not measured on a console yet.
-  - `MW2_PLAIN_MEMORY`: the loads, and the stores that mark nothing, are no
-    longer volatile, as in bo2-360-nx: the compiler may read once what the
-    code reads twice between two places where it has to take memory as it
-    is, which `switch/mark_stores.sh` names in the tree (every function's
-    start, every label, every `sync`, `lwsync`, `eieio` and `db16cyc`, and
-    the context before a `setjmp`). A store that marks stays volatile, data
-    then mark, and so does a hardware register's. The checks run the same
-    functions in every form and hold what they leave against each other;
-    they found one fault on the way, a context that was not put back after a
-    `longjmp`, which is why a `setjmp` is given the context's address. Title
-    update 17's library is 0.9% smaller for it, 5.2% with both, and the 50
-    functions that hold half of a match's samples in the console's profile
-    are 10% smaller (12% with both). Not measured on a console, and not
-    taken by default.
-  - `lwsync` stays `dmb ish`, `sync` `dmb ish` and `eieio` `dmb ishst`.
-    bo2-360-nx drops all three; the Switch's processor is as weakly ordered
-    as the console's, a reader that loads a flag and then its data needs the
-    barrier between them, and the barriers are 0.05% of the time in the
-    title's code in the console's profile.
-  - A design note on bo2-360-nx's coarser write stamps, which could not
-    replace the store's byte as things are.
   - **Three driver paths the Mesa patch carries and the renderer never
     asked for** (the Black Ops II port's `bo2-360-nx`, GPL-3.0, switches
     them on), each off until a console run has shown it:
@@ -233,6 +197,46 @@ port's changes, which this fork shares its runtime with, are in
     off on a PC; none has run on a console. `-O3` adds 113 KB of code to a
     40 MB program, LTO takes 120 to 150 KB off it
     ([docs/runtime.md](docs/runtime.md#how-the-switchs-runtime-is-compiled)).
+
+- **How the recompiled code reaches guest memory is a choice of the
+  library's build**, so that two programs can be held against each other on
+  a console; none is taken unless asked for, and without them the library is
+  byte for byte what it was
+  ([docs/guest-memory.md](docs/guest-memory.md)). The log names the form
+  where the memory watch starts. A form is asked for with an option of the
+  library's build (`AW_NX_STACK_UNMARKED`, `AW_NX_PLAIN_MEMORY`), and a
+  build that asks for one and would not be given it stops instead of making
+  the usual library.
+  - `MW2_STACK_UNMARKED`: a store through the stack pointer no longer clears
+    its page's byte of the Switch's memory watch. Nothing reads that byte:
+    the watch looks at the physical bank's pages alone, every stack comes
+    from the heap below it, and the code moves `r1` only relative to itself
+    (every assignment in the three executables was read). Two stores in
+    five (93,343 of title update 17's 219,064), two instructions each: the
+    library is 4.0% smaller, and in the console's profile of a match those
+    marks are up to 2.4% of the server thread's time and 1.8% of the main
+    thread's. Not measured on a console yet.
+  - `MW2_PLAIN_MEMORY`: the loads, and the stores that mark nothing, are no
+    longer volatile, as in bo2-360-nx: the compiler may read once what the
+    code reads twice between two places where it has to take memory as it
+    is, which `switch/mark_stores.sh` names in the tree (every function's
+    start, every label, every `sync`, `lwsync`, `eieio` and `db16cyc`, and
+    the context before a `setjmp`). A store that marks stays volatile, data
+    then mark, and so does a hardware register's. The checks run the same
+    functions in every form and hold what they leave against each other;
+    they found one fault on the way, a context that was not put back after a
+    `longjmp`, which is why a `setjmp` is given the context's address. Title
+    update 17's library is 0.9% smaller for it, 5.2% with both, and the 50
+    functions that hold half of a match's samples in the console's profile
+    are 10% smaller (12% with both). Not measured on a console, and not
+    taken by default.
+  - `lwsync` stays `dmb ish`, `sync` `dmb ish` and `eieio` `dmb ishst`.
+    bo2-360-nx drops all three; the Switch's processor is as weakly ordered
+    as the console's, a reader that loads a flag and then its data needs the
+    barrier between them, and the barriers are 0.05% of the time in the
+    title's code in the console's profile.
+  - A design note on bo2-360-nx's coarser write stamps, which could not
+    replace the store's byte as things are.
 
 - **Clocks: Handheld boost, the graphics chip at 460.8 MHz in the hand (off
   unless you choose it).** In the hand the console gives a game the graphics

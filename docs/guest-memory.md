@@ -20,18 +20,29 @@ asked for, and without them the library is byte for byte what it was (the
 | `MW2_STACK_UNMARKED` | the Switch: a store through the stack pointer no longer clears its page's byte of the memory watch | [The stack's stores](#the-stacks-stores) |
 | `MW2_PLAIN_MEMORY` | the loads, and the stores that mark nothing, are not volatile; the compiler takes guest memory as it is at every label, call and ordering instruction | [Volatile, and what a plain load keeps](#volatile-and-what-a-plain-load-keeps) |
 
-**Building a form.** The definitions are the compiler's, given as `CXXFLAGS`
-when the library's build folder is first configured, and the program is
+**Building a form.** The definitions are the compiler's, and the library's
+build gives them when asked (`switch/ppc/CMakeLists.txt`:
+`AW_NX_STACK_UNMARKED`, `AW_NX_PLAIN_MEMORY`, both off); the program is
 linked with that library:
 
 ```sh
-CXXFLAGS="-DMW2_STACK_UNMARKED=1" cmake -S switch/ppc -B out/switch-ppc-awmp17-stack -G Ninja \
-    -DCMAKE_TOOLCHAIN_FILE=switch/cmake/switch-clang.cmake -DAW_NX_TITLE=awmp17
+cmake -S switch/ppc -B out/switch-ppc-awmp17-stack -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE=switch/cmake/switch-clang.cmake -DAW_NX_TITLE=awmp17 \
+    -DAW_NX_STACK_UNMARKED=ON
 cmake --build out/switch-ppc-awmp17-stack -j 6
 cmake -S switch -B out/switch-awmp17-stack -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/Switch.cmake -DAW_NX_TITLE=awmp17 \
     -DAW_NX_PPC_LIBRARY=$PWD/out/switch-ppc-awmp17-stack/libppc_awmp17.a
 ```
+
+A build that asks for a form and would not be given it stops rather than
+make the usual library under another name: at the configuration when
+`runtime/mmio_hook.h` does not know of the form asked for, or when the tree
+has not been through this checkout's `switch/mark_stores.sh` (its library
+could not say which form it is); and at the first file when the form the
+header gives is not the one asked for (`MW2_PPC_FORM_ASKED`). The same
+definitions given as `CXXFLAGS` make the same library, byte for byte, without
+those checks.
 
 **Which form a program is.** The library carries it
 (`mw2_ppc_stores_marked`, written into the tree by `mark_stores.sh` as the

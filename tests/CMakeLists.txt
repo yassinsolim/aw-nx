@@ -222,8 +222,12 @@ add_test(NAME stale-disconnect COMMAND stale-disconnect-test)
 # under the form's name, and guest_form_test.cpp runs every one of them on
 # the same registers and memory and holds what they leave against each other,
 # with the bytes of the Switch's memory watch the stores clear. The second
-# check runs the script on raw and wants tree. Linux only: the recompiler's
-# code is written with ELF aliases, and the script is bash's and GNU sed's.
+# check runs the script on raw and wants tree. The third has the compiler
+# read the header alone as a build that asked for a form gives it
+# (switch/ppc/CMakeLists.txt, MW2_PPC_FORM_ASKED): every form asked for and
+# given compiles, and one that is not given is refused in the header's words.
+# Linux only: the recompiler's code is written with ELF aliases, and the
+# script is bash's and GNU sed's.
 if(UNIX AND NOT APPLE)
     find_package(Threads REQUIRED)
     set(GUEST_FORM "${CMAKE_CURRENT_SOURCE_DIR}/guest_form")
@@ -264,7 +268,9 @@ if(UNIX AND NOT APPLE)
 # At the line's start, as every check's registration is: the workflow counts them there.
 add_test(NAME guest-form COMMAND guest-form-test)
 add_test(NAME guest-form-passes COMMAND python3 -B "${CMAKE_CURRENT_SOURCE_DIR}/guest_form_passes_test.py")
+add_test(NAME guest-form-asked COMMAND python3 -B "${CMAKE_CURRENT_SOURCE_DIR}/guest_form_asked_test.py" "${CMAKE_CXX_COMPILER}")
 endif()
+
 # ---- the warm-up's recorded pipelines and the Switch's heap -----------------
 # When the warm-up of a previous run's recorded pipelines asks how much of the
 # Switch's heap is free (runtime/gpu/vulkan/warmup_floor.h): seldom, and never
