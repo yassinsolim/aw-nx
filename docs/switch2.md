@@ -20,7 +20,7 @@ Switch build.
 | Buttons | by letter | by letter in the menus; **in play the Switch layout**: the game's bindings with A and B, X and Y swapped (`bind_swap`, `runtime/console.cpp`; `MW2_BUTTONS=letters` leaves them) |
 | Exit | `svcExitProcess` | Close Software ends the process at once through ISelfController's Exit, with none of the run's end |
 | Adaptive, dynamic scene | on by default | off, whatever `.env` or the launcher says |
-| Clocks | the console's own by default; Nintendo's highest or Horizon-OC's overclock when chosen | the console's own, always (`MW2_CLOCKS=0`; the game neither reads nor sets them): the Switch's clock tables are not this console's |
+| Clocks | the console's own by default; the handheld boost, Nintendo's highest or Horizon-OC's overclock when chosen | the console's own, always (`MW2_CLOCKS=0`; the game neither reads nor sets them): the Switch's clock tables are not this console's |
 | Threads | cores 0 to 2 (3 with a patched `hbl.nsp`) | every core the application's mask has |
 | Folder | `sdmc:/aw-nx` | `sdmc:/aw-nx2` |
 | Launcher | `sdmc:/switch/aw-nx/aw-nx.nro` | `sdmc:/switch/aw-nx2/aw-nx2.nro`; no **Graphics** or **Clocks** setting, no Atmosphère line |

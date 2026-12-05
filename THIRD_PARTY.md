@@ -29,6 +29,7 @@ time and are not stored here.
 | [mw2nx](https://github.com/kyokoxdev/mw2nx) by kyokoxdev: the Switch approach (the guest memory window, NVK on the Tegra X1) and the Mesa patches | `switch/patches/`, and the design of `runtime/switch/` | GPL-3.0 |
 | [QR Code generator library](https://github.com/nayuki/QR-Code-generator) (C) by Project Nayuki, at 9a217d4 | `switch/launcher/third_party/qrcodegen/` | MIT (in the files) |
 | [Horizon-OC](https://github.com/Horizon-OC/Horizon-OC) | not included: the game asks its `hoc-clk` sysmodule, when installed, for a clock override (`runtime/switch/`) | GPL-2.0 |
+| [bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx) by AlvaroEPena, at its release 1.1.0 (`dd18996`): the handheld boost (`MW2_CLOCKS=gpu460`). Adapted from its `sdk/src/ui/switch_apm.cpp`: that the system gives a game its 460.8 MHz configuration for the hand through apm, which of the two such configurations leaves the memory where it is (0x92220008), and that the clocks follow the request some tenths of a second later, so they are read after a wait | `runtime/switch/system_switch.cpp` (`AskHandheld`), `runtime/switch/clock_choice.h` (`kHandheldBoost`) | GPL-3.0 |
 | Atmosphère's `hbl.nsp` | not included: `switch/dev/hbl_core3.py` patches the player's own copy | GPL-2.0 |
 
 ## Mesa Turnip (Vulkan driver for Qualcomm Adreno)

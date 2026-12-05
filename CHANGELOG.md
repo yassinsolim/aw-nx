@@ -93,6 +93,46 @@ port's changes, which this fork shares its runtime with, are in
     `MW2_TRACE_PACING` fits the Switch (24 MB) and names its threads;
     `tools/pacing_table.py` reads it.
 
+- **Clocks: Handheld boost, the graphics chip at 460.8 MHz in the hand (off
+  unless you choose it).** In the hand the console gives a game the graphics
+  chip at 307.2 MHz, and that is what this game waits for most there: in
+  four seconds of five on Retreat with six bots, in a third to a half of
+  them on Ascend, in nearly all of Exo Zombies and of the campaign's first
+  two levels (the console's runs of 3 and 4 December). The system has a
+  setting of its own for the hand that runs the chip half as fast again,
+  460.8 MHz with the CPU and the memory as they are, which a game asks for
+  through the system's own service: *Zelda: Breath of the Wild*, *Super
+  Mario Odyssey* and *Mortal Kombat 11* run so. **Settings, Clocks: Handheld
+  boost** (`MW2_CLOCKS=gpu460`) asks for it. It is no overclock: the game
+  sets no clock, opens no clock tool's service and needs no Horizon-OC;
+  docked play is as it was; a rate you set for the graphics chip in
+  Horizon-OC or sys-clk goes over it; and what the console had comes back
+  when the game closes, or at its next start if the system ended it. It
+  costs battery, as in those games. **No console has run it on this line
+  yet**: how many frames it gives, what it takes of the battery, and whether
+  the system keeps it in place after sleep and after the dock are to be
+  measured; the rules (which setting, what is given back and when) are in
+  `tests/clock_choice_test.cpp`. That the system offers it to any game,
+  which setting leaves the memory alone, and that the clocks follow the
+  request a moment later, are
+  [bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx)'s findings
+  ([THIRD_PARTY.md](THIRD_PARTY.md)).
+
+- **The console's own clocks come back after a game the system ended, also
+  when the console had been docked and taken out again** (consoles without
+  Horizon-OC, with **Clocks** at Nintendo's highest or Overclock). While the
+  game holds the clocks it keeps `sdmc:/aw-nx/clocks.txt`, and a start that
+  finds the file puts back what a run the system ended had left. The file
+  names the mode its rates are for, docked or in the hand, and was written
+  again only when a mode's own rate was new to the game: docked and taken
+  out again, it went on naming the dock, and the next start in the hand left
+  the clocks where the ended run had them, until the console was next
+  docked, taken out or put to sleep. The file now names the mode the console
+  is in, and is written before the game's rates are set again in that mode
+  (`runtime/switch/clock_choice.h`'s `Stale`; the sequence is in
+  `tests/clock_choice_test.cpp`). Shown by that test on a PC; no console has
+  run it.
+
 ## 0.3.1
 
 Steadier: no "Lost connection to host" as the next match loads, no closing at a
