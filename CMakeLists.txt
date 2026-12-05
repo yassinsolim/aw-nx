@@ -60,6 +60,8 @@ if(BUILD_TESTING)
     mw3_runtime_test(kernel_sync_test runtime/kernel/sync.cpp runtime/kernel/objects.cpp)
     mw3_runtime_test(kernel_input_test runtime/kernel/input.cpp runtime/console_queue.cpp)
     mw3_runtime_test(kernel_profile_test runtime/kernel/profile.cpp runtime/kernel/durable.cpp)
+    # The profile test also covers Advanced Warfare's Auto Aim (the migration compiles for that title only).
+    target_compile_definitions(kernel_profile_test PRIVATE AW_TITLE=1)
     add_test(NAME kernel-input-scripted COMMAND kernel_input_test scripted)
     set_tests_properties(kernel-input-scripted PROPERTIES TIMEOUT 60)
     # The PM4 command processor, fed streams built by the test, with a recording fake

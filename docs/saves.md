@@ -113,10 +113,12 @@ The runtime stores every setting the title writes in `saves/profile.bin` and
 hands it back unchanged. That file is the first controller's player's; a
 profile signed in at another controller ([gameplay.md](gameplay.md#signing-in))
 has `profile_<id>.bin`. A setting is an id, a source and its bytes; nothing
-interprets them. Settings never written (the six system settings among them)
-are answered as unset, which is what an offline profile with nothing
-configured looks like. An empty profile makes every launch a first boot, with
-the calibration screens and defaults.
+interprets them, but for one setting below. Settings never written (the six
+system settings among them) are answered as unset, which is what an offline
+profile with nothing configured looks like, except the three a console always
+has a value for: the voice volume, the vibration and Advanced Warfare's Auto Aim
+(`kSystemDefaults`). An empty profile makes every launch a first boot, with the
+calibration screens and defaults.
 
 `XUSER_PROFILE_SETTING` is 40 bytes, as the title's reader walks it:
 
@@ -143,6 +145,21 @@ profile makes the title run its first boot again and lose every setting, so a
 read that fails falls back to `profile.bin.bak` and, if that parses, writes it
 back under the real name. Only when neither is readable does it start fresh, and
 it says so in the log.
+
+**Advanced Warfare's Auto Aim** is the one setting the runtime looks into. The
+title takes its Auto Aim option from the system setting
+`XPROFILE_GAMER_ACTION_AUTO_AIM` (0x10040022), answered 1 until a profile stores
+one, and then from the blob 0x63E83FFF, which is applied after it: field 1 of
+that blob, a byte at byte 17 (after `SEMV`, the version 0x15, a word and field 0;
+a field is a number, a type and a value), byte 69 of the profile in the campaign
+and in the multiplayer alike. A profile saved before the answer existed has a 0
+there and would keep it, so the first time a profile is loaded a blob of exactly
+that shape with a 0 gets a 1 -- and a setting of the runtime's own, 0x7E57A1D0,
+is stored with it, which the title never asks for and which says the profile's
+Auto Aim has been decided: a player who then switches it off in the options
+keeps it off. Every profile gets that setting at its first load, one that
+starts without a file or is recovered from `profile.bin.bak` included. Not on
+Android.
 
 ## Surviving an interrupted write
 

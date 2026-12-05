@@ -152,35 +152,42 @@ namespace
         return ok;
     }
 
-#if defined(AW_TITLE) && !defined(MW2_ANDROID)
-    // Advanced Warfare's Auto Aim in a profile saved before the system setting above was answered. Such a profile
-    // stored the title's "not set", off, with its other options: in the blob XPROFILE_TITLE_SPECIFIC2 (0x63E83FFF),
-    // whose second field is a byte, number 1, at byte 17 (after "SEMV", the version 0x15 and a word, and the first
-    // field), and a blob is applied after the system settings, so the answer alone changes no stored profile. It is
-    // turned on once, and a setting of the runtime's own, which the title never asks for, says it was: a player who
-    // then switches Auto Aim off in the options keeps it off. Only a blob of exactly that shape is touched.
-    constexpr uint32_t kTitleBlob = 0x63E83FFF, kAutoAimMigrated = 0x7E57A1D0;
-
+    // Advanced Warfare's Auto Aim, as a profile saved before the system setting above was answered holds it. Such a
+    // profile stored the title's "not set", off, with its other options: in the blob XPROFILE_TITLE_SPECIFIC2
+    // (0x63E83FFF), whose second field is a byte, number 1, at byte 17 (after "SEMV", the version 0x15, a word and
+    // the first field), and a blob is applied after the system settings, so the answer alone changes no stored
+    // profile. It is turned on once, and a setting of the runtime's own, which the title never asks for, says the
+    // profile has been decided: a player who then switches Auto Aim off in the options keeps it off.
+    //
+    // Every profile is decided the first time a build with the answer loads it -- one that starts without a file
+    // (or whose file and backup cannot be read) as much as one that is read: its Auto Aim is on by the answer, and
+    // the player's switching it off is the title's blob with a 0, which must not be taken for the old builds' "not
+    // set" at the next launch. Only a blob of exactly the shape above is touched.
     void MigrateAutoAim(std::map<uint32_t, Setting>& settings)
     {
+#if defined(AW_TITLE) && !defined(MW2_ANDROID)
+        constexpr uint32_t kTitleBlob = 0x63E83FFF, kAutoAimMigrated = 0x7E57A1D0;
         if (settings.count(kAutoAimMigrated)) return;
-        const auto blob = settings.find(kTitleBlob);
-        if (blob == settings.end()) return;
         static constexpr uint8_t kHead[14] = { 'S', 'E', 'M', 'V', 0, 0, 0, 0x15, 0, 0, 0, 1, 0, 2 };
-        auto& bytes = blob->second.bytes;
-        if (bytes.size() < 18 || std::memcmp(bytes.data(), kHead, sizeof kHead) != 0 || bytes[15] != 1 || bytes[16] != 2)
-            return;
-        if (bytes[17] == 0)
+        const auto blob = settings.find(kTitleBlob);
+        if (blob != settings.end())
         {
-            bytes[17] = 1;
-            LOGK("profile: Auto Aim was stored off by a version that did not answer the system setting; turned on once");
+            auto& bytes = blob->second.bytes;
+            if (bytes.size() >= 18 && std::memcmp(bytes.data(), kHead, sizeof kHead) == 0 && bytes[15] == 1 &&
+                bytes[16] == 2 && bytes[17] == 0)
+            {
+                bytes[17] = 1;
+                LOGK("profile: Auto Aim was stored off by a version that did not answer the system setting; turned on once");
+            }
         }
-        Setting done;
-        done.source = kSourceTitle;
-        done.bytes.assign(1, 1);
-        settings[kAutoAimMigrated] = done;
-    }
+        Setting decided;
+        decided.source = kSourceTitle;
+        decided.bytes.assign(1, 1);
+        settings[kAutoAimMigrated] = decided;
+#else
+        (void)settings;
 #endif
+    }
 
     std::map<uint32_t, Setting>& LoadLocked(Profile& profile)
     {
@@ -192,9 +199,7 @@ namespace
         {
             LOGK("profile: %zu settings read from %s", settings.size(),
                  profile.file.string().c_str());
-#if defined(AW_TITLE) && !defined(MW2_ANDROID)
             MigrateAutoAim(settings);
-#endif
             return settings;
         }
 
@@ -213,6 +218,7 @@ namespace
         {
             LOGE("profile: %s is unreadable; recovered %zu settings from %s",
                  profile.file.string().c_str(), settings.size(), backup.string().c_str());
+            MigrateAutoAim(settings);
             // Put them back under the real name straight away, so the next save
             // moves something whole aside rather than the file that just failed
             // to parse.
@@ -223,6 +229,7 @@ namespace
         if (present)
             LOGE("profile: neither %s nor its backup is readable, starting fresh",
                  profile.file.string().c_str());
+        MigrateAutoAim(settings);
         return settings;
     }
 
