@@ -49,7 +49,9 @@ int main()
     assert(ctx.r3.u32 == X_ERROR_SUCCESS);
     assert(std::filesystem::exists(kernel::SaveRoot() / "profile.bin"));
 
-    put(ids, binaryId); put(ids + 4, integerId); put(ids + 8, 0x10040003);
+    // The third is a system setting nothing has stored and the runtime has no default for (movement control):
+    // vibration, voice volume and Auto Aim have one (kernel/profile.cpp), which is not "not set".
+    put(ids, binaryId); put(ids + 4, integerId); put(ids + 8, 0x10040024);
     auto read = [&](uint32_t buffer) {
         ctx.r3.u64 = 0; ctx.r4.u64 = 0; ctx.r5.u64 = 0; ctx.r6.u64 = 0;
         ctx.r7.u64 = 3; ctx.r8.u64 = ids; ctx.r9.u64 = size; ctx.r10.u64 = buffer;

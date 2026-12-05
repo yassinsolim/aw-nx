@@ -5,6 +5,19 @@ port's changes, which this fork shares its runtime with, are in
 [docs/CHANGELOG-android.md](docs/CHANGELOG-android.md) and in
 [aw-recomp](https://github.com/yassinsolim/aw-recomp/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+**The title's Auto Aim is on in a new profile.** Advanced Warfare takes its Auto
+Aim option from the profile's system setting `XPROFILE_GAMER_ACTION_AUTO_AIM`
+(0x10040022) as the profile loads, and the port answered "not set", which the
+title reads as off: the pull of the view onto a target when the sights come up,
+which the game runs only with Auto Aim on, never happened on any pad. The setting
+is now answered 1 until a profile stores one, as the voice volume and the
+vibration already were (`runtime/kernel/profile.cpp`). A profile saved before has
+its own Auto Aim stored with its other options and keeps it: **Options, Controls**
+turns it on there. `MW2_TRACE_LOOK=1` says the three aim assist options of the
+player's profile in the campaign's log, on the Switch too.
+
 ## 0.3.1
 
 Steadier: no "Lost connection to host" as the next match loads, no closing at a

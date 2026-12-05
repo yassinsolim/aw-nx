@@ -56,10 +56,18 @@ namespace
     //  - controller vibration, XPROFILE_CONTROLLER_VIBRATION_ON (3). A new
     //    profile takes its Vibration option from it, so "not set" turned
     //    rumble off for everyone who had not found the option.
+    //  - Auto Aim, XPROFILE_GAMER_ACTION_AUTO_AIM (0x10040022), 1 for on. The
+    //    title turns it into its own Auto Aim option at the profile's load
+    //    (Advanced Warfare's campaign: sub_82254468 stores "value == 1" at
+    //    byte 69 of the profile), and its auto-aim, the pull of the view onto
+    //    a target when the sights come up, runs only with that byte set. "Not
+    //    set" read as 0 and left it off, though the title's own default for a
+    //    new profile is on (sub_82250450): no pad of the port ever had the snap.
     struct SystemDefault { uint32_t id, value; };
     constexpr SystemDefault kSystemDefaults[] = {
         { 0x1004000E, 100 },
         { 0x10040003, 3 },
+        { 0x10040022, 1 },
     };
 
     // The type is the top nibble of the setting id: 6 is a byte blob, and
@@ -140,6 +148,36 @@ namespace
         return ok;
     }
 
+#ifdef AW_TITLE
+    // Advanced Warfare's Auto Aim in a profile saved before the system setting above was answered. Such a profile
+    // stored the title's "not set", off, with its other options: in the blob XPROFILE_TITLE_SPECIFIC2 (0x63E83FFF),
+    // whose second field is a byte, number 1, at byte 17 (after "SEMV", the version 0x15 and a word, and the first
+    // field), and a blob is applied after the system settings, so the answer alone changes no stored profile. It is
+    // turned on once, and a setting of the runtime's own, which the title never asks for, says it was: a player who
+    // then switches Auto Aim off in the options keeps it off. Only a blob of exactly that shape is touched.
+    constexpr uint32_t kTitleBlob = 0x63E83FFF, kAutoAimMigrated = 0x7E57A1D0;
+
+    void MigrateAutoAim(std::map<uint32_t, Setting>& settings)
+    {
+        if (settings.count(kAutoAimMigrated)) return;
+        const auto blob = settings.find(kTitleBlob);
+        if (blob == settings.end()) return;
+        static constexpr uint8_t kHead[14] = { 'S', 'E', 'M', 'V', 0, 0, 0, 0x15, 0, 0, 0, 1, 0, 2 };
+        auto& bytes = blob->second.bytes;
+        if (bytes.size() < 18 || std::memcmp(bytes.data(), kHead, sizeof kHead) != 0 || bytes[15] != 1 || bytes[16] != 2)
+            return;
+        if (bytes[17] == 0)
+        {
+            bytes[17] = 1;
+            LOGK("profile: Auto Aim was stored off by a version that did not answer the system setting; turned on once");
+        }
+        Setting done;
+        done.source = kSourceTitle;
+        done.bytes.assign(1, 1);
+        settings[kAutoAimMigrated] = done;
+    }
+#endif
+
     std::map<uint32_t, Setting>& LoadLocked(Profile& profile)
     {
         auto& settings = profile.settings;
@@ -150,6 +188,9 @@ namespace
         {
             LOGK("profile: %zu settings read from %s", settings.size(),
                  profile.file.string().c_str());
+#ifdef AW_TITLE
+            MigrateAutoAim(settings);
+#endif
             return settings;
         }
 

@@ -527,15 +527,25 @@ namespace
     bool g_scriptAxisHeld[4][4]{};
     bool g_scripted[4]{};   // the script presses something on this controller
 
-    // "lx+" is the left stick's X pushed fully one way, "ly-" the other.
+    // "lx+" is the left stick's X pushed fully one way, "ly-" the other; "rx=0.4" is the right stick's X pushed
+    // 0.4 of the way (to the right, "ry=-0.25" a quarter of the way down): a rate a hand holds, not a wall.
     bool NamedAxis(const std::string& name, int& axis, int16_t& value)
     {
-        if (name.size() != 3 || (name[2] != '+' && name[2] != '-')) return false;
+        if (name.size() < 3) return false;
         const int stick = name[0] == 'l' ? 0 : name[0] == 'r' ? 2 : -1;
         const int which = name[1] == 'x' ? 0 : name[1] == 'y' ? 1 : -1;
         if (stick < 0 || which < 0) return false;
+        if (name.size() == 3 && (name[2] == '+' || name[2] == '-'))
+            value = name[2] == '+' ? int16_t(32767) : int16_t(-32768);
+        else if (name[2] == '=')
+        {
+            char* end = nullptr;
+            const double fraction = std::strtod(name.c_str() + 3, &end);
+            if (end == name.c_str() + 3 || *end != '\0' || !(fraction >= -1.0 && fraction <= 1.0)) return false;
+            value = int16_t(std::lround(fraction * 32767.0));
+        }
+        else return false;
         axis = stick + which;
-        value = name[2] == '+' ? int16_t(32767) : int16_t(-32768);
         return true;
     }
     std::once_flag g_scriptOnce;
@@ -718,6 +728,28 @@ PPC_FUNC(__imp__XamInputGetState)
     online::Frame();
     console::Pump(ctx, base);
 
+#ifdef T_DATA_Profiles
+    // MW2_TRACE_LOOK: the aim assist options of the player's profile as the title holds them -- Auto Aim (the pull of
+    // the view onto a target as the sights come up), Lock-on and Slowdown (the turn rate near a target) -- each time
+    // one changes, so a log says whether the title's assist can act at all (docs/switches.md).
+    {
+        static const bool trace = diag::Flag("MW2_TRACE_LOOK");
+        static uint8_t seen[3] = { 0xFF, 0xFF, 0xFF };
+        if (trace)
+        {
+            const uint32_t controller = PPC_LOAD_U32(T_DATA_ProfileController);
+            const uint32_t profile = T_DATA_Profiles + T_PROFILE_STRIDE * (controller & 3);
+            const uint8_t now[3] = { PPC_LOAD_U8(profile + T_PROFILE_AUTO_AIM), PPC_LOAD_U8(profile + T_PROFILE_LOCK_ON),
+                                     PPC_LOAD_U8(profile + T_PROFILE_SLOWDOWN) };
+            if (std::memcmp(seen, now, sizeof now) != 0)
+            {
+                std::memcpy(seen, now, sizeof now);
+                LOGI("look: aim assist options of the profile of controller %u: auto aim %u, lock-on %u, slowdown %u",
+                     controller & 3, unsigned(now[0]), unsigned(now[1]), unsigned(now[2]));
+            }
+        }
+    }
+#endif
     uint32_t user  = ctx.r3.u32;
     uint32_t sAddr = ctx.r5.u32;
     auto* out = GuestPtr<XInputState>(sAddr);

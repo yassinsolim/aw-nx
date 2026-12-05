@@ -731,6 +731,17 @@
 #define T_AimAssist_UpdateInput 82108970   // (input, output)
 #define T_DATA_AimAssistState     0x828372B0u
 #define T_AIMASSIST_FOV_SCALE     T_AIM_TURN_RATE_SCALE
+// The players' profiles (the title's own settings, 3456 bytes each) and which one is the player's (a controller
+// number, the word at 82BC9C38): the aim assist's options are bytes of it -- Auto Aim at 69 (the pull of the view onto
+// a target as the sights come up, sub_82108428), Aim Assist Lock-on at 703 (sub_82108700) and Slowdown at 704
+// (sub_82106AB0) -- which MW2_TRACE_LOOK says (kernel/input.cpp). Auto Aim is the system setting 0x10040022's
+// ("value == 1", sub_82254468 at the profile's load), which kernel/profile.cpp answers.
+#define T_DATA_Profiles           0x82BC4288u
+#define T_PROFILE_STRIDE          3456u
+#define T_DATA_ProfileController  0x82BC9C38u
+#define T_PROFILE_AUTO_AIM        69u
+#define T_PROFILE_LOCK_ON         703u
+#define T_PROFILE_SLOWDOWN        704u
 
 #elif defined(COD4_TITLE) && defined(COD4_TITLE_MP)
 
