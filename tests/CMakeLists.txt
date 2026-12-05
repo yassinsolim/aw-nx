@@ -332,6 +332,19 @@ target_compile_definitions(graphics-preset-test PRIVATE
     PRESET_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data/aw_preset_dvars.tsv")
 add_test(NAME graphics-preset COMMAND graphics-preset-test)
 
+# ---- Worker2's walk of the job queues ----------------------------------------
+# The native walk (runtime/worker_walk.h) against the title's own, instruction
+# for instruction: on 40,000 states of the queues with a script that plays the
+# other threads, with the polls that replace the title's going round, and with
+# real threads -- the title's other two workers, three that push -- for the
+# invariants: each command run once, Worker2 only its own types, none left.
+find_package(Threads REQUIRED)
+add_executable(worker-walk-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/worker_walk_test.cpp")
+target_include_directories(worker-walk-test PRIVATE "${MW2_RUNTIME}")
+target_link_libraries(worker-walk-test PRIVATE Threads::Threads)
+add_test(NAME worker-walk COMMAND worker-walk-test)
+
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
@@ -357,4 +370,5 @@ if(WIN32)
     target_link_options(nvk-switch-test PRIVATE -static)
     target_link_options(read-pace-test PRIVATE -static)
     target_link_options(graphics-preset-test PRIVATE -static)
+    target_link_options(worker-walk-test PRIVATE -static)
 endif()
