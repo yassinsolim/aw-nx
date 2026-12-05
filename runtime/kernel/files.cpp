@@ -14,18 +14,23 @@
 #include "kernel.h"
 #include "objects.h"
 #include "volume.h"
+#include "read_pace.h"
+#include "../crash.h"
 #include "../guest.h"
+#include "../gpu/gpu.h"
 #include "../gpu/memory_watch.h"
 #include "../gpu/vulkan/renderer.h"
 #include "../diagnostics.h"
 #include "../env.h"
 #include "../log.h"
 #include "../movie_trace.h"
+#include "../report.h"
 #if defined(MW2_SWITCH)
 #include "../switch/horizon.h"
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -90,6 +95,9 @@ namespace
         const ReadVolume::Entry* entry = nullptr;
         int descriptor = -1;
         uint64_t position = 0;
+        // A file the title reads from: counted by what kind it is and by
+        // which ranges of it were read before (read_pace.h).
+        readpace::File counted;
         std::mutex lock;
         // A folder being listed (NtQueryDirectoryFile): what it holds that the
         // first call's pattern names, and how far the calls have got.
@@ -402,6 +410,7 @@ namespace
         static const std::string kUpdate = "patch_";
         if (name.size() > kUpdate.size() && name.compare(0, kUpdate.size(), kUpdate) == 0) name.erase(0, kUpdate.size());
         vk::renderer::LevelLoading();
+        readpace::LevelLoading();
         std::lock_guard lock(g_levelLock);
         if (name == g_level) return;
         g_level = name;
@@ -418,6 +427,15 @@ namespace
         std::string device, relative;
         SplitDevice(guestPath, device, relative);
         NoteLevel(relative);
+        // The frames the title has made are what MW2_READ_PACE_TURN counts in, and each turn is said
+        // in the seconds of the report (read_pace.h).
+        static const bool wired = []
+        {
+            readpace::UseFrameClock(&gpu::FrameCount);
+            readpace::UseArmNote([](bool paced) { report::Variant(paced ? "read pace on" : "read pace off"); });
+            return true;
+        }();
+        (void)wired;
 
         // Xenia registers Partition0 (along with cache placeholders) as a
         // NullDevice rather than mapping it onto the game directory. MW3 has
@@ -483,7 +501,11 @@ namespace
             f->entry = entry;
             f->size = entry->size;
             f->isDirectory = entry->directory;
-            if (!entry->directory) f->descriptor = found.volume->Acquire();
+            if (!entry->directory)
+            {
+                f->descriptor = found.volume->Acquire();
+                f->counted = readpace::Register(relative, found.volume->Name() + "|" + Lower(relative));
+            }
             information = FILE_OPENED;
             handleOut = InsertHandle(f);
             if (TraceFiles())
@@ -542,6 +564,7 @@ namespace
                 return X_STATUS_OBJECT_NAME_NOT_FOUND;
             }
             f->size = truncate ? 0 : fs::file_size(resolved, ec);
+            if (!f->writable) f->counted = readpace::Register(resolved.filename().string(), resolved.string());
             information = !existed ? FILE_CREATED
                         : truncate ? (disposition == FILE_SUPERSEDE ? FILE_SUPERSEDED : FILE_OVERWRITTEN)
                                    : FILE_OPENED;
@@ -677,9 +700,19 @@ PPC_FUNC(__imp__NtReadFile)
         if (bounce.size() < length) bounce.resize(length);
         size_t got;
         const double began = movies::On() ? movies::Clock() : 0.0;
+        // Where the read begins, the title's own offset or where the file stands: the counts
+        // are by range (read_pace.h).
+        const uint64_t at = offset >= 0       ? uint64_t(offset)
+                          : file->entry       ? file->position
+                          : file->counted.counted ? Tell(file->handle)
+                                              : 0;
+        // The re-read of an image pack waits its turn here when MW2_READ_PACE asks it to: the title's
+        // thread is held as the disc would have held it. The file's lock is held, so a second
+        // read of this file waits behind it, as the same reads would behind the disc.
+        readpace::Before(file->counted, at, length);
+        const auto readBegan = std::chrono::steady_clock::now();
         if (file->entry)
         {
-            const uint64_t at = offset >= 0 ? uint64_t(offset) : file->position;
             got = file->volume->Read(file->descriptor, *file->entry, at, bounce.data(), length);
             file->position = at + got;
         }
@@ -691,6 +724,10 @@ PPC_FUNC(__imp__NtReadFile)
             else if (file->writable) std::fseek(file->handle, 0, SEEK_CUR);
             got = std::fread(bounce.data(), 1, length, file->handle);
         }
+        readpace::After(file->counted, at, got,
+                        uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::steady_clock::now() - readBegan).count()),
+                        crash::CurrentThreadName());
         if (movies::On())
             movies::Read(file->path.filename().string().c_str(), length, offset, movies::Clock() - began);
         std::memcpy(guest::Base() + guest::Fold(buffer), bounce.data(), got);

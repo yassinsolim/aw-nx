@@ -9,6 +9,7 @@
 #include "../../platform.h"
 #include "../../report.h"
 #include "pipeline.h"
+#include "warmup_floor.h"
 
 #include <bit>
 #include <chrono>
@@ -580,10 +581,13 @@ namespace vk::renderer::detail
 
         // The warm-up's run since its queue was last empty: how many
         // pipelines, how many of them the driver compiled, how many are
-        // being built this moment, and from when. Under g_warmupMutex.
+        // being built this moment, how many records of the list were left
+        // unbuilt for the floor, and from when. Under g_warmupMutex.
         uint32_t g_run = 0, g_runCompiled = 0, g_runBuilding = 0;
+        size_t g_runLeft = 0;
         std::chrono::steady_clock::time_point g_runStart{};
 
+#ifdef MW2_SWITCH
         // Whether the warm-up may build another of a previous run's pipelines.
         // On the Switch the guest's memory, the driver's and the runtime's all
         // come out of one heap the process takes at the start, and every
@@ -595,15 +599,39 @@ namespace vk::renderer::detail
         // Action Report, the device lost in play). Below the floor,
         // MW2_WARMUP_FLOOR_MB, what is left of the list is dropped; the
         // pipelines draws ask for are built as before.
+        //
+        // Asked for a pipeline that is about to be built and for no other,
+        // with none of the renderer's locks held: how much of the heap is
+        // free is every free piece of it walked under malloc's lock, and
+        // one answer is good for the next pipelines (warmup_floor.h). Asked
+        // before every record of the list, under the queue's lock, the walks
+        // were three minutes of every start with a player's list of 31,402
+        // records (4 Dec 2026). MW2_WARMUP_FLOOR_MB=0 is no floor, and the
+        // heap is then not asked at all.
+        warmup_floor::Floor& WarmFloor()
+        {
+            static warmup_floor::Floor floor(env::Number("MW2_WARMUP_FLOOR_MB", 1024) << 20);
+            return floor;
+        }
+        // The microseconds the walks have taken, for the run's line.
+        std::atomic<uint64_t> g_heapWalkMicroseconds{ 0 };
+
         bool RoomToWarm()
         {
-#ifdef MW2_SWITCH
-            static const uint64_t floor = env::Number("MW2_WARMUP_FLOOR_MB", 1024) << 20;
-            return horizon::HeapFree() >= floor;
-#else
-            return true;
-#endif
+            const auto now = std::chrono::steady_clock::now();
+            return WarmFloor().Room(
+                uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()),
+                [] {
+                    const auto from = std::chrono::steady_clock::now();
+                    const uint64_t free = horizon::HeapFree();
+                    g_heapWalkMicroseconds.fetch_add(
+                        uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+                                     std::chrono::steady_clock::now() - from).count()),
+                        std::memory_order_relaxed);
+                    return free;
+                });
         }
+#endif
 
         void Worker(bool demanded)
         {
@@ -662,12 +690,27 @@ namespace vk::renderer::detail
                 {
                     std::unique_lock lock(g_warmupMutex);
                     if (warming) g_runBuilding--;
-                    if (g_warmupQueue.empty() && g_run && !g_runBuilding)
+                    if (g_warmupQueue.empty() && !g_runBuilding)
                     {
-                        LOGI("warmup: %u recorded pipelines ready in %lld ms, %u of them compiled by the driver",
-                             g_run, (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
-                                        std::chrono::steady_clock::now() - g_runStart).count(), g_runCompiled);
+                        if (g_runLeft)
+                            LOGI("warmup: %zu recorded pipelines left unbuilt, the memory is kept for the game's"
+                                 " (MW2_WARMUP_FLOOR_MB)", g_runLeft);
+                        if (g_run)
+                        {
+                            char heap[96] = "";
+#ifdef MW2_SWITCH
+                            std::snprintf(heap, sizeof heap, "; the heap asked %llu times, %llu ms in all",
+                                          (unsigned long long)WarmFloor().Asked(),
+                                          (unsigned long long)(g_heapWalkMicroseconds.load(
+                                                                   std::memory_order_relaxed) / 1000));
+#endif
+                            LOGI("warmup: %u recorded pipelines ready in %lld ms, %u of them compiled by the driver%s",
+                                 g_run, (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                                            std::chrono::steady_clock::now() - g_runStart).count(), g_runCompiled,
+                                 heap);
+                        }
                         g_run = g_runCompiled = 0;
+                        g_runLeft = 0;
                     }
                     g_warmupCv.wait(lock, [&] {
                         return g_warmupStopping.load(std::memory_order_relaxed) ||
@@ -679,14 +722,6 @@ namespace vk::renderer::detail
 
                     // A draw's pipeline before any nothing is waiting for.
                     warming = !demanded || g_demandQueue.empty();
-                    if (warming && !RoomToWarm())
-                    {
-                        LOGI("warmup: %zu recorded pipelines left unbuilt, the memory is kept for the game's"
-                             " (MW2_WARMUP_FLOOR_MB)", g_warmupQueue.size());
-                        g_warmupQueue.clear();
-                        warming = false;
-                        continue;
-                    }
                     std::deque<QueueItem>& queue = warming ? g_warmupQueue : g_demandQueue;
                     item = queue.front();
                     queue.pop_front();
@@ -698,6 +733,36 @@ namespace vk::renderer::detail
                 }
 
                 const PipelineKey key = KeyOf(item.recorded);
+
+#ifdef MW2_SWITCH
+                if (warming)
+                {
+                    // One of the list's. A list that has been through a few
+                    // versions names the same pipeline many times over (a
+                    // player's 31,402 records were 2,861 pipelines): what is
+                    // there already, or being built, is passed here, and the
+                    // heap is asked only for one that is to be built
+                    // (RoomToWarm). Before the claim below and not after it:
+                    // the claim tells a draw waiting for this pipeline that
+                    // it is being built, and one given up would leave that
+                    // draw waiting for good.
+                    bool there = false;
+                    {
+                        std::lock_guard lock(g_pipelinesMutex);
+                        there = g.pipelines.contains(key) || g_building.contains(key);
+                    }
+                    if (there) continue;
+                    if (!RoomToWarm())
+                    {
+                        // This one and what is left of the list, said once
+                        // the run is over (above).
+                        std::lock_guard lock(g_warmupMutex);
+                        g_runLeft += g_warmupQueue.size() + 1;
+                        g_warmupQueue.clear();
+                        continue;
+                    }
+                }
+#endif
 
                 // Built already, or being built by another thread, whose
                 // publishing it is what a draw waiting for it sees.

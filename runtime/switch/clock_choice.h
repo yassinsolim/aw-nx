@@ -1,8 +1,8 @@
 #pragma once
 // Which clocks the Switch runs the game at, and how the game gives them back:
-// the rules runtime/switch/system_switch.cpp applies with clkrst and
-// Horizon-OC's hoc-clk, kept apart from libnx so tests/clock_choice_test.cpp
-// checks them on a PC.
+// the rules runtime/switch/system_switch.cpp applies with clkrst, Horizon-OC's
+// hoc-clk and the system's apm, kept apart from libnx so
+// tests/clock_choice_test.cpp checks them on a PC.
 //
 // MW2_CLOCKS, the launcher's Clocks setting:
 //   unset, "", "0" or "console" -- the console's own, the default. The game
@@ -10,6 +10,10 @@
 //       1020 MHz, the GPU and memory at the console's own rates in the hand or
 //       docked, and sys-clk, Horizon-OC or any other tool keeps what it sets.
 //       Anything else not below is the same.
+//   "gpu460" -- the handheld boost. The game sets no clock here either: it
+//       asks the system (apm) for the system's own configuration that runs
+//       the GPU at 460.8 MHz in the hand instead of 307.2, the CPU and the
+//       memory as they are (kHandheldBoost). Docked nothing changes.
 //   "max" -- Nintendo's highest rates: CPU 1785, GPU 921.6, memory 1600 MHz.
 //   "oc"  -- the overclock: CPU 1963.5, GPU 1075.2, memory 1600 MHz, asked of
 //       Horizon-OC's hoc-clk; without its loader they land on "max"'s.
@@ -66,12 +70,16 @@ namespace clocks
         return Choice::Console;
     }
 
+    // "gpu460" is no Choice: nothing is set through clkrst or asked of
+    // hoc-clk with it, so for them it is the console's own.
+    inline bool AsksHandheldBoost(const char* setting) { return setting && Is(setting, "gpu460"); }
+
     // A value Parse reads as something written on purpose; the rest is
     // logged as not a choice (0.3.0's "stock", say).
     inline bool Known(const char* setting)
     {
-        return !setting || !*setting || Is(setting, "0") || Is(setting, "console") || Is(setting, "max") ||
-               Is(setting, "oc");
+        return !setting || !*setting || Is(setting, "0") || Is(setting, "console") || Is(setting, "gpu460") ||
+               Is(setting, "max") || Is(setting, "oc");
     }
 
     inline const char* Name(Choice choice)
@@ -100,6 +108,8 @@ namespace clocks
     // under kGuardPercent and no charger that gives enough, the game asks
     // for no clock, and gives back those it holds when a run comes to that.
     // `known` false, where the charge could not be read, guards nothing.
+    // The handheld boost ("gpu460") is not under it: its Choice is Console,
+    // and it is the system's own configuration for play on the battery.
     constexpr uint32_t kGuardPercent = 30;
     inline bool Guarded(Choice choice, bool known, uint32_t batteryPercent, bool chargerEnough)
     {
@@ -236,15 +246,23 @@ namespace clocks
         bool docked = false;   // clkrst: the mode the system rates are for
         uint32_t system[kModules]{};   // what to give back: hoc-clk's override before the game's (0, none), or the system's rate
         uint32_t set[kModules]{};      // the game's
+        // The handheld boost, asked of apm: neither of the above. Two
+        // configurations by number, the session's for the hand before the
+        // game's and the one asked; of no mode, as it is the hand's in both.
+        bool apm = false;
+        uint32_t before = 0, asked = 0;
     };
 
     inline std::string Write(const Left& left)
     {
         char line[160];
-        std::snprintf(line, sizeof line, "%s %s %u %u %u %u %u %u\n", left.hoc ? "hoc" : "clkrst",
-                      left.docked ? "docked" : "handheld", unsigned(left.system[kCpu]), unsigned(left.system[kGpu]),
-                      unsigned(left.system[kMemory]), unsigned(left.set[kCpu]), unsigned(left.set[kGpu]),
-                      unsigned(left.set[kMemory]));
+        if (left.apm)
+            std::snprintf(line, sizeof line, "apm handheld %u %u\n", unsigned(left.before), unsigned(left.asked));
+        else
+            std::snprintf(line, sizeof line, "%s %s %u %u %u %u %u %u\n", left.hoc ? "hoc" : "clkrst",
+                          left.docked ? "docked" : "handheld", unsigned(left.system[kCpu]),
+                          unsigned(left.system[kGpu]), unsigned(left.system[kMemory]), unsigned(left.set[kCpu]),
+                          unsigned(left.set[kGpu]), unsigned(left.set[kMemory]));
         return line;
     }
 
@@ -253,9 +271,17 @@ namespace clocks
         left = Left{};
         char kind[16]{}, mode[16]{};
         unsigned v[6]{};
-        if (std::sscanf(text, "%15s %15s %u %u %u %u %u %u", kind, mode, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) !=
-            8)
-            return false;
+        const int fields =
+            std::sscanf(text, "%15s %15s %u %u %u %u %u %u", kind, mode, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]);
+        if (Is(kind, "apm"))
+        {
+            if (fields != 4 || !Is(mode, "handheld") || !v[0] || !v[1]) return false;
+            left.apm = true;
+            left.before = v[0];
+            left.asked = v[1];
+            return true;
+        }
+        if (fields != 8) return false;
         if (!Is(kind, "hoc") && !Is(kind, "clkrst")) return false;
         if (!Is(mode, "docked") && !Is(mode, "handheld")) return false;
         left.hoc = Is(kind, "hoc");
@@ -268,12 +294,25 @@ namespace clocks
         return true;
     }
 
+    // The file names one mode, the one its system rates are for, and Undo
+    // puts a run back only in that mode. So the file is written again when a
+    // mode's own rate is news to the game, and when the console is in
+    // another mode than the file names: docked and taken out again, neither
+    // mode's rate is news, and a file that went on naming the dock left a run
+    // the system then ended with the game's clocks at its next start in the
+    // hand. hoc-clk's override is of no mode, and neither is what was asked
+    // of apm.
+    inline bool Stale(const Left& written, bool dockedNow, bool rateIsNews)
+    {
+        return !written.hoc && !written.apm && (rateIsNews || written.docked != dockedNow);
+    }
+
     // What an earlier run left set through clkrst is put back -- to the
     // system's own rate -- only where nothing has moved it since: the clock is
     // still at that run's rate, in the mode its system rate is for. 0: leave it.
     inline uint32_t Undo(const Left& left, Module module, bool dockedNow, uint32_t hzNow)
     {
-        if (left.hoc || left.docked != dockedNow) return 0;
+        if (left.hoc || left.apm || left.docked != dockedNow) return 0;
         const uint32_t set = left.set[module], system = left.system[module];
         if (!set || !system || set == system) return 0;
         const uint32_t apart = hzNow > set ? hzNow - set : set - hzNow;
@@ -287,6 +326,82 @@ namespace clocks
     {
         if (!left.hoc || !left.set[module] || overrideNow != left.set[module]) return false;
         value = left.system[module];
+        return true;
+    }
+
+    // The system's performance configurations by number
+    // (nn::apm::PerformanceConfiguration, as switchbrew's PTM services page
+    // lists them; sys-clk and hoc-clk put "stock" back by the same table).
+    // A game gets 0x00020003 in the hand unasked. From 0x92220007 on they
+    // are the ones Nintendo added for games that need more: the GPU at 460.8
+    // MHz in the hand (Zelda: Breath of the Wild, Super Mario Odyssey and
+    // Mortal Kombat 11 by 2019), then the loading boosts.
+    struct Configuration
+    {
+        uint32_t id, cpuHz, gpuHz, memoryHz;
+    };
+    inline constexpr Configuration kConfigurations[] = {
+        { 0x00010000u, 1020000000u, 384000000u, 1600000000u },
+        { 0x00010001u, 1020000000u, 768000000u, 1600000000u },   // docked
+        { 0x00010002u, 1224000000u, 691200000u, 1600000000u },
+        { 0x00020000u, 1020000000u, 230400000u, 1600000000u },
+        { 0x00020001u, 1020000000u, 307200000u, 1600000000u },
+        { 0x00020002u, 1224000000u, 230400000u, 1600000000u },
+        { 0x00020003u, 1020000000u, 307200000u, 1331200000u },   // in the hand
+        { 0x00020004u, 1020000000u, 384000000u, 1331200000u },
+        { 0x00020005u, 1020000000u, 307200000u, 1065600000u },
+        { 0x00020006u, 1020000000u, 384000000u, 1065600000u },
+        { 0x92220007u, 1020000000u, 460800000u, 1600000000u },
+        { 0x92220008u, 1020000000u, 460800000u, 1331200000u },
+        { 0x92220009u, 1785000000u, 76800000u, 1600000000u },
+        { 0x9222000Au, 1785000000u, 76800000u, 1331200000u },
+        { 0x9222000Bu, 1020000000u, 76800000u, 1600000000u },
+        { 0x9222000Cu, 1020000000u, 76800000u, 1331200000u },
+    };
+
+    inline const Configuration* Find(uint32_t id)
+    {
+        for (const Configuration& c : kConfigurations)
+            if (c.id == id) return &c;
+        return nullptr;
+    }
+
+    // The handheld boost: the GPU at 460.8 MHz, the CPU and the memory at
+    // the hand's own 1020 and 1331.2. Its twin 0x92220007 takes the memory
+    // to 1600 MHz as well, for battery and warmth and nothing this game
+    // waits for, and is never asked: where a system has no 0x92220008 the
+    // hand keeps its own. Which of the two it is, and that the clocks arrive
+    // some tenths of a second after apm takes the request, are bo2-360-nx's
+    // findings (its sdk/src/ui/switch_apm.cpp, AlvaroEPena, GPL-3.0).
+    inline constexpr uint32_t kHandheldBoost = 0x92220008u;
+
+    // What an earlier run left asked of apm, undone at the next start: the
+    // configuration that run asked for is asked once more, then the one in
+    // place before it, in that order. A new process's session begins with
+    // the system's default as its own while the chip may still run at the
+    // ended run's rate: the port's earlier line asked for the same
+    // configuration and never gave it back, and 78 of its 146 console starts
+    // found the GPU at 460.8 MHz under a session whose configuration read
+    // 0x00020003. Whether a request for what a session already holds changes
+    // anything is not known, so the first makes the second one a change.
+    // False, nothing to undo: no such file, or the chip shows that the
+    // system has put its own in place since (a restart, say): in the hand,
+    // with no clock tool running, the GPU is at the rate of the
+    // configuration before, and the run's is not asked for again. Docked the
+    // chip runs at the dock's rate, and under a clock tool (hoc-clk,
+    // sys-clk) at whatever the tool holds, the hand's own rate among them:
+    // neither shows what the hand's configuration is, and both are asked.
+    inline bool UndoApm(const Left& left, bool dockedNow, bool toolNow, uint32_t gpuHzNow, uint32_t ask[2])
+    {
+        if (!left.apm || !left.asked || !left.before || left.asked == left.before) return false;
+        const Configuration* before = Find(left.before);
+        if (before && !dockedNow && !toolNow)
+        {
+            const uint32_t apart = gpuHzNow > before->gpuHz ? gpuHzNow - before->gpuHz : before->gpuHz - gpuHzNow;
+            if (apart <= 1000000u) return false;
+        }
+        ask[0] = left.asked;
+        ask[1] = left.before;
         return true;
     }
 }

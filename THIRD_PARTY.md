@@ -27,8 +27,12 @@ time and are not stored here.
 | Mesa NVK (Vulkan driver for NVIDIA GPUs), [danfromtico/mesa-switch](https://github.com/danfromtico/mesa-switch) with [mw2nx](https://github.com/kyokoxdev/mw2nx)'s patches (`switch/patches/`) | built by `switch/build_mesa.sh`, or downloaded prebuilt by `switch/setup.sh` from this repository's `nvk-sdk-1a8c1a66d6f` release (`SOURCE.txt` and `LICENSE-mesa.rst` inside); statically linked into the Switch programs | MIT and compatible licences (Mesa's `docs/license.rst`) |
 | [libnx](https://github.com/switchbrew/libnx) and [devkitPro](https://devkitpro.org)'s devkitA64, switch-zlib, switch-libexpat and switch-libzstd | installed by `switch/setup.sh` (or taken from devkitPro's Docker image by the online builder); linked into the Switch programs and the launcher | ISC (libnx); GPL-3.0 with the GCC runtime exception (devkitA64's libraries); zlib, MIT and BSD-3-Clause (the portlibs) |
 | [mw2nx](https://github.com/kyokoxdev/mw2nx) by kyokoxdev: the Switch approach (the guest memory window, NVK on the Tegra X1) and the Mesa patches | `switch/patches/`, and the design of `runtime/switch/` | GPL-3.0 |
+| [bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx) by AlvaroEPena (Black Ops II for the Switch, GPL-3.0): the Mesa patch's additions that its comments call bo2-zm-nx (the fingerprint state copy, the copy-engine image copies, the kind views, the dynamic-state and cbuf changes; from its `patches/mesa-bo2zm.patch`) | `switch/patches/mesa-mw2nx.patch` | GPL-3.0 |
+| [bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx) (AlvaroEPena; Black Ops II for the Switch, at `dd18996`): the three weak-symbol structures of its Mesa patch (`patches/mesa-bo2zm.patch`, already in `switch/patches/mesa-mw2nx.patch`) and the way its renderer reads and sets them (`app/src/native/render/bo2zm_native_draws.cpp`, `ControlCopiesNvk` and `ControlKindViewsNvk`), adapted in `runtime/gpu/vulkan/renderer_nvk_switch.cpp`; the build flags of its `app/CMakeLists.txt` and `app/build_switch.sh` (`-O3`, `-flto`, GCC profile-guided optimisation without value profiling, its counters' names and where they are written), adapted in `switch/CMakeLists.txt` and `third_party/ffmpeg-xenia/CMakeLists.txt` | `runtime/gpu/vulkan/renderer_nvk_switch.*`, `switch/CMakeLists.txt` | GPL-3.0 |
+| [bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx) by AlvaroEPena (Call of Duty: Black Ops II on the Switch), read at `dd18996`: the design of holding a title's image-pack reads to a disc's rate (`sdk/src/filesystem/devices/host_path_file.cpp`, `app/src/bo2zm_autoexec.cpp`), written again for this title's read path; the native LZX stream decoder (`app/src/bo2zm_native_lzx.cpp`) adapted to Advanced Warfare's instruction-for-instruction twin of the function, with the shape of the checked phase of `app/src/bo2zm_native_audio.cpp`; and the cache of decoded XMA frames (`sdk/src/audio/xma_context.cpp:55-64,535-551`: a frame keyed by its bits, the frame before it, the rate and the channels, in bounded sets) written again for this decoder, with an exact catch-up of the decoder after a served frame | `runtime/kernel/read_pace.*`, `runtime/kernel/files.cpp`, `runtime/native_lzx.*`, `runtime/native_check.h`, `runtime/apu/xma_frame_cache.h`, `runtime/apu/xma.cpp` | GPL-3.0 |
 | [QR Code generator library](https://github.com/nayuki/QR-Code-generator) (C) by Project Nayuki, at 9a217d4 | `switch/launcher/third_party/qrcodegen/` | MIT (in the files) |
 | [Horizon-OC](https://github.com/Horizon-OC/Horizon-OC) | not included: the game asks its `hoc-clk` sysmodule, when installed, for a clock override (`runtime/switch/`) | GPL-2.0 |
+| [bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx) by AlvaroEPena, at its release 1.1.0 (`dd18996`): the handheld boost (`MW2_CLOCKS=gpu460`). Adapted from its `sdk/src/ui/switch_apm.cpp`: that the system gives a game its 460.8 MHz configuration for the hand through apm, which of the two such configurations leaves the memory where it is (0x92220008), and that the clocks follow the request some tenths of a second later, so they are read after a wait | `runtime/switch/system_switch.cpp` (`AskHandheld`), `runtime/switch/clock_choice.h` (`kHandheldBoost`) | GPL-3.0 |
 | Atmosphère's `hbl.nsp` | not included: `switch/dev/hbl_core3.py` patches the player's own copy | GPL-2.0 |
 | [bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx) by Alvaro Pena, at dd18996: where the compiler is made to take guest memory as it is when the recompiled code's loads are not volatile (after every label and ordering instruction: its `tools/guest_barriers.py` and `app/src/bo2zm_guest_memory.h`) | the rule in `switch/mark_stores.sh` and the plain form of `runtime/mmio_hook.h`, written anew for this recompiler's code and for clang | GPL-3.0 |
 
@@ -133,9 +137,58 @@ its `ndk-sysroot` is the NDK's sysroot repackaged, and its clang expects
 Termux's own folder and a dozen shared libraries with versioned names, which
 Android does not unpack from a package.
 
+## bo2-360-nx (the graphics levels)
+
+`runtime/graphics_preset.h` and `graphics_preset.cpp` take the design of the
+graphics levels from [AlvaroEPena/bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx)
+(commit dd18996, GPL-3.0, the licence of this repository; `app/src/bo2zm_preset.cpp`,
+`docs/features.md`): the five levels High, Medium, Low, Very low and Lowest, High
+being the console's own settings, their numbers (draw distance 900, 1200, 1500
+and 2500; dynamic lights 0, 0, 1, 2; texture bias 3, 2, 1; model detail 4, 4,
+2, 1.5, 1; bodies 2, 4, 8), and the way of setting a dvar that carries the cheat
+flag by lifting the flag for the one write. Advanced Warfare's dvar names and
+registrations, the fairness rule, the read-back and the code are this project's,
+written against Advanced Warfare's three executables.
+
+## bo2-360-nx (the job system's waits)
+
+`runtime/worker_walk.h` follows the approach of
+[AlvaroEPena/bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx) (commit dd18996,
+GPL-3.0, the licence of this repository) to the same fault in Black Ops II's job
+system, `app/src/bo2zm_waits.cpp`: its workers' wait and the loops that help
+while they wait are made to sleep or yield where the game spun, "nothing of the
+game is skipped, only its spinning is replaced", each sleep bounded so that a
+change that is missed costs a bounded wait, and the game's own function runs
+after it and decides. No code is taken: Advanced Warfare's job system is another
+(35 command types, one hint word, three workers on one event), and the walk is
+written from its recompiled code.
+
+`runtime/native_check.h` and `runtime/log_line.h` (the checked phase of a native
+routine) are the ones the stream decoder came with: one copy, which the walk
+uses unchanged.
+
 ## Game data
 
 None. Modern Warfare 3 and its executables are Activision's; the player
 supplies a disc image of their own copy, and nothing made from it (extracted
 files, the decrypted image, generated C++, APKs, executables) is ever committed
 or published. `tools/check_no_game_files.py` checks every tracked file.
+
+## bo2-360-nx (the Switch's fourth core)
+
+The placement of the game's threads over the Switch's fourth core
+(`runtime/switch/core3_switch.h` and `.cpp`, `tests/core3_test.cpp`,
+[docs/fourth-core.md](docs/fourth-core.md)) follows
+[AlvaroEPena/bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx) (GPL-3.0),
+`sdk/src/ui/switch_core3.cpp` and the settings `bo2zm_core3_*` in
+`app/src/bo2zm_switch.cpp`, at commit dd18996: keeping every thread off core 3
+unless a rule names it, the rule format (`name prefix[:core mask[:priority]]`,
+the first match winning), the meter thread on core 3 that reads the core's idle
+time and our pinned threads' processor time, and the failsafe (our pinned
+threads over 85% of core 3 for 2 s in a row give the core back). It was read and
+written again for this game's threads, runtime and logging, not copied. The
+forwarder's ThreadInfo word `0x030073F7` and the "CPU Cores" row are read from
+the Sphaira they point to ([NaGaa95/sphaira](https://github.com/NaGaa95/sphaira),
+`source/owo.cpp`, `source/ui/forwarder_editor.cpp`); nothing of it is included.
+Atmosphère's kernel and sysmodule sources and libnx's `thread.h` and `newlib.c`
+were read for the facts in `docs/fourth-core.md` and are not included either.

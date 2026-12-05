@@ -6,6 +6,7 @@
 #include "../log.h"
 #include "../report.h"
 #include "../run.h"
+#include "../graphics_preset.h"
 #include "../online/service.h"
 
 #include <switch.h>
@@ -81,6 +82,7 @@ namespace
 
     // clock_choice.h's Left: there while the game holds changed clocks.
     const char* LeftFile() { return home::At("clocks.txt"); }
+    clocks::Left g_left;   // as the file was last written
 
     void WriteLeft(const clocks::Left& left)
     {
@@ -89,6 +91,7 @@ namespace
             const std::string text = clocks::Write(left);
             std::fwrite(text.data(), 1, text.size(), file);
             std::fclose(file);
+            g_left = left;
         }
     }
 
@@ -213,12 +216,147 @@ namespace
         return left;
     }
 
+    // MW2_CLOCKS=gpu460, the launcher's Handheld boost: the graphics chip at
+    // 460.8 MHz instead of 307.2 while the console is in the hand. It is the
+    // system's own configuration for a game that needs the chip there
+    // (clock_choice.h's kHandheldBoost), asked of apm for the hand alone
+    // (apm keeps a configuration for each of its two modes, and the dock's is
+    // not touched): the game sets no clock, and the CPU and the memory stay
+    // as they are. It is asked once, at the start, in the hand or docked.
+    // That the system then has it in place whenever the console is in the
+    // hand -- taken out of the dock, after sleep -- is how its per-mode
+    // configurations are made to be used, and no console has shown it for
+    // this game yet: KeepClocks logs every change of rate. A clock tool's own
+    // override or profile (hoc-clk's, sys-clk's) goes over it as over any
+    // game's request. The configuration the session had before comes back at
+    // exit, or at the next start (clocks.txt, UndoApm).
+    std::atomic<bool> g_boostHeld{ false };
+    u32 g_boostBefore = 0;
+
+    bool Near(u32 hz, u32 rate) { return (hz > rate ? hz - rate : rate - hz) <= 1000000u; }
+
+    // The GPU's rate once it is at `rate` (`leaves`: once it is no longer
+    // there), or after so many milliseconds: apm hands a configuration to
+    // pcv, and the clock follows some tenths of a second later.
+    u32 GpuOnce(u32 rate, bool leaves, u32 milliseconds, u32& took)
+    {
+        Clock& gpu = g_clocks[clocks::kGpu];
+        u32 hz = 0;
+        for (took = 0;; took += 50)
+        {
+            if (!gpu.open || R_FAILED(clkrstGetClockRate(&gpu.session, &hz))) return 0;
+            if (Near(hz, rate) != leaves || took >= milliseconds) return hz;
+            svcSleepThread(50000000);
+        }
+    }
+
+    // The configuration the system says is in place now, for the log alone
+    // (0: it does not say). A clock tool sets its rates past it, so where
+    // the chip is elsewhere it tells whose rate that is.
+    u32 InPlace()
+    {
+        u32 now = 0;
+        return R_SUCCEEDED(appletGetCurrentPerformanceConfiguration(&now)) ? now : 0;
+    }
+
+    // True: the system holds the game's request, which is to be given back.
+    bool AskHandheld()
+    {
+        u32 before = 0;
+        Result rc = apmGetPerformanceConfiguration(ApmPerformanceMode_Normal, &before);
+        if (R_FAILED(rc) || !before)
+        {
+            LOGW("clocks: the handheld boost is asked of the system's apm, which does not answer (result %08X): the"
+                 " console's own clocks", unsigned(rc));
+            return false;
+        }
+        if (before == clocks::kHandheldBoost)
+        {
+            LOGI("clocks: the handheld boost: the system's configuration for the hand is %08X already; nothing is"
+                 " asked, and nothing is given back at exit", unsigned(before));
+            return false;
+        }
+        clocks::Left left;
+        left.apm = true;
+        left.before = before;
+        left.asked = clocks::kHandheldBoost;
+        // Written before it is asked: a run the system ends in between is
+        // undone as one that had asked.
+        g_boostBefore = before;
+        g_boostHeld.store(true);
+        WriteLeft(left);
+        rc = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, clocks::kHandheldBoost);
+        if (R_FAILED(rc))
+        {
+            g_boostHeld.store(false);
+            std::remove(LeftFile());
+            LOGW("clocks: the system's apm does not take the handheld configuration %08X (result %08X%s): the"
+                 " console's own clocks", unsigned(clocks::kHandheldBoost), unsigned(rc),
+                 horizon::Docked() ? ", asked while docked" : "");
+            return false;
+        }
+        const u32 wanted = clocks::Find(clocks::kHandheldBoost)->gpuHz;
+        if (horizon::Docked())
+        {
+            LOGI("clocks: the handheld boost is asked of the system (apm configuration %08X for the hand, %08X before"
+                 " it): docked, nothing changes now; in the hand it is the GPU at %.1f MHz",
+                 unsigned(clocks::kHandheldBoost), unsigned(before), wanted / 1e6);
+            return true;
+        }
+        u32 took = 0;
+        const u32 hz = GpuOnce(wanted, false, 1500, took);
+        if (Near(hz, wanted))
+            LOGI("clocks: the handheld boost is asked of the system (apm configuration %08X for the hand, %08X before"
+                 " it): the GPU at %.1f MHz %u ms on, with %08X in place by the system's word",
+                 unsigned(clocks::kHandheldBoost), unsigned(before), hz / 1e6, took, unsigned(InPlace()));
+        else
+            LOGW("clocks: the handheld boost is asked of the system (apm configuration %08X for the hand, %08X before"
+                 " it) and the GPU is at %.1f MHz, not %.1f, %u ms on, with %08X in place by the system's word: %s",
+                 unsigned(clocks::kHandheldBoost), unsigned(before), hz / 1e6, wanted / 1e6, took, unsigned(InPlace()),
+                 HasService("hoc:clk")   ? "Horizon-OC's hoc-clk has a setting of its own for the GPU (an override, a"
+                                           " profile or its governor), which goes over a game's request; the request"
+                                           " shows when that is cleared"
+                 : HasService("sys:clk") ? "sys-clk has a setting of its own for the GPU (an override or a profile),"
+                                           " which goes over a game's request; the request shows when that is cleared"
+                                         : "the system has not applied it");
+        return true;
+    }
+
+    // With RestoreClocks, first on every way out: the session's
+    // configuration for the hand as it was before the game's. clocks.txt
+    // stays where the system does not take it, for the next start to ask.
+    void GiveHandheldBack()
+    {
+        if (!g_boostHeld.exchange(false)) return;
+        const Result rc = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, g_boostBefore);
+        if (R_FAILED(rc))
+        {
+            LOGW("clocks: the system did not take its handheld configuration %08X back (result %08X); the next start"
+                 " asks again", unsigned(g_boostBefore), unsigned(rc));
+            return;
+        }
+        std::remove(LeftFile());
+        if (horizon::Docked())
+        {
+            LOGI("clocks: given back to the system: its handheld configuration %08X again (docked: no clock changes)",
+                 unsigned(g_boostBefore));
+            return;
+        }
+        // Read back for the log: until the GPU leaves the boost's rate, a
+        // second at most.
+        u32 took = 0;
+        const u32 hz = GpuOnce(clocks::Find(clocks::kHandheldBoost)->gpuHz, true, 1000, took);
+        LOGI("clocks: given back to the system: its handheld configuration %08X again; the GPU at %.1f MHz %u ms on",
+             unsigned(g_boostBefore), hz / 1e6, took);
+    }
+
     // clocks.txt at the start: the last run changed the clocks and the
     // system ended it before it gave them back. hoc-clk's override goes back
     // to the one before that run's, and a clock set through clkrst to the
     // system's rate, each only where it is still that run's
-    // (clock_choice.h's UndoHoc and Undo). Done whatever this run's choice:
-    // it is the last run's exit, finished.
+    // (clock_choice.h's UndoHoc and Undo); the configuration asked of apm for
+    // the hand goes back to the one before it (UndoApm). Done whatever this
+    // run's choice: it is the last run's exit, finished.
     void PutBackLeft()
     {
         FILE* file = std::fopen(LeftFile(), "r");
@@ -231,6 +369,44 @@ namespace
         if (!clocks::Read(text, left))
         {
             LOGW("clocks: %s is not one this game wrote; removed", LeftFile());
+            return;
+        }
+        if (left.apm)
+        {
+            u32 ask[2]{};
+            const bool docked = horizon::Docked();
+            // A clock tool may hold the GPU at any rate, the hand's own too.
+            const bool tool = HasService("hoc:clk") || HasService("sys:clk");
+            const u32 was = g_clocks[clocks::kGpu].before, placed = InPlace();
+            if (!clocks::UndoApm(left, docked, tool, was, ask))
+            {
+                LOGI("clocks: the last run ended holding the system's handheld configuration %08X, and the GPU is at"
+                     " %.1f MHz (%08X in place by the system's word): the system has its own in place again, nothing"
+                     " is asked",
+                     unsigned(left.asked), was / 1e6, unsigned(placed));
+                return;
+            }
+            const Result first = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, ask[0]);
+            const Result then = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, ask[1]);
+            // Not taken (no session with apm in this start): kept for the next.
+            if (R_FAILED(then)) WriteLeft(left);
+            // The rates this run finds are read once the clock has followed,
+            // where it was at that run's rate: a clock tool's over it stays.
+            const clocks::Configuration* own = clocks::Find(ask[1]);
+            const clocks::Configuration* run = clocks::Find(ask[0]);
+            u32 took = 0;
+            if (own && run && Near(was, run->gpuHz) && R_SUCCEEDED(then) && !docked)
+                GpuOnce(own->gpuHz, false, 1500, took);
+            for (Clock& clock : g_clocks)
+                if (clock.open) clkrstGetClockRate(&clock.session, &clock.before);
+            LOGW("clocks: the last run ended holding the system's handheld configuration %08X; asked once more, then"
+                 " %08X again (results %08X, %08X); the GPU was at %.1f MHz with %08X in place by the system's word,"
+                 " and is at %.1f MHz %u ms on%s",
+                 unsigned(ask[0]), unsigned(ask[1]), unsigned(first), unsigned(then), was / 1e6, unsigned(placed),
+                 g_clocks[clocks::kGpu].before / 1e6, took,
+                 docked ? " (docked: the hand's rate does not show)"
+                 : tool ? " (a clock tool runs, whose rate this may be)"
+                        : "");
             return;
         }
         if (left.hoc)
@@ -384,6 +560,7 @@ namespace
         }
         const bool holding = g_clocksSet.load() && !g_hocOpen && !g_turnOwn;
         bool moved = false;
+        u32 had[clocks::kModules]{};   // what the system had put back, by clock; 0, nothing to set again
         for (Clock& clock : g_clocks)
         {
             u32 hz = 0;
@@ -405,15 +582,25 @@ namespace
             }
             const bool docked = horizon::Docked();
             const clocks::Held was = clock.held;
-            const bool again = clocks::Observe(clock.held, docked, hz);
+            if (clocks::Observe(clock.held, docked, hz)) had[&clock - g_clocks] = hz;
             moved |= clock.held.system[docked] != was.system[docked];
+        }
+        // clocks.txt first, the game's rates after it. The file names the mode
+        // a run the system ends is put back in, so it is written for the mode
+        // the console is in -- one whose own rate is news, or one the file
+        // does not name (clock_choice.h's Stale) -- before the game's rates
+        // are set again there: a run the system ends in between still has
+        // the system's own on those clocks. hoc-clk's file is of no mode.
+        if (!g_hocOpen && g_clocksSet.load() && clocks::Stale(g_left, horizon::Docked(), moved)) WriteLeft(Holding());
+        for (Clock& clock : g_clocks)
+        {
+            const u32 hz = had[&clock - g_clocks];
             // Given back meanwhile (RestoreClocks, on the way out): nothing more.
-            if (!again || !g_clocksSet.load()) continue;
+            if (!hz || !g_clocksSet.load()) continue;
             clkrstSetClockRate(&clock.session, clock.held.wanted);
             LOGI("clocks: the system had the %s at %.1f MHz; %.1f again", ClockName(clock), hz / 1e6,
                  clock.held.wanted / 1e6);
         }
-        if (moved && g_clocksSet.load()) WriteLeft(Holding());
     }
 
     void KeepClocks()
@@ -436,6 +623,20 @@ namespace
 void horizon::ApplyDefaults()
 {
     mkdir(home::At("cache"), 0777);
+    // The graphics level the player chose, if any (graphics_preset.h), is read
+    // here once and owns the rows below that are its; each default after it is
+    // the port's own for a row it does not own, which is how it was before
+    // there were levels. In a networked multiplayer program a level's Sight
+    // rows are not its (graphics_preset.h's Plan).
+#if defined(AW_TITLE_MP)
+    constexpr bool kMultiplayerProgram = true;
+#else
+    constexpr bool kMultiplayerProgram = false;
+#endif
+    const char* const online = std::getenv("MW2_PRESET_ONLINE");
+    const graphics_preset::Plan plan = graphics_preset::Resolve(
+        std::getenv("MW2_PRESET"), std::getenv("MW2_PRESET_TURN"), std::getenv("MW2_NETWORK"),
+        online && *online && std::strcmp(online, "0") != 0, kMultiplayerProgram);
     // Overwrite 0: a line in .env (settings::Load) is already set and wins.
     // The vertex shaders differ with the vertices' byte order and with where
     // they load their float constants from (below), and so do the driver's
@@ -466,8 +667,10 @@ void horizon::ApplyDefaults()
     setenv("MW2_ASYNC_PIPELINES", "1", 0);
     // The graphics chip is the limit in a level: the title's depth of field,
     // glow, veil, chromatic aberration and distortion are 13% of its frame
-    // (gpu/d3d_hooks.cpp). MW2_POST=full keeps them.
-    setenv("MW2_POST", "light", 0);
+    // (gpu/d3d_hooks.cpp). MW2_POST=full keeps them. A graphics level that owns
+    // the screen effects asks for them itself, and gives MW2_POST no default
+    // here, so an MW2_POST left in .env is the player's own word and decides.
+    if (!plan.Owns(graphics_preset::Cut::ScreenEffects)) setenv("MW2_POST", "light", 0);
     // The title's 2x and 4x surfaces at one sample, as on Android; every
     // figure in docs/switches.md was taken so. MW2_NO_MSAA=0 multisamples.
     setenv("MW2_NO_MSAA", "1", 0);
@@ -529,7 +732,15 @@ void horizon::ApplyDefaults()
         nwindowSetModeDimensions(nwindowGetDefault(), width, height, width, height);
     }
 #endif
-    if (std::strcmp(std::getenv("MW2_ADAPTIVE"), "0") != 0)
+    if (plan.Owns(graphics_preset::Cut::ModelDetail))
+    {
+        // The level's own number, whether the frame is adaptive or not; an
+        // MW2_LOD_BIAS left in .env is the more specific word and decides.
+        char bias[16];
+        std::snprintf(bias, sizeof bias, "%g", graphics_preset::DetailAt(plan.level));
+        setenv("MW2_LOD_BIAS", bias, 0);
+    }
+    else if (std::strcmp(std::getenv("MW2_ADAPTIVE"), "0") != 0)
         setenv("MW2_LOD_BIAS", "4", 0);
 #ifndef MW2_SWITCH2
     // What the graphics chip need not be asked for (gpu/draw_cuts.h): this
@@ -551,11 +762,12 @@ void horizon::ApplyDefaults()
         setenv("MW2_SCENE_FLOOR", floor, 0);
 #endif
     LOGI("switch: pipeline cache %s, shader cache %s, async pipelines %s, post effects %s, no MSAA %s, no shadow %s,"
-         " host-order vertices %s, adaptive %s, detail bias %s",
+         " host-order vertices %s, adaptive %s, detail bias %s, graphics level %s",
          std::getenv("MW2_PIPELINE_CACHE"), std::getenv("MW2_SHADER_CACHE"), std::getenv("MW2_ASYNC_PIPELINES"),
-         std::getenv("MW2_POST"), std::getenv("MW2_NO_MSAA"), std::getenv("MW2_NO_SHADOW"),
-         std::getenv("MW2_HOST_ORDER"), std::getenv("MW2_ADAPTIVE"),
-         std::getenv("MW2_LOD_BIAS") ? std::getenv("MW2_LOD_BIAS") : "1");
+         std::getenv("MW2_POST") ? std::getenv("MW2_POST") : "the level's", std::getenv("MW2_NO_MSAA"),
+         std::getenv("MW2_NO_SHADOW"), std::getenv("MW2_HOST_ORDER"), std::getenv("MW2_ADAPTIVE"),
+         std::getenv("MW2_LOD_BIAS") ? std::getenv("MW2_LOD_BIAS") : "1",
+         !plan.active ? "none (the port's own defaults)" : graphics_preset::Info(plan.level).key);
 }
 
 void horizon::SetClocks()
@@ -564,12 +776,14 @@ void horizon::SetClocks()
     return;
 #else
     // MW2_CLOCKS (clock_choice.h): the console's own unless the player chose
-    // Nintendo's highest ("max") or the overclock ("oc").
+    // Nintendo's highest ("max") or the overclock ("oc"). With the handheld
+    // boost ("gpu460") no clock is set either: the system is asked for its
+    // own configuration for the hand (AskHandheld).
     if (g_clkrst) return;
     const char* setting = std::getenv("MW2_CLOCKS");
     g_choice = clocks::Parse(setting);
     if (!clocks::Known(setting))
-        LOGW("clocks: MW2_CLOCKS=%s is not console, max or oc: the console's own clocks", setting);
+        LOGW("clocks: MW2_CLOCKS=%s is not console, gpu460, max or oc: the console's own clocks", setting);
     if (R_FAILED(clkrstInitialize()))
     {
         LOGW("clocks: clkrst is not available; the system's clocks stay");
@@ -631,6 +845,7 @@ void horizon::SetClocks()
                  " game's takes its place while it plays, and it comes back at exit",
                  g_hocBefore[clocks::kCpu] / 1e6, g_hocBefore[clocks::kGpu] / 1e6, g_hocBefore[clocks::kMemory] / 1e6);
     }
+    const bool boost = clocks::AsksHandheldBoost(setting) && AskHandheld();
     if (leave)
     {
         // Read, never set: sys-clk, Horizon-OC and the system keep them.
@@ -641,8 +856,13 @@ void horizon::SetClocks()
             at += std::snprintf(line + at, sizeof line - size_t(at), "%s%s %.1f", at ? ", " : "", ClockName(clock),
                                 clock.seen / 1e6);
         }
-        LOGI("clocks: the console's own, which the game does not change: %s MHz (%s)", line,
-             Docked() ? "docked" : "handheld");
+        if (boost)
+            LOGI("clocks: the handheld boost, the system's own configuration for the hand, with no clock set by the"
+                 " game: %s MHz (%s); the configuration before it comes back at exit", line,
+                 Docked() ? "docked" : "handheld");
+        else
+            LOGI("clocks: the console's own, which the game does not change: %s MHz (%s)", line,
+                 Docked() ? "docked" : "handheld");
     }
     else
     {
@@ -788,14 +1008,16 @@ namespace
     }
 }
 
-// First on every way out (crash_switch.cpp), before anything that may fail.
-// A turn or a check in flight on the pump's thread ends first, in
-// milliseconds; the wait has an end because the thread on its way out may be
-// the one that holds the clocks (a fault inside the check), and they are
-// given back all the same.
+// First on every way out (crash_switch.cpp), before anything that may fail:
+// the system's configuration for the hand as it was before the handheld
+// boost, then the clocks the game set. A turn or a check in flight on the
+// pump's thread ends first, in milliseconds; the wait has an end because the
+// thread on its way out may be the one that holds the clocks (a fault inside
+// the check), and they are given back all the same.
 void horizon::RestoreClocks()
 {
     const bool taken = TakeClocks(1000);
+    GiveHandheldBack();
     GiveClocksBack();
     if (taken) LeaveClocks();
 }

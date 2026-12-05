@@ -270,6 +270,27 @@ target_compile_definitions(ffmpeg_xma PRIVATE
 target_compile_options(ffmpeg_xma PRIVATE -w -std=gnu17 -fno-strict-aliasing -fomit-frame-pointer
     -Wno-error=incompatible-pointer-types)
 set_target_properties(ffmpeg_xma PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# What the Switch's build options ask of the decoder (switch/CMakeLists.txt,
+# 'how the runtime is compiled'; undefined, so skipped, in every other
+# build). The files are the ones the console's profile of a match names under
+# the sound's thread: the XMA frames' decoder and its channel transform
+# (wmaprodec.c, wma.c), the VLC reader, the inverse MDCT and the float and
+# fixed DSP the transform runs on.
+set(AW_NX_XMA_HOT_SOURCES
+    libavcodec/wmaprodec.c libavcodec/wma.c libavcodec/vlc.c
+    libavutil/tx.c libavutil/tx_float.c libavutil/float_dsp.c libavutil/fixed_dsp.c)
+foreach(source ${AW_NX_XMA_HOT_SOURCES})
+    if(AW_NX_RUNTIME_O3)
+        set_property(SOURCE "${FFMPEG_SRC}/${source}" APPEND PROPERTY COMPILE_OPTIONS -O3)
+    endif()
+    if(AW_NX_PGO_FLAGS)
+        set_property(SOURCE "${FFMPEG_SRC}/${source}" APPEND PROPERTY COMPILE_OPTIONS ${AW_NX_PGO_FLAGS})
+    endif()
+endforeach()
+if(AW_NX_RUNTIME_LTO)
+    target_compile_options(ffmpeg_xma PRIVATE -flto -fno-fat-lto-objects)
+endif()
 if(NOT WIN32 AND NOT ANDROID)
     target_link_libraries(ffmpeg_xma PUBLIC pthread m)
 elseif(ANDROID)

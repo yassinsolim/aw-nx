@@ -1,0 +1,37 @@
+# The dvars runtime/graphics_preset.h writes, then the two it reads, then the names the Black Ops II port's levels use
+# that Advanced Warfare does not have (the test holds the table off them).
+r_zfar
+sm_spotEnable
+r_dynamicSpotLightShadows
+sm_maxLightsWithShadows
+r_dlightLimit
+r_dof_enable
+r_dof_physical_enable
+r_glow_allowed
+r_veil
+r_chromaticAberration
+r_distortion
+r_postfx_enable
+fx_drawClouds
+fx_marks
+fx_marks_ents
+fx_marks_smodels
+r_texFilterMipBias
+ragdoll_max_simulating
+ragdoll_mp_limit
+cg_brass
+ai_corpseCount
+ai_corpseLimit
+# read, never written
+sm_enable
+sv_running
+# the Black Ops II port's, not in Advanced Warfare
+r_flame_allowed
+r_waterSheetingFX_allowed
+fx_marks_draw
+fx_marks_range
+sm_maxLights
+dynEnt_spawnedLimit
+r_lodScaleRigid
+r_lodScaleSkinned
+sv_cheats
