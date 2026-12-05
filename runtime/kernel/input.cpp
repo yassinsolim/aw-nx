@@ -21,6 +21,7 @@
 #include "../gpu/vulkan/presenter.h"
 #include "../menu_pointer.h"
 #include "../mouse_look.h"
+#include "../gyro.h"
 #include "../title.h"
 #include "../env.h"
 
@@ -562,6 +563,19 @@ namespace
             user = uint32_t(name.back() - '1') & 3;
             name.resize(name.size() - 2);
         }
+        // gyro<wx>/<wy>/<wz>[/<ax>/<ay>/<az>]: what the six-axis sensor reads for
+        // `held` seconds, the turn about its own axes in degrees a second and
+        // the direction gravity pulls in G (upright, (0, -1, 0), if left out).
+        // Not a press: gyro aiming's test feeder plays it (gyro.h).
+        if (name.compare(0, 4, "gyro") == 0)
+        {
+            float turn[3] = {}, pull[3] = { 0.0f, -1.0f, 0.0f };
+            const int got = std::sscanf(name.c_str(), "gyro%f/%f/%f/%f/%f/%f", &turn[0], &turn[1], &turn[2],
+                                        &pull[0], &pull[1], &pull[2]);
+            if (got == 3 || got == 6) gyro::AddTestReading(g_scriptStart, when, held, turn, pull);
+            else LOGW("input: \"%s\" is not gyro<x>/<y>/<z>[/<ax>/<ay>/<az>]", name.c_str());
+            return;
+        }
         const size_t before = g_script.size();
         int axis = -1; int16_t value = 0;
         float x = 0, y = 0;
@@ -749,6 +763,9 @@ PPC_FUNC(__imp__XamInputGetState)
                                     std::max(pad.rightTrigger, g_scriptTriggers[user & 3][1]) };
             if (user == 0)
             {
+                // The sights are up, or coming up, past the same dead zone as on
+                // Android: what gyro aiming "only while aiming" waits for.
+                gyro::NoteAiming(triggers[0] > 33);
                 // The same hand-off the desktop build makes: what the player did
                 // is seen first, then the autopilot may add to it.
                 player::SawPad(pad.buttons, triggers[1]);
@@ -892,6 +909,9 @@ PPC_FUNC(__imp__XamInputGetState)
             }
 #endif
 
+            // The left trigger, the sights, for gyro aiming (the mouse's right
+            // button has set it by now where there is a mouse).
+            gyro::NoteAiming(triggers[0] > 33);
             // What a person did, before the autopilot adds to it: a recorded
             // route keeps the presses (MW2_RECORD_PATH), and every shot is logged.
             player::SawPad(b, triggers[1]);

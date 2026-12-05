@@ -756,6 +756,9 @@ namespace
 {
     [[noreturn]] void EndProcess()
     {
+        // Whatever the way out, the six-axis sensor gyro aiming started is
+        // not left running (switch/gyro_switch.cpp).
+        horizon::input::StopGyro();
         // The process is a game's, taken over (hbloader on the Switch, kaiHEN
         // on the Switch 2). Ended without asking the system to close the
         // application, it was a crash to the HOME menu -- "The software was

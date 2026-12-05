@@ -194,6 +194,17 @@ add_executable(clock-choice-test
 target_include_directories(clock-choice-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME clock-choice COMMAND clock-choice-test)
 
+# ---- gyro aiming -------------------------------------------------------------
+# The Switch's six-axis sensor as a turn of the view (runtime/gyro_look.h): a
+# turn to the right in each style is a turn to the right, the settings, the
+# modes, the dead band and the drift of a console lying still, on a model of a
+# controller held in the hand. A console is not needed to say so; which way the
+# console's own axes point is not something this can test.
+add_executable(gyro-look-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/gyro_look_test.cpp")
+target_include_directories(gyro-look-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME gyro-look COMMAND gyro-look-test)
+
 # ---- the Switch's zone of large pieces --------------------------------------
 # Where the Switch's large allocations go (runtime/switch/heap_zone.h): from the
 # heap's end downwards in whole granules, a hole taking the next piece of its
@@ -268,6 +279,7 @@ if(WIN32)
     target_link_options(demonware-aw17-test PRIVATE -static)
     target_link_options(pipeline-cache-test PRIVATE -static)
     target_link_options(clock-choice-test PRIVATE -static)
+    target_link_options(gyro-look-test PRIVATE -static)
     target_link_options(heap-zone-test PRIVATE -static)
     target_link_options(stale-disconnect-test PRIVATE -static)
     target_link_options(warmup-floor-test PRIVATE -static)

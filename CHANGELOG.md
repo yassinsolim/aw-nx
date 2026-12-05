@@ -5,6 +5,24 @@ port's changes, which this fork shares its runtime with, are in
 [docs/CHANGELOG-android.md](docs/CHANGELOG-android.md) and in
 [aw-recomp](https://github.com/yassinsolim/aw-recomp/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+**Gyro aiming**, as the Android port has it: the six-axis sensor turns the view
+on top of the stick -- the console in handheld, a Pro Controller, or the right
+Joy-Con of a pair -- in the campaign and in both multiplayer programs. It is
+off to begin with. The launcher's Gyro aiming setting makes it Always, or Only
+while aiming (ZL held); Gyro sensitivity and Gyro left and right / up and down,
+which turn a direction round without touching the stick's own invert, go with
+it. A sight scales the turn by its zoom as it does the stick's. A console lying
+still does not creep: the sensor's drift at rest is learned and taken off, and
+a turn slower than a degree a second is held towards none.
+
+The directions of the sensor's axes are worked out from other people's drivers
+(the emulators', SDL's, Linux's), not yet seen on a console: if a turn goes the
+wrong way, reverse it with the row for it, and see
+[docs/switches.md](docs/switches.md) (`MW2_GYRO_LOG`) to report what the
+console reads.
+
 ## 0.3.1
 
 Steadier: no "Lost connection to host" as the next match loads, no closing at a

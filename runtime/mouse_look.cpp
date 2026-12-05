@@ -30,6 +30,12 @@
 // swipe turned the view by a different angle each time. Their turn is scaled
 // by the sight's zoom alone: how far a swipe turns is the app's setting, not
 // the Sensitivity option the title has for its stick.
+//
+// On the Switch the same hook turns the view for the gyroscope of the console
+// in handheld, of a Joy-Con pair's right Joy-Con and of a Pro Controller
+// (gyro.h, switch/gyro_switch.cpp), in the three Advanced Warfare programs,
+// on the same terms as on Android: the angle is the setting's, scaled by the
+// sight's zoom alone.
 
 #include <ppc_recomp_shared.h>
 #include "title.h"
@@ -42,7 +48,7 @@
 #include <mutex>
 #include <utility>
 
-#if defined(T_AimAssist_UpdateInput) && (defined(_WIN32) || defined(MW2_ANDROID))
+#if defined(T_AimAssist_UpdateInput) && (defined(_WIN32) || defined(MW2_ANDROID) || defined(MW2_SWITCH))
 
 namespace
 {

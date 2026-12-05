@@ -120,6 +120,11 @@ namespace horizon
         bool Poll(uint32_t user, Pad& out);
         bool Connected(uint32_t user);
         void Rumble(uint32_t user, uint16_t low, uint16_t high);
+        // The six-axis sensor, read for gyro aiming (gyro.h) by a thread of
+        // its own: started with the input, only when MW2_GYRO is on, and stopped
+        // on every way out so the system is not left running a sensor nobody reads.
+        void StartGyro();
+        void StopGyro();
     }
 
     // The calling thread runs above every other of the game's: the sound's

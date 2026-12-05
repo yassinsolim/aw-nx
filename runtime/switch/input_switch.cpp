@@ -39,6 +39,7 @@ namespace
         padInitialize(&g_pads[1], HidNpadIdType_No2);
         padInitialize(&g_pads[2], HidNpadIdType_No3);
         padInitialize(&g_pads[3], HidNpadIdType_No4);
+        horizon::input::StartGyro();
     }
 
     uint16_t Buttons(u64 held)

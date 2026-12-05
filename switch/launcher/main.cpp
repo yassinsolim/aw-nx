@@ -440,6 +440,30 @@ namespace
                   "back. Xbox positions: the button where the Xbox's is, B to confirm.",
                   { { "", "Switch letters" }, { "positions", "Xbox positions" } }, "" },
 #endif
+#if !defined(__SWITCH2__)
+                // The six-axis sensor of the console in handheld, a Pro Controller, or a
+                // Joy-Con pair's right Joy-Con (runtime/gyro.h); the Switch 2's is not read.
+                { "MW2_GYRO", "Gyro aiming",
+                  "Turning the console, the Pro Controller or the right Joy-Con turns the view, on top of the "
+                  "stick: left and right as a compass needle turns, up and down by tipping the top edge towards "
+                  "you or away. Only while aiming: for as long as ZL is held. If a turn goes the wrong way, "
+                  "reverse it with the two Gyro rows below.",
+                  { { "", "Off" }, { "1", "Always" }, { "aim", "Only while aiming (ZL)" } }, "" },
+                { "MW2_GYRO_SENSITIVITY", "Gyro sensitivity",
+                  "How far the view turns for a turn of the controller. 1: the same angle at the hip, and the "
+                  "sights scale it down as they do the stick. 0.25 is the slowest, 4 the fastest.",
+                  { { "0.25", "0.25" }, { "0.5", "0.5" }, { "0.75", "0.75" }, { "1", "1 (turn for turn)" },
+                    { "1.5", "1.5" }, { "2", "2" }, { "3", "3" }, { "4", "4" } },
+                  "1" },
+                { "MW2_GYRO_INVERT_X", "Gyro left and right",
+                  "Reversed if turning the controller to the right turns the view to the left. The stick's own "
+                  "invert is not touched.",
+                  { { "", "As they are" }, { "1", "Reversed" } }, "" },
+                { "MW2_GYRO_INVERT_Y", "Gyro up and down",
+                  "Reversed if tipping the top edge towards you looks down instead of up. The stick's own "
+                  "invert is not touched.",
+                  { { "", "As they are" }, { "1", "Reversed" } }, "" },
+#endif
                 { "MW2_FPS_LIMIT", "Frame rate limit",
                   "30 is steadier where a level is too much for the console at 60.",
                   { { "60", "60 frames a second" }, { "30", "30 frames a second" } }, "60" },

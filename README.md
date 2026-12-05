@@ -438,6 +438,7 @@ The online builder's workflow is kept in `switch/builder/` and published as
 | `MW2_SCENE_SHARE=<percent>` | | a fixed smaller 3D scene, HUD and text stay sharp |
 | `MW2_FPS_LIMIT=30` | 60 | an even 30 fps |
 | `MW2_FOV=<degrees>` | | multiplayer's field of view (the launcher's setting) |
+| `MW2_GYRO=off\|always\|aim` | off | gyro aiming, as the Android port has it: the sensor of the console in handheld, of a Pro Controller or of a Joy-Con pair's right Joy-Con turns the view on top of the stick, always or only while ZL is held (the launcher's Gyro settings; `MW2_GYRO_SENSITIVITY`, `MW2_GYRO_INVERT_X` and `MW2_GYRO_INVERT_Y` go with it, [docs/switches.md](docs/switches.md)) |
 | `MW2_CLOCKS=console\|max\|oc` | unset: the console's own | the launcher's Clocks setting ([Clocks](#clocks)). Unset, `console` or `0` (or anything else): the game changes no clock. `max`: Nintendo's highest, CPU 1785 / GPU 921.6 / memory 1600 MHz. `oc`: CPU 1963.5 / GPU 1075.2 / memory 1600 asked of Horizon-OC's hoc-clk, Nintendo's highest without it. Versions 0.1.0 to 0.3.0 overclocked when it was unset. The console's own are put back at exit |
 | `MW2_CPU_MHZ`, `MW2_GPU_MHZ`, `MW2_EMC_MHZ` | | with `max` or `oc` only: a rate of one's own for one clock |
 | `MW2_LOG_FILE=sdmc:/aw-nx/aw.log` | set by the launcher's Log | the runtime's log |

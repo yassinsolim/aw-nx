@@ -2,6 +2,7 @@
 #include "tests/fake_guest.h"
 #include "runtime/console.h"
 #include "runtime/console_queue.h"
+#include "runtime/gyro.h"
 #include "runtime/online/service.h"
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +19,11 @@ namespace online { void Frame() {} }
 namespace console { void Pump(PPCContext&, unsigned char*) {} }
 // No sign-in question on screen: every press goes to the title.
 namespace signin { bool Input(uint32_t, uint16_t) { return false; } }
+// No sensor here: a script's gyro entry is read for its syntax and not played.
+namespace gyro
+{
+    void AddTestReading(std::chrono::steady_clock::time_point, double, double, const float[3], const float[3]) {}
+}
 
 int main(int argc, char** argv)
 {
