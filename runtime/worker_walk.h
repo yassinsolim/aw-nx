@@ -77,7 +77,8 @@ namespace worker_walk
 
     // What a walk does where the hint names another's type after a pass that found nothing.
     enum class Poll : uint8_t { Spin, Yield, Sleep, Return };
-    // Looks a Yield or a Sleep may make before the walk stops waiting for the hint (about a millisecond).
+    // Looks a Yield or a Sleep may make before the walk stops waiting for the hint. How long that is, the
+    // scheduler says: a yield that gives the core to a ready thread lasts as long as that thread runs.
     constexpr uint32_t kPollBudget = 64;
 
     inline const char* Name(Poll poll)
