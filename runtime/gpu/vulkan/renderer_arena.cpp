@@ -698,6 +698,7 @@ namespace vk::renderer::detail
         if (out.vertexFloats == UINT32_MAX) return out;
         out.pixelFloats = WritePixelConstants(r, ConstantsNeeded(pixelProgram));
         if (out.pixelFloats == UINT32_MAX) return out;
+        if constexpr (diag::kOn) NoteConstantTrace(r, ConstantsNeeded(pixelProgram));
         if (g.drawRecord)
             NoteConstantWindows(r, ConstantsNeeded(program), ConstantsNeeded(pixelProgram));
 

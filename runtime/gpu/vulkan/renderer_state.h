@@ -820,6 +820,7 @@ namespace vk::renderer::detail
         uint64_t vertexConstants = 0, pixelConstants = 0, fetchConstants = 0;
         uint64_t vertexData = 0, indices = 0;
         uint32_t textureFirst = 0, textureCount = 0;   // into the frame's textures
+        uint32_t constantFirst = 0, constantWords = 0;  // into the frame's pixelFloats, when kept
         const char* skipped = nullptr;                 // why it was not drawn
     };
     struct DrawTexture
@@ -837,6 +838,7 @@ namespace vk::renderer::detail
     void NoteDrawTexture(uint32_t slot, const gpu::TextureFetch& fetch, uint64_t id, bool resolved);
     void NoteVertexWindow(const uint8_t* bytes, size_t size);
     void NoteConstantWindows(const gpu::RegisterFile& r, uint32_t vertexNeeded, uint32_t pixelNeeded);
+    void NoteConstantTrace(const gpu::RegisterFile& r, uint32_t pixelNeeded);
     void NoteIndices(const uint8_t* bytes, size_t size);
     // The frame whose picture carries this renderer frame number is done.
     void EndFrameDraws(uint64_t frame, bool worldDrawn);

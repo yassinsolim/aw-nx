@@ -45,6 +45,10 @@ namespace vk::renderer::detail
     const ShaderList& OnlyShaders()  { static const ShaderList l("MW2_ONLY_SHADER"); return l; }
     const ShaderList& SkipShaders()  { static const ShaderList l("MW2_SKIP_SHADER"); return l; }
     const ShaderList& TracedShaders() { static const ShaderList l("MW2_TRACE_SHADER_VERTS"); return l; }
+    // MW2_FLASH_CONSTANTS=<hex>[,<hex>]: the draws of these shaders also have their pixel float
+    // constants written (pcv=) into the flash hunt's draw list, so a light that flickers can be read
+    // as numbers and not as a changed hash.
+    const ShaderList& ConstantShaders() { static const ShaderList l("MW2_FLASH_CONSTANTS"); return l; }
 
     // The frame the traces start at. The draws before the menu are start-up,
     // which is not what a frame looks like.
@@ -472,6 +476,7 @@ namespace vk::renderer::detail
         bool world = false;
         std::vector<DrawRecord> draws;
         std::vector<DrawTexture> textures;
+        std::vector<uint32_t> pixelFloats;    // the pixel float windows of the shaders MW2_FLASH_CONSTANTS names
         std::vector<uint64_t> lateRestages;   // re-staged after the frame's draws were recorded
     };
     struct DrawLog
@@ -558,6 +563,12 @@ namespace vk::renderer::detail
                 std::fprintf(out, " t%u=%c:%08x:%u:%ux%u:%llx:v%u", x.slot,
                              x.resolved ? 'R' : 'T', x.address, x.format, x.width, x.height,
                              (unsigned long long)x.id, x.version);
+            }
+            if (d.constantWords)
+            {
+                std::fprintf(out, " pcv=");
+                for (uint32_t w = 0; w < d.constantWords; w++)
+                    std::fprintf(out, w ? ",%x" : "%x", f.pixelFloats[d.constantFirst + w]);
             }
             if (d.skipped) std::fprintf(out, " SKIPPED=\"%s\"", d.skipped);
             std::fprintf(out, "\n");
@@ -789,14 +800,16 @@ namespace vk::renderer::detail
             if (LoneFrameKept()) vk::renderer::FlashSeen("MW2_FLASH_LONE");
         }
         // MW2_FLASH_MARK_AT=<seconds>: a mark nobody pressed, to test the
-        // recorder in a run with no one watching.
+        // recorder in a run with no one watching; MW2_FLASH_MARK_EVERY=<seconds> marks again
+        // that often after it, for a flicker that has to be caught in both of its states.
         static const double markAt = diag::Real("MW2_FLASH_MARK_AT", 0.0);
+        static const double markEvery = diag::Real("MW2_FLASH_MARK_EVERY", 0.0);
         static const auto started = std::chrono::steady_clock::now();
-        static bool marked = false;
-        if (markAt > 0 && !marked &&
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count() >= markAt)
+        static double nextMark = markAt;
+        const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        if (markAt > 0 && elapsed >= nextMark)
         {
-            marked = true;
+            nextMark = markEvery > 0 ? elapsed + markEvery : 1e300;
             vk::renderer::FlashSeen("MW2_FLASH_MARK_AT");
         }
         WriteFlashes();
@@ -865,6 +878,46 @@ namespace vk::renderer::detail
         if (!g.drawRecord) return;
         g.drawRecord->vertexConstants = WindowHash(r, gpu::SQ_VS_CONST, vertexNeeded);
         g.drawRecord->pixelConstants = WindowHash(r, gpu::SQ_PS_CONST, pixelNeeded);
+        static const bool everything = diag::Flag("MW2_FLASH_CONSTANTS_ALL");
+        if (everything || ConstantShaders().Names(g.drawRecord->vertexShader, g.drawRecord->pixelShader))
+        {
+            const gpu::ConstantWindow window{ r[gpu::SQ_PS_CONST] };
+            const uint32_t base = std::min(window.Base(), 256u);
+            const uint32_t first = gpu::kConstantBaseAlu + base * 4;
+            const uint32_t words = std::min(pixelNeeded, 512u - base) * 4;
+            std::vector<uint32_t>& all = g_drawLog.open.pixelFloats;
+            g.drawRecord->constantFirst = uint32_t(all.size());
+            g.drawRecord->constantWords = words;
+            all.insert(all.end(), &r.values[first], &r.values[first] + words);
+        }
+    }
+
+    // MW2_TRACE_CONSTANT=<n>: one log line a frame saying how many draws have a pixel constant c<n>.x that is not
+    // light-sized (<= 1, up to 10 thousand, up to half a million, more), with no frame read back. A flash hunt's
+    // readbacks change the timing a flicker may depend on; this does not.
+    void NoteConstantTrace(const gpu::RegisterFile& r, uint32_t pixelNeeded)
+    {
+        static const uint32_t n = uint32_t(diag::Number("MW2_TRACE_CONSTANT"));
+        if (!n || pixelNeeded <= n) return;
+        static uint64_t frame = ~0ull;
+        static uint32_t bucket[4]{};
+        static float most = 0;
+        if (g.frames != frame)
+        {
+            if (frame != ~0ull)
+                LOGI("constant c%u.x: frame %llu: <= 1: %u, <= 1e4: %u, <= 5e5: %u, more: %u, largest %.6g", n,
+                     (unsigned long long)frame, bucket[0], bucket[1], bucket[2], bucket[3], most);
+            frame = g.frames;
+            std::fill(bucket, bucket + 4, 0u);
+            most = 0;
+        }
+        const gpu::ConstantWindow window{ r[gpu::SQ_PS_CONST] };
+        const uint32_t base = std::min(window.Base(), 256u);
+        uint32_t bits = r.values[gpu::kConstantBaseAlu + (base + n) * 4];
+        float v;
+        std::memcpy(&v, &bits, 4);
+        bucket[v <= 1.0f ? 0 : v <= 1e4f ? 1 : v <= 5e5f ? 2 : 3]++;
+        most = std::max(most, v);
     }
 
     void NoteIndices(const uint8_t* bytes, size_t size)
