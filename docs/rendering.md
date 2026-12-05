@@ -746,6 +746,11 @@ a second ([android.md](android.md#the-campaigns-slow-places-24-november-2026)).
 
 ### The title's scene draws into its frame, at the scene's size
 
+**Design only (5 December 2026): none of it is in the code yet.** The key,
+`post_scene.h`, `renderer_postscene.cpp` and the turn named below do not
+exist on this branch. The table is what was traced; everything from "The
+design" on is what is to be built, and has run nowhere.
+
 `MW2_POST_SCENE=1` (`runtime/gpu/vulkan/post_scene.h`, the rule;
 `renderer_postscene.cpp`; off unless asked for). The scene drawn smaller
 leaves the frame's surface alone, and the title's last scene draws go into
@@ -769,12 +774,12 @@ by its EDRAM tile and pitch; a copy by the address its resolve goes to.
 | the scene: depth alone, then colour, then the effects | tile 98, pitch 1040, the title's 2x drawn 1x: 1024x600, of which the part drawn (594x348 at 58%) | its own copies below |
 | resolves of the scene: its depth, its colour twice (before the effects that read it, and after them) | the copies at `1A2D0000` (depth) and `1A530000` (colour), 1024x600: the part stretched over the rectangle, unfiltered for depth and linearly for colour | the part |
 | the luminance | tile 2046, pitch 80, one float, 16x16; resolved to `192CF000` / `192BF000` in turn, which the processor reads for the exposure | the scene's colour copy |
-| the depth of field's and the bloom's small buffers, four passes | tile 0, pitch 320: 256x150, each resolved (256x152) to `192D8000` or `19308000` | the scene's colour and depth copies, then each other |
+| four passes into small buffers, the composite's two small inputs (what they are for was not established; the first reads the depth, as a depth of field's would) | tile 0, pitch 320: 256x150, each resolved (256x152) to `192D8000` or `19308000` | the scene's colour and depth copies, then each other |
 | **the composite**, one quad, pixel shader `04FC97AECEF5E82C`, no blend | the frame's surface, 1280x720 | the scene's colour copy, both small buffers, the depth copy, a 256x1 colour table |
 | the bloom's own three passes | tile 0, pitch 320: 256x150, resolved to `19308000` | the scene's colour copy, then `19308000` |
 | **the bloom's add**, one quad, pixel shader `F7A2A0B29B2A2B7E`, blend source x (1 - destination) + destination | the frame's surface, 1280x720 | `19308000`, 256x150 |
 | under a menu or a dialog: three blur passes more, then **the scene blurred behind the menu**, one quad, pixel shader `A028A95164007D47`, blended by alpha | 256x150 to `19308000`; then the frame's surface, 1280x720 | the scene's colour copy; then `19308000` and the colour table |
-| the interface: 3 draws in play, 26 under the checkpoint's dialog (vertex shader `DDDDA4131334846D`, pixel shader `B6821E5A1D3F6D33`), blended | the frame's surface, 1280x720 | the title's own textures |
+| the interface: 2 draws in play, 27 under the checkpoint's dialog (vertex shader `DDDDA4131334846D`, pixel shader `B6821E5A1D3F6D33`), blended | the frame's surface, 1280x720 | the title's own textures |
 | the frame's resolve, then the swap | the front buffer's copy (`18A78000` / `18E18000` in turn), 1280x720; the port copies that into the presented image through the display's colour table | the frame's surface |
 
 `F7A2A0B29B2A2B7E` is the bloom's add: it samples the 256x150 buffer the
