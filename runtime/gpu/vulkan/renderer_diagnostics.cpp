@@ -1002,10 +1002,7 @@ namespace vk::renderer::detail
         Primitives& p = g_primitives;
         if (!p.firstFrame) p.firstFrame = g.worldFrames;
         p.lastFrame = g.worldFrames;
-        const uint32_t triangles = topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ? corners / 3
-                                 : topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP ||
-                                   topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN ? (corners > 2 ? corners - 2 : 0)
-                                 : 0;
+        const uint32_t triangles = TrianglesOf(topology, corners);
         VkCullModeFlags cull = 0;
         VkFrontFace front{};
         FacesFor(modeCntl, cull, front);

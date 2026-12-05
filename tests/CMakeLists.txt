@@ -284,6 +284,29 @@ if(Threads_FOUND)
 endif()
 add_test(NAME nvk-frame COMMAND nvk-frame-test)
 
+# ---- the pass timer's split of a pass at its colour write mask -----------------
+# MW2_TIME_PASSES (renderer_passtime.cpp, compiled as the Switch compiles it)
+# over a graphics chip that is a clock: with the key unset nothing is asked of
+# the driver and nothing said; with it a frame has the timestamps it had and one
+# more where the draws' colour write mask changes inside an instance, the
+# pass's own row is the whole as before, and the parts -- depth alone, colour
+# -- are rows of their own with their time, draws and triangles.
+add_executable(pass-split-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/pass_split_test.cpp"
+    "${MW2_RUNTIME}/gpu/vulkan/renderer_passtime.cpp")
+target_include_directories(pass-split-test PRIVATE "${MW2_RUNTIME}")
+if(TARGET Vulkan::Headers)
+    target_link_libraries(pass-split-test PRIVATE Vulkan::Headers)
+elseif(TARGET Vulkan::Vulkan)
+    target_include_directories(pass-split-test PRIVATE
+        $<TARGET_PROPERTY:Vulkan::Vulkan,INTERFACE_INCLUDE_DIRECTORIES>)
+endif()
+target_compile_definitions(pass-split-test PRIVATE MW2_HAVE_VULKAN=1 MW2_SWITCH=1)
+if(Threads_FOUND)
+    target_link_libraries(pass-split-test PRIVATE Threads::Threads)
+endif()
+add_test(NAME pass-split COMMAND pass-split-test)
+
 # ---- the title's reads, and the image packs' re-reads paced ----------------
 # What the reads of a run come to by kind of file and by thread, how much of
 # them was read before (the ranges of a file are checked against a bit a
@@ -391,6 +414,7 @@ if(WIN32)
     target_link_options(warmup-list-test PRIVATE -static)
     target_link_options(nvk-switch-test PRIVATE -static)
     target_link_options(nvk-frame-test PRIVATE -static)
+    target_link_options(pass-split-test PRIVATE -static)
     target_link_options(read-pace-test PRIVATE -static)
     target_link_options(graphics-preset-test PRIVATE -static)
     target_link_options(worker-walk-test PRIVATE -static)

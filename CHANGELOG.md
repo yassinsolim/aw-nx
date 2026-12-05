@@ -283,6 +283,17 @@ port's changes, which this fork shares its runtime with, are in
   21 of 21`); with any other row chosen the whole list is drawn, as before.
   Built for the Switch; not yet seen on a console's screen.
 
+- **`MW2_TIME_PASSES` tells a pass's depth from its colour.** The campaign's
+  scene is one rendering instance, its depth drawn alone and then its colour
+  (a third of its triangles are for depth alone), and the pass timer gave the
+  two as one figure: 26 to 27 ms of the Switch's chip a frame at Induction's
+  first checkpoint, whatever the scene's size. A timestamp is now written
+  where the draws' colour write mask changes inside an instance, and each such
+  pass has a row of its own after the table: depth alone and colour, each
+  with its ms, draws and triangles a frame. The table's rows are as they
+  were; without the key nothing is written or asked of the driver
+  (`tests/pass_split_test.cpp`). No console has run it yet.
+
 ## 0.3.1
 
 Steadier: no "Lost connection to host" as the next match loads, no closing at a

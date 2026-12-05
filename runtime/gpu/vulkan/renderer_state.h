@@ -1318,6 +1318,14 @@ namespace vk::renderer::detail
     // that reaches the recorder; reported at the end of the run.
     void NoteVertexWeight(uint64_t vertexHash, const shader::Translation& program, uint32_t vertices);
     void ReportVertexWeight();
+    // The triangles of a draw of `corners` indices; none for points and lines.
+    inline uint32_t TrianglesOf(VkPrimitiveTopology topology, uint32_t corners)
+    {
+        return topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ? corners / 3
+             : topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP ||
+               topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN ? (corners > 2 ? corners - 2 : 0)
+             : 0;
+    }
     // MW2_COUNT_PRIMITIVES=1: one draw that reached the recorder. `corners`
     // is its index count; `pixelStateChanged`, that its record's alpha test
     // or pixel texture handles are not those of the draw before.
@@ -1437,8 +1445,12 @@ namespace vk::renderer::detail
     void PassTimesBetween();
     // What came since the last mark, by a name of its own (printf's format).
     void PassTimesMark(const char* format, ...);
-    // A draw of the pass open: whether the hardware tests its depth after its
-    // pixel shader (it may discard and the draw writes depth or stencil), and
-    // whether it does only for the alpha test's discard with the test off.
-    void PassTimesNoteDraw(bool lateZ, bool lateForAlphaTestOff);
+    // A draw of the pass open, before its command is queued: whether the
+    // hardware tests its depth after its pixel shader (it may discard and the
+    // draw writes depth or stencil), whether it does only for the alpha test's
+    // discard with the test off, and whether it writes colour at all. Where
+    // that last changes inside an instance a timestamp is written, and the
+    // pass's time, draws and triangles are told by part: depth alone, colour.
+    void PassTimesNoteDraw(bool lateZ, bool lateForAlphaTestOff, bool writesColour, VkPrimitiveTopology topology,
+                           uint32_t corners);
 }

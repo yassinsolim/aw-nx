@@ -1422,7 +1422,8 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
                            ((program.colourMask & 1) || program.kills || program.writesDepth || program.writesMemory);
         const bool alphaTestOn = control.AlphaTest() && control.AlphaFunc() != 7;
         PassTimesNoteDraw(lateZ, lateZ && !alphaTestOn && !control.AlphaToMask() && !program.kills &&
-                                     !program.writesDepth && !program.writesMemory);
+                                     !program.writesDepth && !program.writesMemory,
+                          key.colourMask != 0, topology, op.count);
     }
     // MW2_DRAW_REFUSE=<n>, a test in a diagnostics build: one draw in n finds
     // no memory here, with its state noted as set and its command not yet
