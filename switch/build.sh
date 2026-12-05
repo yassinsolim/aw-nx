@@ -11,7 +11,7 @@
 #   JOBS=<n>                parallel compiles (default 2; the recompiled sources are large)
 #   NVK_SDK=<folder>        a ready NVK SDK (lib/libvulkan.a, include/vulkan), such as the
 #                           one switch/setup.sh downloads; step 2 is then skipped
-#   DIRECT=1 LTO=1 PGO=generate|use FP_EXACT=0
+#   DIRECT=1 LTO=1 PGO=generate|use FP_EXACT=0 FP_AS_WRITTEN=1
 #                           how the recompiled code is built (switch/build_ppc.sh). A
 #                           program built with any of them is in a folder of its own,
 #                           out/switch-<title>-direct-lto and the like, so that

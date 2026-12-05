@@ -139,6 +139,10 @@ port's changes, which this fork shares its runtime with, are in
   a helper that leaves a NaN as it is (`switch/ppc/guest_fp.h`, written in
   by `tools/direct_calls.py --fp-exact`; `FP_EXACT=0` builds the code as it
   was). Every port built with this recompiler has the same code.
+  `FP_AS_WRITTEN=1` compiles the recompiled code with `-frounding-math` as
+  well: the title sets the rounding and the flush-to-zero mode as it goes,
+  and each operation is then compiled where and as it is written. Off
+  unless asked.
 
 ## 0.3.1
 

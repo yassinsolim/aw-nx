@@ -15,6 +15,9 @@
 # And one thing on unless asked otherwise (FP_EXACT=0):
 #   -DAW_NX_FP_EXACT=OFF      the negated multiply-adds as the recompiler
 #                             wrote them: the build before 5 December 2026
+# And one off unless asked (FP_AS_WRITTEN=1):
+#   -DAW_NX_FP_AS_WRITTEN=ON  -frounding-math: each floating-point operation
+#                             compiled where and as it is written
 cmake_minimum_required(VERSION 3.20)
 project(aw_nx_ppc C CXX)
 set(CMAKE_CXX_STANDARD 20)
@@ -79,6 +82,15 @@ option(AW_NX_DIRECT_CALLS "Calls between the recompiled functions nothing hooks 
 # --fp-exact). OFF is the code as it was built before, for a console to
 # compare.
 option(AW_NX_FP_EXACT "The negated multiply-adds leave a NaN as the console does" ON)
+# Each floating-point operation where and as it is written. The title sets
+# the rounding and the flush-to-zero mode as it goes (ctx.fpscr, by an msr),
+# and a compiler told nothing assumes they never change: it may move an
+# operation across the change, and it rewrites what has the same value for
+# every number and another NaN. -frounding-math has clang keep each operation
+# as the source has it. Off unless asked: it costs instructions (1 to 4% in
+# the two functions measured), and the helper above is what the two cases
+# found needed.
+option(AW_NX_FP_AS_WRITTEN "The recompiled code's floating-point operations compiled where and as written (-frounding-math)" OFF)
 if(AW_NX_DIRECT_CALLS OR AW_NX_FP_EXACT)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
@@ -130,6 +142,9 @@ function(aw_nx_ppc_settings target)
     # hardware-register stores go through the XMA hook.
     target_compile_options(${target} PRIVATE -w -fwrapv
         -include "${AW_ROOT}/runtime/mmio_hook.h")
+    if(AW_NX_FP_AS_WRITTEN)
+        target_compile_options(${target} PRIVATE -frounding-math)
+    endif()
 endfunction()
 
 # ---- across the files (ThinLTO) ---------------------------------------------
