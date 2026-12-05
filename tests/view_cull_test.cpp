@@ -10,10 +10,20 @@
 //           predicate or relative addressing is refused
 //   rows    the cull's rows give the evaluator's x, y and w at every vertex to
 //           within the cull's own bound
+//   slice   the rows by the instructions the position hears of alone are the
+//           whole program's, to the byte
+//   key     changing any one constant or boolean changes the rows only if it
+//           changes the key; one position code in two programs has one key
+//           and one set of rows
 //   out     a run of vertices the evaluator puts beyond one plane, by twice the
-//           bound, is left out, every vertex of it looked at
+//           bound, is left out, every vertex of it looked at, and says its
+//           box; a box is never said to be beyond a plane that a vertex in
+//           it is not beyond, and the box of one vertex says what the vertex
+//           does
 //   kept    the same run with one vertex inside every plane is kept, the scan
-//           stopping at that vertex
+//           stopping at that vertex, and the vertices the scan names show it
+//           in view again; two vertices beyond planes of their own keep a run
+//           across the view
 //   window  the lowest and the highest vertex a list of indices names, 16 and
 //           32 bits wide, every length up to 70 and one of 3,000; a list with
 //           the restart index in it has none
@@ -144,7 +154,9 @@ int main(int argc, char** argv)
         }
     }
 
-    int usable = 0, refused = 0, rows = 0, out = 0, kept = 0;
+    int usable = 0, refused = 0, rows = 0, out = 0, kept = 0, across = 0, boxes = 0;
+    struct Made { std::string name; gpu::view_cull::Key key; gpu::view_cull::Map map; };
+    std::vector<Made> made;
     for (const Case& c : cases)
     {
         const gpu::view_cull::ProgramPtr program = gpu::view_cull::Analyse(c.words.data(), c.words.size());
@@ -174,6 +186,55 @@ int main(int argc, char** argv)
             continue;
         }
 
+        // slice: the rows by the position's instructions alone are the rows
+        // by the whole program, to the byte.
+        gpu::view_cull::Map whole;
+        Check(gpu::view_cull::MapForWhole(*program, &c.constants[0][0], c.booleans, whole) &&
+              std::memcmp(&whole, &map, sizeof map) == 0, c.name,
+              "the rows by the position's instructions alone are not the whole program's");
+
+        // key: a constant or a boolean changed changes the rows only if it
+        // changes the key (each of the 256 constants, the first 64 booleans).
+        gpu::view_cull::Key key;
+        if (!gpu::view_cull::KeyFor(*program, &c.constants[0][0], c.booleans, key))
+            Check(false, c.name, "no key");
+        else
+        {
+            made.push_back({ c.name, key, map });
+            const auto same = [&](const gpu::view_cull::Key& other) {
+                return other.slice == key.slice && other.count == key.count &&
+                       std::memcmp(other.words, key.words, key.count * 4) == 0;
+            };
+            static float constants[256][4];
+            uint32_t booleans[8];
+            std::memcpy(constants, c.constants, sizeof constants);
+            std::memcpy(booleans, c.booleans, sizeof booleans);
+            bool sound = true;
+            int changed = 0;
+            const auto ask = [&] {
+                gpu::view_cull::Key other;
+                gpu::view_cull::Map rowsNow;
+                const bool keyed = gpu::view_cull::KeyFor(*program, &constants[0][0], booleans, other);
+                const bool mapped = gpu::view_cull::MapForWhole(*program, &constants[0][0], booleans, rowsNow);
+                if (keyed && same(other)) sound = sound && mapped && std::memcmp(&rowsNow, &map, sizeof map) == 0;
+                else changed++;
+            };
+            for (int reg = 0; reg < 256; reg++)
+            {
+                for (float& value : constants[reg]) value = value * 1.25f + 0.75f;
+                ask();
+                std::memcpy(constants[reg], c.constants[reg], sizeof constants[reg]);
+            }
+            for (int bit = 0; bit < 64; bit++)
+            {
+                booleans[bit / 32] ^= 1u << (bit % 32);
+                ask();
+                booleans[bit / 32] ^= 1u << (bit % 32);
+            }
+            Check(sound, c.name, "a constant or a boolean the key does not hold changes the rows");
+            Check(changed >= 3 && changed <= 40, c.name, "the key holds none of the constants, or most of them");
+        }
+
         // rows: every vertex's position within the bound, and the bound a
         // small share of what it bounds.
         const size_t stride = size_t(element.stride) * 4, at = size_t(element.offset) * 4;
@@ -199,6 +260,22 @@ int main(int argc, char** argv)
         Check(tight, c.name, "a bound too wide to leave anything out by");
         rows++;
 
+        // The planes each vertex is beyond; a box of that one vertex says
+        // the same.
+        std::vector<uint32_t> planes(c.vertices.size());
+        bool point = true;
+        for (size_t v = 0; v < c.vertices.size(); v++)
+        {
+            float e[4] = {};
+            gpu::view_cull::Decode(element, c.vertices[v].bytes.data() + at, c.endian, e);
+            planes[v] = gpu::view_cull::Beyond(map, element.count, e);
+            gpu::view_cull::Box one{};
+            for (uint32_t i = 0; i < element.count; i++) one.low[i] = one.high[i] = e[i];
+            point = point && gpu::view_cull::BoxBeyond(map, element.count, one) == planes[v];
+            boxes += planes[v] != 0;
+        }
+        Check(point, c.name, "the box of one vertex is not beyond the planes the vertex is");
+
         // out and kept, a plane at a time.
         int inside = -1;
         for (size_t v = 0; v < c.vertices.size() && inside < 0; v++)
@@ -212,6 +289,7 @@ int main(int argc, char** argv)
         for (int plane = 0; plane < 5; plane++)
         {
             std::vector<uint8_t> run;
+            std::vector<size_t> members;
             uint32_t count = 0;
             for (size_t v = 0; v < c.vertices.size(); v++)
             {
@@ -219,30 +297,98 @@ int main(int argc, char** argv)
                 Sides(c.vertices[v].x, c.vertices[v].y, c.vertices[v].w, side);
                 if (side[plane] <= 2.0 * bound[v]) continue;
                 run.insert(run.end(), c.vertices[v].bytes.begin(), c.vertices[v].bytes.end());
+                members.push_back(v);
                 count++;
             }
             if (count < 2) continue;
-            uint32_t scanned = 0;
-            Check(gpu::view_cull::AllOutside(map, element, run.data() + at, count, c.endian, scanned) && scanned == count,
-                  c.name, "a run beyond one plane is not left out");
+            gpu::view_cull::Found found;
+            Check(gpu::view_cull::AllOutside(map, element, run.data() + at, count, c.endian, found) &&
+                  found.scanned == count, c.name, "a run beyond one plane is not left out");
+            // Its box is the run's, and no vertex of the run is this side
+            // of a plane the box is said to be beyond.
+            gpu::view_cull::Box box{};
+            for (uint32_t n = 0; n < count; n++)
+            {
+                float e[4] = {};
+                gpu::view_cull::Decode(element, run.data() + at + n * stride, c.endian, e);
+                for (uint32_t i = 0; i < element.count; i++)
+                {
+                    box.low[i] = !n || e[i] < box.low[i] ? e[i] : box.low[i];
+                    box.high[i] = !n || e[i] > box.high[i] ? e[i] : box.high[i];
+                }
+            }
+            Check(found.boxed && std::memcmp(found.box.low, box.low, element.count * 4) == 0 &&
+                  std::memcmp(found.box.high, box.high, element.count * 4) == 0, c.name,
+                  "a run left out does not say its box");
+            const uint32_t beyondBox = gpu::view_cull::BoxBeyond(map, element.count, box);
+            bool holds = true;
+            for (const size_t v : members) holds = holds && (planes[v] & beyondBox) == beyondBox;
+            Check(holds, c.name, "a box is said to be beyond a plane that a vertex in it is not beyond");
             out++;
             if (inside < 0) continue;
-            // The vertex inside put in the run's middle: the scan stops there.
+            // The vertex inside put in the run's middle: the scan stops
+            // there, and the vertices it names show the run in view.
             const uint32_t place = count / 2;
             run.insert(run.begin() + ptrdiff_t(place * stride), c.vertices[size_t(inside)].bytes.begin(),
                        c.vertices[size_t(inside)].bytes.end());
-            Check(!gpu::view_cull::AllOutside(map, element, run.data() + at, count + 1, c.endian, scanned) &&
-                  scanned == place + 1, c.name, "a run with a vertex inside every plane is left out");
+            Check(!gpu::view_cull::AllOutside(map, element, run.data() + at, count + 1, c.endian, found) &&
+                  found.scanned == place + 1, c.name, "a run with a vertex inside every plane is left out");
+            uint32_t beyond = 31;
+            bool ordered = found.witnessCount >= 1 && found.witnessCount <= 5;
+            for (uint32_t i = 0; i < found.witnessCount && ordered; i++)
+            {
+                ordered = found.witnesses[i] < found.scanned && (!i || found.witnesses[i] > found.witnesses[i - 1]);
+                float e[4] = {};
+                gpu::view_cull::Decode(element, run.data() + at + found.witnesses[i] * stride, c.endian, e);
+                beyond &= gpu::view_cull::Beyond(map, element.count, e);
+            }
+            Check(ordered && !beyond, c.name, "the vertices a kept run names do not show it in view");
             kept++;
+        }
+        // Two vertices beyond planes of their own and none in common: a run
+        // across the view, kept by the two of them.
+        for (size_t a = 0; a < c.vertices.size(); a++)
+        {
+            size_t b = a + 1;
+            while (b < c.vertices.size() && !(planes[a] && planes[b] && !(planes[a] & planes[b]))) b++;
+            if (b >= c.vertices.size()) continue;
+            std::vector<uint8_t> run = c.vertices[a].bytes;
+            run.insert(run.end(), c.vertices[b].bytes.begin(), c.vertices[b].bytes.end());
+            gpu::view_cull::Found found;
+            Check(!gpu::view_cull::AllOutside(map, element, run.data() + at, 2, c.endian, found) && found.scanned == 2 &&
+                  found.witnessCount == 2 && found.witnesses[0] == 0 && found.witnesses[1] == 1, c.name,
+                  "a run across the view is not kept by its two vertices");
+            across++;
+            break;
         }
         uint32_t scanned = 1;
         Check(!gpu::view_cull::AllOutside(map, element, c.vertices[0].bytes.data() + at, 0, c.endian, scanned) && !scanned,
               c.name, "no vertices at all are left out");
     }
 
+    // One position code in two programs: the same key, the same rows.
+    {
+        const Made* pair[2] = {};
+        for (const Made& m : made)
+        {
+            if (m.name == "pair0") pair[0] = &m;
+            if (m.name == "pair1") pair[1] = &m;
+        }
+        Check(pair[0] && pair[1] && pair[0]->key.slice == pair[1]->key.slice && pair[0]->key.count == pair[1]->key.count &&
+              std::memcmp(pair[0]->key.words, pair[1]->key.words, pair[0]->key.count * 4) == 0, "the pair",
+              "one position code in two programs has two keys");
+        Check(pair[0] && pair[1] && std::memcmp(&pair[0]->map, &pair[1]->map, sizeof pair[0]->map) == 0, "the pair",
+              "one position code in two programs has two sets of rows");
+        bool apart = true;
+        for (const Made& m : made)
+            if (pair[0] && &m != pair[0] && &m != pair[1]) apart = apart && m.key.slice != pair[0]->key.slice;
+        Check(apart, "the pair", "another program's position code has the pair's number");
+    }
+
     // The margin: with rows that hand the element through (x, y and w its
     // three floats) and a bound of a half, two vertices beyond a plane by 0.6
-    // are left out, and the same two with one beyond it by only 0.4 are kept.
+    // are left out, and the same two with one beyond it by only 0.4 are kept;
+    // the box from 0.6 to 7 beyond a plane is beyond it, the box from 0.4 not.
     {
         gpu::view_cull::Element element;
         element.slot = 95; element.stride = 3; element.offset = 0; element.format = 57;
@@ -257,7 +403,7 @@ int main(int argc, char** argv)
             out[1] = plane == 2 ? -1.0f - d : plane == 3 ? 1.0f + d : 0.0f;
             out[2] = plane == 4 ? -d : 1.0f;
         };
-        bool outs = true, keeps = true;
+        bool outs = true, keeps = true, boxOuts = true, boxKeeps = true;
         for (int plane = 0; plane < 5; plane++)
         {
             float run[3][3];
@@ -269,9 +415,22 @@ int main(int argc, char** argv)
                    scanned == 3;
             beyond(plane, 0.4f, run[2]);
             keeps = keeps && !gpu::view_cull::AllOutside(map, element, reinterpret_cast<const uint8_t*>(run), 3, 0, scanned);
+            // (Not `far` and `near`: a Windows header may have them as words of its own.)
+            gpu::view_cull::Box beyondBox{}, closeBox{};
+            for (uint32_t i = 0; i < 3; i++)
+            {
+                beyondBox.low[i] = std::fmin(run[0][i], run[1][i]);
+                beyondBox.high[i] = std::fmax(run[0][i], run[1][i]);
+                closeBox.low[i] = std::fmin(run[2][i], run[1][i]);
+                closeBox.high[i] = std::fmax(run[2][i], run[1][i]);
+            }
+            boxOuts = boxOuts && ((gpu::view_cull::BoxBeyond(map, 3, beyondBox) >> plane) & 1) != 0;
+            boxKeeps = boxKeeps && ((gpu::view_cull::BoxBeyond(map, 3, closeBox) >> plane) & 1) == 0;
         }
         Check(outs, "the margin", "vertices beyond a plane by more than the bound are not left out");
         Check(keeps, "the margin", "a vertex beyond a plane by less than the bound is left out");
+        Check(boxOuts, "the margin", "a box beyond a plane by more than the bound is not said to be");
+        Check(boxKeeps, "the margin", "a box that comes within the bound of a plane is said to be beyond it");
     }
 
     // The window a draw's indices name: lists of every length up to 70 and
@@ -313,9 +472,10 @@ int main(int argc, char** argv)
     }
 
     // The file holds what it is said to.
-    Check(usable >= 16 && refused >= 12 && rows >= 16 && out >= 30 && kept >= 10, "the vectors",
-          "fewer programs, runs left out or runs kept than the file is made with");
+    Check(usable >= 19 && refused >= 12 && rows >= 19 && out >= 30 && kept >= 10 && across >= 10 && boxes >= 200,
+          "the vectors", "fewer programs, runs left out or runs kept than the file is made with");
     std::printf("view-cull-test: %d programs taken and %d refused; rows of %d checked at every vertex; %d runs left out,"
-                " %d kept; %d checks, %d failed\n", usable, refused, rows, out, kept, g_checks, g_failed);
+                " %d kept, %d across the view; %d vertices beyond a plane by their own box; %d checks, %d failed\n",
+                usable, refused, rows, out, kept, across, boxes, g_checks, g_failed);
     return g_failed ? 1 : 0;
 }
