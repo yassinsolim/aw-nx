@@ -248,6 +248,24 @@ if(WIN32)
 endif()
 add_test(NAME native-lzx COMMAND native-lzx-test)
 
+# ---- the decoded XMA frames kept ----------------------------------------------
+# The cache of runtime/apu/xma_frame_cache.h: the hash and key of a frame, the
+# four-way sets and their eviction, and the rule that makes a served frame the
+# decoder's -- the frames the decoder was spared are given to it before the next
+# it decodes -- on decoders made in the test (one that looks back as far as the
+# key does, one that looks back further, which `verify` must catch). No FFmpeg:
+# the real decoder is the console's run 2 of CONSOLE-AB.md.
+add_executable(xma-cache-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/xma_cache_test.cpp")
+target_include_directories(xma-cache-test PRIVATE "${MW2_RUNTIME}")
+if(Threads_FOUND)
+    target_link_libraries(xma-cache-test PRIVATE Threads::Threads)
+endif()
+if(WIN32)
+    target_link_options(xma-cache-test PRIVATE -static)
+endif()
+add_test(NAME xma-cache COMMAND xma-cache-test)
+
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
