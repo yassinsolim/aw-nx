@@ -7,6 +7,20 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **Worker2's walk of the job queues, made natively: `MW2_WORKER_WALK`**
+  (Advanced Warfare, all three executables). The console's profile has
+  `sub_8227E5A0` (the engine's Worker2 loop) at 19.6% of that thread's samples:
+  the thread takes two of the 35 command types and goes round its walk at once,
+  finding nothing, whenever the shared hint word names another type, until
+  another worker has run it. `MW2_WORKER_WALK=off|verify|on` (the checked phase of
+  `native_check.h`, copied from branch `nx-stream`) counts and times the title's
+  own, holds a native walk against it, or runs the native one, with a `_TURN`
+  to alternate them in one run; `MW2_WORKER_WALK_POLL` chooses what replaces
+  going round (yield, the default, spin, sleep, return). Off, as it was. Not
+  yet run on a console: the walk is held to the title's own on 40,000 states
+  and under real threads (`tests/worker_walk_test.cpp`: each command run once,
+  Worker2 only its types, none left). The waits' design follows
+  bo2-360-nx's (AlvaroEPena/bo2-360-nx, GPL-3.0; THIRD_PARTY.md).
 - **Frame rate at the console's own clocks: what a frame waits for, and what
   was cut**. What a match with six bots waits for
   depends on its map. Retreat waits for the graphics chip in four of its

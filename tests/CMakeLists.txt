@@ -214,6 +214,19 @@ add_executable(stale-disconnect-test
 target_include_directories(stale-disconnect-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME stale-disconnect COMMAND stale-disconnect-test)
 
+# ---- Worker2's walk of the job queues ----------------------------------------
+# The native walk (runtime/worker_walk.h) against the title's own, instruction
+# for instruction: on 40,000 states of the queues with a script that plays the
+# other threads, with the polls that replace the title's going round, and with
+# real threads -- the title's other two workers, three that push -- for the
+# invariants: each command run once, Worker2 only its own types, none left.
+find_package(Threads REQUIRED)
+add_executable(worker-walk-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/worker_walk_test.cpp")
+target_include_directories(worker-walk-test PRIVATE "${MW2_RUNTIME}")
+target_link_libraries(worker-walk-test PRIVATE Threads::Threads)
+add_test(NAME worker-walk COMMAND worker-walk-test)
+
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
@@ -234,4 +247,5 @@ if(WIN32)
     target_link_options(clock-choice-test PRIVATE -static)
     target_link_options(heap-zone-test PRIVATE -static)
     target_link_options(stale-disconnect-test PRIVATE -static)
+    target_link_options(worker-walk-test PRIVATE -static)
 endif()

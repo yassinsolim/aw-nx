@@ -132,6 +132,23 @@ its `ndk-sysroot` is the NDK's sysroot repackaged, and its clang expects
 Termux's own folder and a dozen shared libraries with versioned names, which
 Android does not unpack from a package.
 
+## bo2-360-nx (the job system's waits)
+
+`runtime/worker_walk.h` follows the approach of
+[AlvaroEPena/bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx) (commit dd18996,
+GPL-3.0, the licence of this repository) to the same fault in Black Ops II's job
+system, `app/src/bo2zm_waits.cpp`: its workers' wait and the loops that help
+while they wait are made to sleep or yield where the game spun, "nothing of the
+game is skipped, only its spinning is replaced", each sleep bounded so that a
+change that is missed costs a bounded wait, and the game's own function runs
+after it and decides. No code is taken: Advanced Warfare's job system is another
+(35 command types, one hint word, three workers on one event), and the walk is
+written from its recompiled code.
+
+`runtime/native_check.h` and `runtime/log_line.h` are copied unchanged from branch
+`nx-stream` of this repository (the checked phase of a native routine); the
+integration takes one copy.
+
 ## Game data
 
 None. Modern Warfare 3 and its executables are Activision's; the player
