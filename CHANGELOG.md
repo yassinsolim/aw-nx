@@ -7,6 +7,24 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **A draw wholly outside the view is not made (`MW2_VIEW_CULL=1`, off unless
+  set)**. Advanced Warfare culls an object by its box and then draws every
+  surface of an object it keeps; on the Switch a triangle costs its vertices
+  whether it is seen or not. A draw of 128 triangles or more whose every
+  vertex lies beyond one plane of the view is left out, by the draw's own
+  vertex program and constants, so the picture is the one it was
+  ([docs/rendering.md](docs/rendering.md), "A draw wholly outside the view";
+  `tests/view_cull_test.cpp`, 676 checks). On a console, the campaign, one
+  launch with the key in turn: Induction's first checkpoint, the scene's pass
+  29.94 to 21.10 ms and 22.9 to 28.0 frames a second (the scene alone), the
+  renderer's thread 18.7 to 19.1 ms; Recovery 34.5 to 35.0. In the
+  multiplayer it has run on a PC only (title update 17, Retreat, six bots):
+  33 draws and 22,000 of about 177,000 triangles a frame left out, and 200
+  recorded frames replayed three times are byte for byte the same pictures
+  with the key unset and with it in every form (on, every draw asked afresh,
+  nothing kept, every buffer watched), where leaving one vertex program's
+  draws out changes 599 of the 600. With it come three diagnostics that run
+  only when asked for: `MW2_DUMP_DRAWS`, `MW2_TRACE_LOD`, `MW2_TRACE_LIGHTS`.
 - **A dvar's value in the log (`MW2_DVAR_LOG=<name>,<name>...`, nothing when
   unset)**. Advanced Warfare's executables have no `Com_Printf`: a dvar's name
   at the console answers nothing, and `MW2_ENGINE_LOG` has nothing to show
