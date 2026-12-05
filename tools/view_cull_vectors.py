@@ -12,7 +12,8 @@ values, an absolute value, a fraction, two elements, a predicate, relative addre
 run by the evaluator, in 32-bit arithmetic as a chip's, for vertices drawn at random, and the file holds the
 program, its constants, the vertices as a console holds them and the position the evaluator gave each.
 tests/view_cull_test.cpp reads it: the cull's rows have to give those positions to within its own bound, a run of
-vertices the evaluator puts beyond one plane has to be left out, and a run with one vertex inside has to be kept.
+vertices the evaluator puts beyond one plane has to be left out, and a run with one vertex inside has to be kept;
+`pair0` and `pair1` are one position code in two programs and have to come to the same key and the same rows.
 
 The file is this script's output for its fixed seed: `python tools/view_cull_vectors.py | diff - tests/data/view_cull.vectors`.
 """
@@ -292,6 +293,28 @@ def main():
                alu(vector=("max", "o3.xyzw", "r9.xyzw", "r9.xyzw"), export=True)],
               position_by("r4.xyzw", 0)]
     case("streams", blocks, (95, 6, 0, 38, True, True), 2, constants)
+
+    # The same position code in two programs (a pass's depth-alone program and its colour one): the second fetches
+    # another element and has arithmetic of its own, with constants of its own, that the position never hears of.
+    place, clip = camera()
+    constants = rows_of(clip, 0)
+    constants.update(rows_of(place, 4))
+    placed, clipped = position_by("r1.xyzw", 4, "r5"), position_by("r5.xyzw", 0)     # a block holds six at most
+    case("pair0", [[fetch("r1.xyz1", 95, 6, 0, 57)], placed, clipped], (95, 6, 0, 57, True, True), 2, constants)
+    constants[60] = [0.5, 0.25, 2.0, 1.0]
+    constants[61] = [0.1, 0.2, 0.3, 0.4]
+    case("pair1", [[fetch("r1.xyz1", 95, 6, 0, 57), fetch("r2.xyzw", 95, 6, 3, 6, False, False, mini=True)], placed,
+                   clipped + [alu(vector=("mul", "r8.xyzw", "r2.xyzw", "c60.xyzw")),
+                              alu(vector=("max", "o3.xyzw", "r8.xyzw", "c61.xyzw"), export=True)]],
+         (95, 6, 0, 57, True, True), 2, constants)
+
+    # The position in an element read at the address of a fetch in the block before it, of which nothing else is
+    # needed.
+    place, clip = camera()
+    constants = rows_of(clip @ place, 0)
+    case("address", [[fetch("r2.xyzw", 95, 6, 3, 6, False, False)],
+                     [fetch("r1.xyz1", 95, 6, 0, 57, mini=True)] + position_by("r1.xyzw", 0)],
+         (95, 6, 0, 57, True, True), 2, constants)
 
     # Scalar steps: a component made by a product with a constant and a sum, and a constant's reciprocal.
     place, clip = camera()

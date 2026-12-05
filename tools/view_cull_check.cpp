@@ -8,7 +8,13 @@
 //
 // A line a draw: its number, vertex program, whether the program can be culled
 // by (or why not), the element its position is affine in, the verdict, the
-// vertices scanned, and the position's rows and rounding bound for the draw.
+// vertices scanned, the position's rows and rounding bound for the draw, then
+// whether the box of its window alone says it is out, how many vertices showed
+// a kept draw in view, the number of its rows' key and a number for the rows
+// themselves (the same for two draws whose rows are the same bytes). On stderr, each
+// program's slice at first sight, and at the end what must be none: draws
+// whose rows by the slice are not the rows by the whole program, draws the box
+// leaves out that the vertices keep, kept draws whose witnesses do not say so.
 #include "../runtime/gpu/view_cull.h"
 
 #include <cstdio>
@@ -60,6 +66,7 @@ int main(int argc, char** argv)
         return 2;
     }
     std::map<uint64_t, gpu::view_cull::ProgramPtr> programs;
+    uint32_t asked = 0, sliceDiffers = 0, boxWrong = 0, witnessWrong = 0, boxOut = 0, out = 0, unkeyed = 0;
     size_t at = 32;
     while (at + 4 <= data.size())
     {
@@ -105,12 +112,28 @@ int main(int argc, char** argv)
                 words[i] = __builtin_bswap32(words[i]);
             }
             found = programs.emplace(vs, gpu::view_cull::Analyse(words.data(), words.size())).first;
+            const gpu::view_cull::Program& fresh = *found->second;
+            if (gpu::view_cull::Usable(fresh))
+            {
+                uint32_t needed = 0, all = 0;
+                gpu::view_cull::SliceOf(fresh, needed, all);
+                const uint8_t* registers = nullptr;
+                const uint32_t read = gpu::view_cull::ConstantsRead(fresh, registers);
+                gpu::view_cull::Key key;
+                const bool keyed = gpu::view_cull::KeyFor(fresh, constants, booleans, key);
+                std::fprintf(stderr, "program %016llX: slice %016llX, %u of %u instructions, constants", (unsigned long long)vs,
+                             (unsigned long long)(keyed ? key.slice : 0), needed, all);
+                for (uint32_t i = 0; i < read; i++) std::fprintf(stderr, " c%u", registers[i]);
+                std::fprintf(stderr, "%s%s\n", gpu::view_cull::ReadsBooleans(fresh) ? ", booleans" : "",
+                             keyed ? "" : " (too many for a key)");
+            }
         }
         const gpu::view_cull::Program& program = *found->second;
         const gpu::view_cull::Element& element = gpu::view_cull::ElementOf(program);
         const char* state = gpu::view_cull::Refused(program);
-        bool culled = false, mapped = false;
-        uint32_t scanned = 0;
+        bool culled = false, mapped = false, boxed = false;
+        uint32_t scanned = 0, witnesses = 0;
+        uint64_t slice = 0;
         gpu::view_cull::Map map{};
         if (!state[0])
         {
@@ -127,8 +150,59 @@ int main(int argc, char** argv)
                     mapped = gpu::view_cull::MapFor(program, constants, booleans, map);
                     if (!mapped) break;
                     state = "ok";
-                    culled = gpu::view_cull::AllOutside(map, element, data.data() + w.bytes + (from - w.first) * 4,
-                                                        highest - lowest + 1, w.endian, scanned);
+                    asked++;
+                    gpu::view_cull::Map whole{};
+                    if (!gpu::view_cull::MapForWhole(program, constants, booleans, whole) ||
+                        std::memcmp(&whole, &map, sizeof map) != 0)
+                        sliceDiffers++;
+                    gpu::view_cull::Key key;
+                    if (gpu::view_cull::KeyFor(program, constants, booleans, key))
+                    {
+                        // The key's own number: its slice and what it reads.
+                        slice = key.slice;
+                        for (uint32_t i = 0; i < key.count; i++) slice = (slice ^ key.words[i]) * 0x100000001B3ull;
+                    }
+                    else unkeyed++;
+                    const uint8_t* first = data.data() + w.bytes + (from - w.first) * 4;
+                    const uint32_t vertices = highest - lowest + 1;
+                    gpu::view_cull::Found found;
+                    culled = gpu::view_cull::AllOutside(map, element, first, vertices, w.endian, found);
+                    scanned = found.scanned;
+                    out += culled;
+                    // The box of the whole window, whatever the scan said.
+                    gpu::view_cull::Box box;
+                    bool numbers = true;
+                    for (uint32_t v = 0; v < vertices; v++)
+                    {
+                        float e[4];
+                        gpu::view_cull::Decode(element, first + size_t(v) * element.stride * 4, w.endian, e);
+                        for (uint32_t i = 0; i < element.count; i++)
+                        {
+                            numbers = numbers && e[i] - e[i] == 0.0f;
+                            box.low[i] = !v || e[i] < box.low[i] ? e[i] : box.low[i];
+                            box.high[i] = !v || e[i] > box.high[i] ? e[i] : box.high[i];
+                        }
+                    }
+                    boxed = numbers && gpu::view_cull::BoxBeyond(map, element.count, box) != 0;
+                    boxOut += boxed;
+                    if (boxed && !culled) boxWrong++;
+                    // A run left out says its box, and it is the window's.
+                    if (culled && numbers &&
+                        !(found.boxed && std::memcmp(found.box.low, box.low, element.count * 4) == 0 &&
+                          std::memcmp(found.box.high, box.high, element.count * 4) == 0))
+                        boxWrong++;
+                    if (!culled)
+                    {
+                        witnesses = found.witnessCount;
+                        uint32_t beyond = 31;
+                        for (uint32_t i = 0; i < found.witnessCount; i++)
+                        {
+                            float e[4];
+                            gpu::view_cull::Decode(element, first + size_t(found.witnesses[i]) * element.stride * 4, w.endian, e);
+                            beyond &= gpu::view_cull::Beyond(map, element.count, e);
+                        }
+                        if (beyond || !found.witnessCount) witnessWrong++;
+                    }
                     break;
                 }
         }
@@ -137,7 +211,15 @@ int main(int argc, char** argv)
                     int(element.isInteger), element.count, int(culled), scanned);
         for (const float* row : { map.x, map.y, map.w, map.bound })
             for (uint32_t i = 0; i < 5; i++) std::printf("\t%.9g", mapped ? double(row[i]) : 0.0);
-        std::printf("\n");
+        uint64_t content = 0xCBF29CE484222325ull;
+        if (mapped)
+            for (size_t i = 0; i < sizeof map; i++)
+                content = (content ^ reinterpret_cast<const uint8_t*>(&map)[i]) * 0x100000001B3ull;
+        std::printf("\t%d\t%u\t%016llX\t%016llX\n", int(boxed), witnesses, (unsigned long long)slice,
+                    (unsigned long long)(mapped ? content : 0));
     }
-    return 0;
+    std::fprintf(stderr, "%u draws asked: %u out, %u of them by their window's box alone; %u without a key; rows by the slice"
+                 " differ from the whole program's in %u, the box wrong in %u, the witnesses in %u\n", asked, out, boxOut,
+                 unkeyed, sliceDiffers, boxWrong, witnessWrong);
+    return sliceDiffers || boxWrong || witnessWrong ? 1 : 0;
 }

@@ -27,9 +27,14 @@ namespace gpu::view_cull
         const char* refused = "";
         Element element;
         // An exec block: `count` instructions from `first`; a conditional one
-        // runs when boolean constant `boolean` is `wanted`.
-        struct Block { bool conditional = false, wanted = false; uint32_t boolean = 0, first = 0, count = 0; };
-        struct Step { uint32_t w0 = 0, w1 = 0, w2 = 0; bool fetch = false; };
+        // runs when boolean constant `boolean` is `wanted`. `needed`: the
+        // position hears of it (Slice).
+        struct Block
+        {
+            bool conditional = false, wanted = false, needed = false;
+            uint32_t boolean = 0, first = 0, count = 0;
+        };
+        struct Step { uint32_t w0 = 0, w1 = 0, w2 = 0; bool fetch = false, needed = false; };
         std::vector<Block> blocks;
         std::vector<Step> steps;
         // A temporary's place among the ones the program names.
@@ -37,8 +42,17 @@ namespace gpu::view_cull
         uint32_t temps = 0;
         // What a chip's arithmetic may differ by, as a share of the
         // magnitudes summed: a rounding an operation, eight operations an
-        // instruction, twice over.
+        // instruction the position hears of, twice over. Never for fewer
+        // than sixteen instructions: two slices that do the same sums, one
+        // of them with a move more, then have the same bound, and so the
+        // same rows to the byte.
         double bound = 0.0;
+        // The position's slice: a number for its instructions and the
+        // element, the constants they read in ascending order, and the
+        // booleans its blocks ask.
+        uint64_t slice = 0;
+        std::vector<uint8_t> constantsRead;
+        uint32_t booleansRead[8]{};
     };
 
     void ProgramDeleter::operator()(Program* program) const { delete program; }
@@ -276,11 +290,13 @@ namespace gpu::view_cull
         }
 
         // The program, an instruction at a time. `booleans` null: every
-        // conditional block, as one that may or may not run. Returns why the
+        // conditional block, as one that may or may not run. `sliced`: only
+        // the instructions the position hears of (Program::Step::needed),
+        // which gives the position what all of them give it. Returns why the
         // program cannot be followed, or null with the position's components.
         template<class D>
         const char* Walk(const Program& p, const Element* element, const uint32_t* booleans, D& d,
-                         typename D::T position[4])
+                         typename D::T position[4], bool sliced = false)
         {
             using T = typename D::T;
             T previous = d.literal(0.0);
@@ -290,6 +306,7 @@ namespace gpu::view_cull
             bool haveAddress = false;
             for (const Program::Block& block : p.blocks)
             {
+                if (sliced && !block.needed) continue;
                 bool maybe = false;
                 if (block.conditional)
                 {
@@ -303,17 +320,20 @@ namespace gpu::view_cull
                 for (uint32_t n = 0; n < block.count; n++)
                 {
                     const Program::Step& step = p.steps[block.first + n];
+                    const bool skipped = sliced && !step.needed;
                     if (step.fetch)
                     {
                         const Fetch f{ step.w0, step.w1, step.w2 };
-                        T* const to = d.temp(f.DestRegister());
                         if (f.Opcode() != FetchOpcode::VertexFetch)
                         {
+                            if (skipped) continue;
+                            T* const to = d.temp(f.DestRegister());
                             for (uint32_t c = 0; c < 4; c++) put(to[c], d.unknown(), false);
                             continue;
                         }
                         if (!f.MustBeOne()) return "a vertex fetch that is not one";
                         if (f.IsPredicated()) return "a predicate";
+                        // The address is the last whole fetch's, needed or not.
                         if (!f.IsMiniFetch())
                         {
                             slot = f.VertexFetchSlot();
@@ -321,6 +341,8 @@ namespace gpu::view_cull
                             haveAddress = true;
                         }
                         if (!haveAddress) return "a fetch with no address";
+                        if (skipped) continue;
+                        T* const to = d.temp(f.DestRegister());
                         Layout layout{};
                         const bool known = LayoutOf(f.VertexFormat(), layout);
                         const bool is = element && known && Is(*element, slot, stride, f);
@@ -336,6 +358,7 @@ namespace gpu::view_cull
                         continue;
                     }
 
+                    if (skipped) continue;
                     const Alu op{ step.w0, step.w1, step.w2 };
                     if (op.IsPredicated()) return "a predicate";
                     T vector[4];
@@ -511,6 +534,160 @@ namespace gpu::view_cull
             return nullptr;
         }
 
+        // Which instructions the position's x, y and w hear of: the ones that
+        // write a register component, or the scalar an instruction hands the
+        // next, that a needed one after them reads. Backwards over the
+        // program; nothing is ever taken off the list of what is read but
+        // that scalar, at an instruction that always sets it -- so the list
+        // may hold more than the least it could, never less. Then forwards:
+        // the blocks that have to be gone through, a number for it all, the
+        // constants and the booleans it reads, and the bound.
+        void Slice(Program& p)
+        {
+            uint8_t live[64] = {};
+            bool livePrevious = false;
+            bool constants[256] = {};
+            const auto read = [&](const Alu& op, uint32_t i, uint32_t components) {
+                const Source s = SourceOf(op, i);
+                uint32_t from = 0;
+                for (uint32_t c = 0; c < 4; c++)
+                    if ((components >> c) & 1) from |= 1u << op.SwizzledComponent(s.swizzle, c);
+                if (s.temp) live[s.reg & 63] |= uint8_t(from);
+                else constants[s.reg & 255] = true;
+            };
+            for (size_t b = p.blocks.size(); b-- > 0;)
+            {
+                const Program::Block& block = p.blocks[b];
+                for (uint32_t n = block.count; n-- > 0;)
+                {
+                    Program::Step& step = p.steps[block.first + n];
+                    if (step.fetch)
+                    {
+                        const Fetch f{ step.w0, step.w1, step.w2 };
+                        uint32_t writes = 0;
+                        if (f.Opcode() != FetchOpcode::VertexFetch) writes = 15;
+                        else
+                            for (uint32_t c = 0; c < 4; c++)
+                                if (f.DestComponent(c) < 6) writes |= 1u << c;
+                        step.needed = (live[f.DestRegister() & 63] & writes) != 0;
+                        continue;
+                    }
+                    const Alu op{ step.w0, step.w1, step.w2 };
+                    const ScalarOpcode code = op.Scalar();
+                    const bool retained = code == ScalarOpcode::RetainPrev;
+                    uint32_t vector = 0;        // the vector result's components that are read
+                    bool scalar = false;
+                    if (!op.IsExport())
+                    {
+                        vector = op.VectorWriteMask() & live[op.VectorDest() & 63];
+                        scalar = (op.ScalarWriteMask() & live[op.ScalarDest() & 63]) != 0;
+                    }
+                    else if (op.VectorDest() == kExportPosition)
+                    {
+                        constexpr uint32_t kAsked = 0xB;    // x, y and w
+                        vector = op.VectorResultMask() & kAsked;
+                        scalar = (op.ScalarResultMask() & kAsked) != 0;
+                    }
+                    if (!retained)
+                    {
+                        // It sets the scalar the next instruction may take.
+                        if (livePrevious) scalar = true;
+                        if (!block.conditional) livePrevious = false;
+                    }
+                    if (vector)
+                    {
+                        const VectorOpcode v = op.Vector();
+                        switch (v)
+                        {
+                        case VectorOpcode::Dp4: read(op, 1, 15); read(op, 2, 15); break;
+                        case VectorOpcode::Dp3: read(op, 1, 7); read(op, 2, 7); break;
+                        case VectorOpcode::Dp2Add: read(op, 1, 3); read(op, 2, 3); read(op, 3, 1); break;
+                        case VectorOpcode::Max4: read(op, 1, 15); break;
+                        default:
+                            for (uint32_t i = 1; i <= VectorOperandCount(v); i++) read(op, i, vector);
+                            break;
+                        }
+                    }
+                    if (scalar && retained) livePrevious = true;
+                    else if (scalar)
+                    {
+                        if (code >= ScalarOpcode::Mulsc0 && code <= ScalarOpcode::Subsc1)
+                        {
+                            constants[op.SourceRegister(3) & 255] = true;
+                            live[op.ScalarConstantFormTemp() & 63] |=
+                                uint8_t(1u << op.SwizzledComponent(op.SourceSwizzle(3), 0));
+                        }
+                        else read(op, 3, 8 | (VectorOperandCount(op.Vector()) == 3 ? 4 : 1));
+                        if (code == ScalarOpcode::AddsPrev || code == ScalarOpcode::SubsPrev ||
+                            code == ScalarOpcode::MulsPrev || code == ScalarOpcode::MulsPrev2)
+                            livePrevious = true;
+                    }
+                    step.needed = vector || scalar;
+                }
+            }
+
+            uint32_t arithmetic = 0, slot = 0, stride = 0;
+            ptrdiff_t addressBlock = -1;
+            std::vector<uint32_t> resolved(p.steps.size(), 0);
+            for (size_t b = 0; b < p.blocks.size(); b++)
+            {
+                Program::Block& block = p.blocks[b];
+                for (uint32_t n = 0; n < block.count; n++)
+                {
+                    const Program::Step& step = p.steps[block.first + n];
+                    if (step.fetch)
+                    {
+                        const Fetch f{ step.w0, step.w1, step.w2 };
+                        if (f.Opcode() == FetchOpcode::VertexFetch)
+                        {
+                            if (!f.IsMiniFetch())
+                            {
+                                slot = f.VertexFetchSlot();
+                                stride = f.Stride();
+                                addressBlock = ptrdiff_t(b);
+                            }
+                            // A mini fetch reads at the last whole fetch's
+                            // address: that fetch's block is gone through
+                            // for it, though nothing of it may be needed.
+                            else if (step.needed && addressBlock >= 0)
+                                p.blocks[size_t(addressBlock)].needed = true;
+                            resolved[block.first + n] = slot | stride << 8 | 1u << 31;
+                        }
+                    }
+                    if (!step.needed) continue;
+                    block.needed = true;
+                    if (!step.fetch) arithmetic++;
+                }
+            }
+
+            uint64_t number = 0x9E3779B97F4A7C15ull;
+            const auto mix = [&](uint64_t value) {
+                number = (number ^ value) * 0xFF51AFD7ED558CCDull;
+                number ^= number >> 32;
+            };
+            for (const Program::Block& block : p.blocks)
+            {
+                if (!block.needed) continue;
+                mix(0xB10Cull << 32 | uint64_t(block.conditional) | uint64_t(block.wanted) << 1 | uint64_t(block.boolean) << 8);
+                if (block.conditional) p.booleansRead[(block.boolean / 32) & 7] |= 1u << (block.boolean % 32);
+                for (uint32_t n = 0; n < block.count; n++)
+                {
+                    const Program::Step& step = p.steps[block.first + n];
+                    if (!step.needed) continue;
+                    mix(uint64_t(step.w0) | uint64_t(step.w1) << 32);
+                    mix(uint64_t(step.w2) | uint64_t(step.fetch) << 32);
+                    mix(resolved[block.first + n]);
+                }
+            }
+            const Element& e = p.element;
+            mix(uint64_t(e.slot) | uint64_t(e.stride) << 8 | uint64_t(e.offset) << 16 | uint64_t(e.format) << 40 |
+                uint64_t(e.isSigned) << 48 | uint64_t(e.isInteger) << 49);
+            p.slice = number;
+            for (uint32_t reg = 0; reg < 256; reg++)
+                if (constants[reg]) p.constantsRead.push_back(uint8_t(reg));
+            p.bound = std::ldexp(8.0 * std::max(arithmetic, 16u) + 32.0, -23);
+        }
+
         inline uint32_t HostDword(const uint8_t* at, uint32_t endian)
         {
             uint32_t raw;
@@ -540,36 +717,66 @@ namespace gpu::view_cull
             return std::bit_cast<float>(bits | (sign << 31));
         }
 
-        // Each vertex's element through the rows, until one is inside every
-        // plane. A comparison with something that is not a number is false,
-        // which keeps the draw.
+        // The planes a vertex is beyond, by the rows and their bound: bit 0
+        // left, 1 right, 2 bottom, 3 top, 4 behind the eye. A comparison with
+        // something that is not a number is false: no plane.
+        inline uint32_t PlanesBeyond(const Map& map, uint32_t count, const float* e)
+        {
+            float x = map.x[count], y = map.y[count], w = map.w[count], t = map.bound[count];
+            for (uint32_t i = 0; i < count; i++)
+            {
+                x += map.x[i] * e[i];
+                y += map.y[i] * e[i];
+                w += map.w[i] * e[i];
+                t += map.bound[i] * std::fabs(e[i]);
+            }
+            return uint32_t(-x - w > t) | uint32_t(x - w > t) << 1 | uint32_t(-y - w > t) << 2 |
+                   uint32_t(y - w > t) << 3 | uint32_t(-w > t) << 4;
+        }
+
+        // Each vertex's element through the rows, until the planes every one
+        // so far is beyond are none: the draw is then in view, or across it,
+        // and the vertices that took a plane away say so again later. A run
+        // gone through to its end is beyond one plane, and its box is whole.
         template<class Decode>
         bool Scan(const Map& map, uint32_t count, const uint8_t* data, uint32_t vertices, uint32_t stride,
-                  uint32_t& scanned, Decode decode)
+                  Found& found, Decode decode)
         {
+            found.witnessCount = 0;
+            found.boxed = false;
             uint32_t beyond = 31;
+            float low[4], high[4];
+            for (uint32_t i = 0; i < 4; i++) { low[i] = INFINITY; high[i] = -INFINITY; }
             for (uint32_t v = 0; v < vertices; v++, data += stride)
             {
                 float e[4];
                 decode(data, e);
-                float x = map.x[count], y = map.y[count], w = map.w[count], t = map.bound[count];
                 for (uint32_t i = 0; i < count; i++)
                 {
-                    x += map.x[i] * e[i];
-                    y += map.y[i] * e[i];
-                    w += map.w[i] * e[i];
-                    t += map.bound[i] * std::fabs(e[i]);
+                    low[i] = e[i] < low[i] ? e[i] : low[i];
+                    high[i] = e[i] > high[i] ? e[i] : high[i];
                 }
-                beyond &= uint32_t(-x - w > t) | uint32_t(x - w > t) << 1 | uint32_t(-y - w > t) << 2 |
-                          uint32_t(y - w > t) << 3 | uint32_t(-w > t) << 4;
+                const uint32_t still = beyond & PlanesBeyond(map, count, e);
+                if (still == beyond) continue;
+                found.witnesses[found.witnessCount++] = v;
+                beyond = still;
                 if (!beyond)
                 {
-                    scanned = v + 1;
+                    found.scanned = v + 1;
                     return false;
                 }
             }
-            scanned = vertices;
-            return vertices != 0;
+            found.scanned = vertices;
+            if (!vertices) return false;
+            bool finite = true;
+            for (uint32_t i = 0; i < count; i++)
+            {
+                finite = finite && std::isfinite(low[i]) && std::isfinite(high[i]);
+                found.box.low[i] = low[i];
+                found.box.high[i] = high[i];
+            }
+            found.boxed = finite;
+            return true;
         }
     }
 
@@ -593,7 +800,6 @@ namespace gpu::view_cull
         }
         if (!ended) { p.refused = "control flow that does not end"; return out; }
 
-        uint32_t arithmetic = 0;
         for (const ControlFlow& cf : flow)
         {
             const ControlFlowOpcode opcode = cf.Opcode();
@@ -617,7 +823,6 @@ namespace gpu::view_cull
                 const size_t at = (size_t(cf.Address()) + n) * 3;
                 if (at + 3 > count) { p.refused = "a program cut short"; return out; }
                 p.steps.push_back({ words[at], words[at + 1], words[at + 2], cf.IsFetch(n) });
-                if (!cf.IsFetch(n)) arithmetic++;
             }
             p.blocks.push_back(block);
         }
@@ -679,41 +884,94 @@ namespace gpu::view_cull
             p.element = candidate;
             for (uint32_t reg = 0; reg < 64; reg++)
                 if (classes.named[reg]) p.dense[reg] = uint8_t(p.temps++);
-            p.bound = std::ldexp(8.0 * arithmetic + 32.0, -23);
+            Slice(p);
             return out;
         }
         p.refused = why;
         return out;
     }
 
+    namespace
+    {
+        bool RowsOf(const Program& program, const float* constants, const uint32_t* booleans, Map& map, bool sliced)
+        {
+            if (program.refused[0]) return false;
+            Values values(program, constants);
+            Probe position[4];
+            if (Walk(program, &program.element, booleans, values, position, sliced)) return false;
+            const uint32_t count = program.element.count;
+            constexpr uint32_t kOf[3] = { 0, 1, 3 };
+            float* const rows[3] = { map.x, map.y, map.w };
+            double atZero = 0.0;
+            bool numbers = true;
+            for (uint32_t k = 0; k < 3; k++)
+            {
+                const Probe& of = position[kOf[k]];
+                rows[k][count] = float(of.v[0]);
+                atZero += of.m[0];
+                for (uint32_t i = 0; i < count; i++) rows[k][i] = float(of.v[i + 1] - of.v[0]);
+                for (uint32_t i = 0; i <= count; i++) numbers = numbers && std::isfinite(rows[k][i]);
+            }
+            map.bound[count] = float(atZero * program.bound);
+            for (uint32_t i = 0; i < count; i++)
+            {
+                double size = 0.0;
+                for (uint32_t k = 0; k < 3; k++)
+                    size += std::max(0.0, position[kOf[k]].m[i + 1] - position[kOf[k]].m[0]);
+                map.bound[i] = float(size * program.bound);
+            }
+            for (uint32_t i = 0; i <= count; i++) numbers = numbers && std::isfinite(map.bound[i]);
+            // What a row has no component for is nothing, so that two maps
+            // of the same rows are the same bytes.
+            for (uint32_t i = count + 1; i < 5; i++) map.x[i] = map.y[i] = map.w[i] = map.bound[i] = 0.0f;
+            return numbers;
+        }
+    }
+
     bool MapFor(const Program& program, const float* constants, const uint32_t* booleans, Map& map)
     {
-        if (program.refused[0]) return false;
-        Values values(program, constants);
-        Probe position[4];
-        if (Walk(program, &program.element, booleans, values, position)) return false;
-        const uint32_t count = program.element.count;
-        constexpr uint32_t kOf[3] = { 0, 1, 3 };
-        float* const rows[3] = { map.x, map.y, map.w };
-        double atZero = 0.0;
-        bool numbers = true;
-        for (uint32_t k = 0; k < 3; k++)
+        return RowsOf(program, constants, booleans, map, true);
+    }
+
+    bool MapForWhole(const Program& program, const float* constants, const uint32_t* booleans, Map& map)
+    {
+        return RowsOf(program, constants, booleans, map, false);
+    }
+
+    bool KeyFor(const Program& program, const float* constants, const uint32_t* booleans, Key& key)
+    {
+        if (program.refused[0] || program.constantsRead.size() > kKeyConstants) return false;
+        key.slice = program.slice;
+        uint32_t count = 0;
+        for (const uint8_t reg : program.constantsRead)
         {
-            const Probe& of = position[kOf[k]];
-            rows[k][count] = float(of.v[0]);
-            atZero += of.m[0];
-            for (uint32_t i = 0; i < count; i++) rows[k][i] = float(of.v[i + 1] - of.v[0]);
-            for (uint32_t i = 0; i <= count; i++) numbers = numbers && std::isfinite(rows[k][i]);
+            std::memcpy(&key.words[count], constants + size_t(reg) * 4, 16);
+            count += 4;
         }
-        map.bound[count] = float(atZero * program.bound);
-        for (uint32_t i = 0; i < count; i++)
-        {
-            double size = 0.0;
-            for (uint32_t k = 0; k < 3; k++) size += std::max(0.0, position[kOf[k]].m[i + 1] - position[kOf[k]].m[0]);
-            map.bound[i] = float(size * program.bound);
-        }
-        for (uint32_t i = 0; i <= count; i++) numbers = numbers && std::isfinite(map.bound[i]);
-        return numbers;
+        for (uint32_t i = 0; i < 8; i++)
+            if (program.booleansRead[i]) key.words[count++] = booleans[i] & program.booleansRead[i];
+        key.count = count;
+        return true;
+    }
+
+    uint32_t ConstantsRead(const Program& program, const uint8_t*& registers)
+    {
+        registers = program.constantsRead.data();
+        return uint32_t(program.constantsRead.size());
+    }
+
+    bool ReadsBooleans(const Program& program)
+    {
+        for (const uint32_t mask : program.booleansRead)
+            if (mask) return true;
+        return false;
+    }
+
+    void SliceOf(const Program& program, uint32_t& needed, uint32_t& all)
+    {
+        needed = 0;
+        all = uint32_t(program.steps.size());
+        for (const Program::Step& step : program.steps) needed += step.needed;
     }
 
     namespace
@@ -816,12 +1074,64 @@ namespace gpu::view_cull
     }
 
     bool AllOutside(const Map& map, const Element& element, const uint8_t* data, uint32_t vertices,
+                    uint32_t endian, Found& found)
+    {
+        found.scanned = 0;
+        found.witnessCount = 0;
+        found.boxed = false;
+        return Decoding(element, endian, [&](auto decode) {
+            return Scan(map, element.count, data, vertices, element.stride * 4, found, decode);
+        });
+    }
+
+    bool AllOutside(const Map& map, const Element& element, const uint8_t* data, uint32_t vertices,
                     uint32_t endian, uint32_t& scanned)
     {
-        scanned = 0;
+        Found found;
+        const bool outside = AllOutside(map, element, data, vertices, endian, found);
+        scanned = found.scanned;
+        return outside;
+    }
+
+    bool Decode(const Element& element, const uint8_t* vertex, uint32_t endian, float e[4])
+    {
         return Decoding(element, endian, [&](auto decode) {
-            return Scan(map, element.count, data, vertices, element.stride * 4, scanned, decode);
+            decode(vertex, e);
+            return true;
         });
+    }
+
+    uint32_t Beyond(const Map& map, uint32_t count, const float e[4]) { return PlanesBeyond(map, count, e); }
+
+    uint32_t BoxBeyond(const Map& map, uint32_t count, const Box& box)
+    {
+        // A vertex is beyond a plane when g(e) > t(e): g the plane's side of
+        // the position, a row over the element, and t the bound, which grows
+        // with each component's size. g - t is a line less a fold in each
+        // component, so over a box its least is at an end of each.
+        uint32_t planes = 0;
+        for (uint32_t plane = 0; plane < 5; plane++)
+        {
+            const auto row = [&](uint32_t i) {
+                const double x = map.x[i], y = map.y[i], w = map.w[i];
+                switch (plane)
+                {
+                case 0: return -x - w;
+                case 1: return x - w;
+                case 2: return -y - w;
+                case 3: return y - w;
+                default: return -w;
+                }
+            };
+            double least = row(count) - double(map.bound[count]);
+            for (uint32_t i = 0; i < count; i++)
+            {
+                const double g = row(i), b = map.bound[i], low = box.low[i], high = box.high[i];
+                least += std::min(g * low - b * std::fabs(low), g * high - b * std::fabs(high));
+            }
+            if (least > 0.0) planes |= 1u << plane;
+        }
+        return planes;
     }
 
     bool PositionOf(const Map& map, const Element& element, const uint8_t* vertex, uint32_t endian, float position[4])
