@@ -214,6 +214,54 @@ add_executable(stale-disconnect-test
 target_include_directories(stale-disconnect-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME stale-disconnect COMMAND stale-disconnect-test)
 
+# ---- how the recompiled code reaches guest memory ---------------------------
+# The forms runtime/mmio_hook.h gives the recompiled code's loads and stores
+# (docs/guest-memory.md), on code of the checks' own in the form the
+# recompiler writes (guest_form/raw) as switch/mark_stores.sh leaves it
+# (guest_form/tree): the tree is compiled once for each form, its functions
+# under the form's name, and guest_form_test.cpp runs every one of them on
+# the same registers and memory and holds what they leave against each other,
+# with the bytes of the Switch's memory watch the stores clear. The second
+# check runs the script on raw and wants tree. Linux only: the recompiler's
+# code is written with ELF aliases, and the script is bash's and GNU sed's.
+if(UNIX AND NOT APPLE)
+    find_package(Threads REQUIRED)
+    set(GUEST_FORM "${CMAKE_CURRENT_SOURCE_DIR}/guest_form")
+    add_executable(guest-form-test "${CMAKE_CURRENT_SOURCE_DIR}/guest_form_test.cpp")
+    target_include_directories(guest-form-test PRIVATE "${GUEST_FORM}")
+    target_link_libraries(guest-form-test PRIVATE Threads::Threads)
+    # One form: the tree's code, its header and its marker under the form's
+    # name, compiled with the definitions given and mmio_hook.h in front, as
+    # the game's is. guest_form_test.cpp has the same list (GUEST_FORMS).
+    function(guest_form name)
+        set(folder "${CMAKE_CURRENT_BINARY_DIR}/guest_form/${name}")
+        foreach(file ppc_recomp.0.cpp ppc_stores_marked.cpp)
+            file(READ "${GUEST_FORM}/tree/${file}" text)
+            string(REPLACE "sub_82" "${name}_sub_82" text "${text}")
+            string(REPLACE "mw2_ppc_stores_marked" "${name}_ppc_stores_marked" text "${text}")
+            file(CONFIGURE OUTPUT "${folder}/${file}" CONTENT "${text}" @ONLY)
+        endforeach()
+        file(READ "${GUEST_FORM}/ppc_recomp_shared.h" text)
+        string(REPLACE "sub_82" "${name}_sub_82" text "${text}")
+        file(CONFIGURE OUTPUT "${folder}/ppc_recomp_shared.h" CONTENT "${text}" @ONLY)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            "${GUEST_FORM}/tree/ppc_recomp.0.cpp" "${GUEST_FORM}/tree/ppc_stores_marked.cpp" "${GUEST_FORM}/ppc_recomp_shared.h")
+        add_library(guest-form-${name} OBJECT "${folder}/ppc_recomp.0.cpp" "${folder}/ppc_stores_marked.cpp")
+        target_include_directories(guest-form-${name} PRIVATE "${folder}" "${GUEST_FORM}")
+        target_compile_options(guest-form-${name} PRIVATE -include "${MW2_RUNTIME}/mmio_hook.h")
+        target_compile_definitions(guest-form-${name} PRIVATE ${ARGN})
+        target_link_libraries(guest-form-test PRIVATE guest-form-${name})
+    endfunction()
+    guest_form(written)
+    guest_form(marked __SWITCH__)
+    guest_form(stack __SWITCH__ MW2_STACK_UNMARKED)
+    guest_form(folded __SWITCH__ __SWITCH2__)
+    guest_form(folded_stack __SWITCH__ __SWITCH2__ MW2_STACK_UNMARKED)
+# At the line's start, as every check's registration is: the workflow counts them there.
+add_test(NAME guest-form COMMAND guest-form-test)
+add_test(NAME guest-form-passes COMMAND python3 -B "${CMAKE_CURRENT_SOURCE_DIR}/guest_form_passes_test.py")
+endif()
+
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol

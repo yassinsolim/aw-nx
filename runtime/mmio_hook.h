@@ -14,6 +14,14 @@
 
 extern "C" void mw2_xma_register_store(uint32_t address, uint32_t value);
 
+// How the recompiled code reaches guest memory is a choice of its build. The
+// definitions below are given to the compiler of the recompiled code alone
+// (the Switch's library: docs/guest-memory.md says how); none is set unless
+// asked for, and without them the code is what it was.
+//
+//   MW2_STACK_UNMARKED   a store through the guest's stack pointer leaves the
+//                        Switch's memory watch alone (at the stores, below)
+
 // The Switch 2's one view of the physical bank (guest_memory.h): every guest
 // address in the 0xC0000000 window is folded onto the same offset in the
 // 0xA0000000 one. The loads and stores below do it with PPC_EA, and the
@@ -74,26 +82,47 @@ struct mw2_guest_base
 // pages a reader watches is written by an unaligned store across its end.
 // On the Switch 2 the page marked is the folded one, which the watch reads
 // as the bank's either way.
+//
+// The watch reads the bytes of the physical bank's pages and no others
+// (memory_watch.cpp, WrittenInTable: 0xA0000000 to 0xE0000000, both windows),
+// and a guest stack is never there: every stack is the runtime's, made by
+// kernel::AllocateGuest from the heap below the bank (threads.cpp, main.cpp,
+// dpc.cpp, xam_misc.cpp, audio.cpp, gpu.cpp), the executables import nothing
+// that makes or switches one, and their code moves r1 only by an offset from
+// itself, from the frame pointer taken from it, or back to a value it had
+// (the frame's chain, a jump buffer, an unwound context). So the mark of a
+// stack store -- PPC_SP_STORE_*: an offset from r1, and the frame's chain
+// that stwu writes, which mark_stores.sh names so -- clears a byte nobody
+// reads. With MW2_STACK_UNMARKED it is not written: two instructions fewer
+// in two stores of five (docs/guest-memory.md has the counts).
+#if defined(__SWITCH__) && defined(MW2_STACK_UNMARKED)
+#define MW2_FORM_STACK 2
+#else
+#define MW2_FORM_STACK 0
+#endif
 #if defined(__SWITCH__)
 extern "C" __attribute__((visibility("hidden"))) uint8_t mw2_dirty[];
 #define MW2_MARK_EA(ea) (((volatile uint8_t*)mw2_dirty)[uint32_t(ea) >> 12] = 0)
 #define MW2_MARK_AT(p) MW2_MARK_EA((const uint8_t*)(p) - base)
+#if defined(MW2_STACK_UNMARKED)
+#define MW2_STACK_MARK_EA(ea) ((void)0)
+#else
+#define MW2_STACK_MARK_EA(ea) MW2_MARK_EA(ea)
+#endif
 #define MW2_SAME(v) (v)
 #define MW2_STACK_EA(x) uint32_t(x)
-#define MW2_STORE(type, swap, ea, x, y)                                     \
+#define MW2_STORE(type, swap, ea, mark, x, y)                               \
     do { const uint32_t mw2_sea = ea(x);                                    \
          *(volatile type*)(base + mw2_sea) = swap(y);                       \
-         MW2_MARK_EA(mw2_sea); } while (0)
-#define PPC_STORE_U8(x, y)  MW2_STORE(uint8_t, MW2_SAME, PPC_EA, x, y)
-#define PPC_STORE_U16(x, y) MW2_STORE(uint16_t, __builtin_bswap16, PPC_EA, x, y)
-#define PPC_STORE_U32(x, y) MW2_STORE(uint32_t, __builtin_bswap32, PPC_EA, x, y)
-#define PPC_STORE_U64(x, y) MW2_STORE(uint64_t, __builtin_bswap64, PPC_EA, x, y)
-#if defined(MW2_APERTURE_FOLD)
-#define PPC_SP_STORE_U8(x, y)  MW2_STORE(uint8_t, MW2_SAME, MW2_STACK_EA, x, y)
-#define PPC_SP_STORE_U16(x, y) MW2_STORE(uint16_t, __builtin_bswap16, MW2_STACK_EA, x, y)
-#define PPC_SP_STORE_U32(x, y) MW2_STORE(uint32_t, __builtin_bswap32, MW2_STACK_EA, x, y)
-#define PPC_SP_STORE_U64(x, y) MW2_STORE(uint64_t, __builtin_bswap64, MW2_STACK_EA, x, y)
-#endif
+         mark(mw2_sea); } while (0)
+#define PPC_STORE_U8(x, y)  MW2_STORE(uint8_t, MW2_SAME, PPC_EA, MW2_MARK_EA, x, y)
+#define PPC_STORE_U16(x, y) MW2_STORE(uint16_t, __builtin_bswap16, PPC_EA, MW2_MARK_EA, x, y)
+#define PPC_STORE_U32(x, y) MW2_STORE(uint32_t, __builtin_bswap32, PPC_EA, MW2_MARK_EA, x, y)
+#define PPC_STORE_U64(x, y) MW2_STORE(uint64_t, __builtin_bswap64, PPC_EA, MW2_MARK_EA, x, y)
+#define PPC_SP_STORE_U8(x, y)  MW2_STORE(uint8_t, MW2_SAME, MW2_STACK_EA, MW2_STACK_MARK_EA, x, y)
+#define PPC_SP_STORE_U16(x, y) MW2_STORE(uint16_t, __builtin_bswap16, MW2_STACK_EA, MW2_STACK_MARK_EA, x, y)
+#define PPC_SP_STORE_U32(x, y) MW2_STORE(uint32_t, __builtin_bswap32, MW2_STACK_EA, MW2_STACK_MARK_EA, x, y)
+#define PPC_SP_STORE_U64(x, y) MW2_STORE(uint64_t, __builtin_bswap64, MW2_STACK_EA, MW2_STACK_MARK_EA, x, y)
 #define PPC_STORE_V128(p, v)                                                \
     do { simde__m128i* mw2_sp = (p);                                        \
          simde_mm_store_si128(mw2_sp, v);                                   \
@@ -115,11 +144,14 @@ extern "C" __attribute__((visibility("hidden"))) uint8_t mw2_dirty[];
 #define PPC_CAS_U32(p, expected, wanted) __sync_bool_compare_and_swap(p, expected, wanted)
 #define PPC_CAS_U64(p, expected, wanted) __sync_bool_compare_and_swap(p, expected, wanted)
 #define PPC_ZERO(p, value, bytes) memset(p, value, bytes)
-#endif
-
-#if !defined(MW2_APERTURE_FOLD)
 #define PPC_SP_STORE_U8(x, y)  PPC_STORE_U8(x, y)
 #define PPC_SP_STORE_U16(x, y) PPC_STORE_U16(x, y)
 #define PPC_SP_STORE_U32(x, y) PPC_STORE_U32(x, y)
 #define PPC_SP_STORE_U64(x, y) PPC_STORE_U64(x, y)
 #endif
+
+// What the library says of the form it was built in: mark_stores.sh writes
+// it into the tree as the value of mw2_ppc_stores_marked, and the watch
+// names it in the log's line (memory_watch.cpp, Start). Bit 0: the stores
+// keep the watch. Bit 1: MW2_STACK_UNMARKED.
+#define MW2_PPC_MEMORY_FORM (1 | MW2_FORM_STACK)

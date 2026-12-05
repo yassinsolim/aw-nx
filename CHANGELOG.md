@@ -92,6 +92,21 @@ port's changes, which this fork shares its runtime with, are in
     copy and the display's colour table) as a row of its own, and
     `MW2_TRACE_PACING` fits the Switch (24 MB) and names its threads;
     `tools/pacing_table.py` reads it.
+- **How the recompiled code reaches guest memory is a choice of the
+  library's build**, so that two programs can be held against each other on
+  a console; none is taken unless asked for, and without them the library is
+  byte for byte what it was
+  ([docs/guest-memory.md](docs/guest-memory.md)). The log names the form
+  where the memory watch starts.
+  - `MW2_STACK_UNMARKED`: a store through the stack pointer no longer clears
+    its page's byte of the Switch's memory watch. Nothing reads that byte:
+    the watch looks at the physical bank's pages alone, every stack comes
+    from the heap below it, and the code moves `r1` only relative to itself
+    (every assignment in the three executables was read). Two stores in
+    five (93,343 of title update 17's 219,064), two instructions each: the
+    library is 4.0% smaller, and in the console's profile of a match those
+    marks are up to 2.4% of the server thread's time and 1.8% of the main
+    thread's. Not measured on a console yet.
 
 ## 0.3.1
 

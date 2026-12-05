@@ -273,7 +273,14 @@ void gpu::watch::Start(uint8_t* shadow, uint32_t bytes)
     (void)shadow; (void)bytes;
     if (mw2_ppc_stores_marked && (!env::Text("MW2_WATCH") || env::Flag("MW2_WATCH")))
     {
-        LOGI("gpu: guest memory watched by the guest's own stores");
+        // And in which form the recompiled code's library was built: the bits
+        // of mmio_hook.h's MW2_PPC_MEMORY_FORM, so a run's log says which it was.
+        LOGI("gpu: guest memory watched by the guest's own stores (the recompiled code: stack stores %s,"
+             " loads and stores %s, lwsync %s)",
+             mw2_ppc_stores_marked & 2 ? "unmarked" : "marked",
+             mw2_ppc_stores_marked & 4 ? "plain" : "volatile",
+             (mw2_ppc_stores_marked >> 3 & 3) == 2   ? "no instruction"
+             : (mw2_ppc_stores_marked >> 3 & 3) == 1 ? "dmb ishld and ishst" : "dmb ish");
         g_shadow = nullptr;
         g_enabled.store(true, std::memory_order_release);
     }
