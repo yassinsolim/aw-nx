@@ -92,6 +92,20 @@ port's changes, which this fork shares its runtime with, are in
     copy and the display's colour table) as a row of its own, and
     `MW2_TRACE_PACING` fits the Switch (24 MB) and names its threads;
     `tools/pacing_table.py` reads it.
+  - **Three driver paths the Mesa patch carries and the renderer never
+    asked for** (the Black Ops II port's `bo2-360-nx`, GPL-3.0, switches
+    them on): `MW2_NVK_STATE_COPY` (a pipeline bind copies only the
+    fixed-state groups whose fingerprint differs; on by default, exact, and
+    Mesa compares it with the usual copy on its first 20,000 binds and one
+    in 1,024 after, turning it off on a difference),
+    `MW2_NVK_COPY_ENGINE=1` (image-to-image copies on the copy engine, off:
+    it moves work from the recorder thread to a chip that Retreat already
+    waits for) and `MW2_NVK_KIND_VIEWS=1` (one mapping of a texture block per
+    memory kind, off). Each has a `_TURN` that has it and the old path take
+    turns inside one launch, and `MW2_REPORT=1` logs what each did every 10
+    s. The log's `nvk: driver paths` line says the three states at start.
+    Not run on a console: the PC checks that the structures the renderer
+    reads match the patch (`ctest nvk-switch`).
 
 ## 0.3.1
 
