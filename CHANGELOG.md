@@ -253,11 +253,13 @@ port's changes, which this fork shares its runtime with, are in
   `FP_AS_WRITTEN=1` compiles the recompiled code with `-frounding-math` as
   well: the title sets the rounding and the flush-to-zero mode as it goes,
   and each operation is then compiled where and as it is written. Off
-  unless asked. The helper alone does not make every build leave the same
-  bytes: of 50,058 runs of 6,348 of title update 17's functions on made-up
-  inputs, 1 differed between the plain library and the one with direct
-  calls, 9 between it and the ThinLTO one (`FP_AS_WRITTEN=1` is the switch
-  such a comparison is to be made with next).
+  unless asked. Neither makes every build leave the same bytes when NaNs
+  come in: of 50,058 runs of 6,348 of title update 17's functions on
+  made-up inputs, 1 differed between the plain library and the one with
+  direct calls and 9 between it and the ThinLTO one, each of those in
+  words that are NaNs in both (which of two NaN operands an operation
+  keeps is the compiler's order) or in bytes a function packs out of one;
+  with `FP_AS_WRITTEN=1` one case of 50,102 is left.
 
 - **Clocks: Handheld boost, the graphics chip at 460.8 MHz in the hand (off
   unless you choose it).** In the hand the console gives a game the graphics
