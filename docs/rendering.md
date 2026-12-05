@@ -140,6 +140,59 @@ float except where all three corners agree (packed colours).
   shadow casters were a new pipeline each time the shader before them
   changed (`WritesNoColour`; `MW2_DEPTH_ONLY_PIPELINES=0` is the old way).
 
+### A draw wholly outside the view
+
+`MW2_VIEW_CULL=1` (`runtime/gpu/view_cull.cpp`, `vulkan/renderer_viewcull.cpp`;
+off unless set) leaves out a draw of triangles whose every vertex lies beyond
+one and the same plane of the view: left, right, bottom, top, or behind the
+eye. Each of its triangles is then outside the clip volume whatever its
+indices are, so the draw rasterises nothing and the picture is the one it was;
+what goes is the vertex work the chip does before it finds that out, and the
+draw's indices and vertex windows, which are not converted or copied.
+
+The title draws such draws all the time: it culls an *object* by its box and
+then draws every surface of an object it keeps. Under Induction's first
+checkpoint dialog the camera sits inside the drop pod, and 376 of the frame's
+1,235 draws and 215,000 of its 654,000 triangles are surfaces wholly out of
+view -- the pod's far side, the seats, most of the player's own body -- each
+drawn three times (depth alone, colour, the fire's light). In Recovery's
+opening it is 45 draws of 1,720.
+
+- **Where a vertex lands is read from the vertex program**, without running
+  it a vertex. Once a program (`Analyse`): its instructions are walked with
+  every register component held as constant, affine in one fetched element
+  (the position as the vertex buffer has it), or neither -- sums keep the
+  kind, a product of an affine with a constant is affine, a select by a
+  constant passes its operands, anything else of an affine is neither. A
+  program whose position's x, y and w come out affine in one element can be
+  culled by; any other is refused and its draws are made as before: one with
+  a predicate, a loop, relative addressing, a position that takes two fetched
+  values (weights and bones) or anything not linear. Advanced Warfare's world
+  and model programs all pass (the title skins on the CPU); 20 of the 97
+  programs of Induction's first three minutes are refused, 99 draws of the
+  checkpoint's 1,235, small ones.
+- **Once a draw** (`MapFor`): the same walk on numbers -- the element's zero
+  and unit vectors, with the draw's own constants -- gives the position's x, y
+  and w as rows over the element. Run again with every term taken positive it
+  bounds what the chip's 32-bit arithmetic can differ from those rows by, and
+  a vertex counts as beyond a plane only when it is beyond it by more than
+  that bound (a few units where the world's coordinates are tens of
+  thousands).
+- **Then the draw's vertices**, from the lowest its indices name to the
+  highest (`IndexWindow`, `AllOutside`), each decoded as the fetch would
+  decode it and put through the rows, until one is inside every plane -- for a
+  draw in view, usually the first few.
+- **Not asked**: points, lines and rectangles; a draw without the viewport
+  transform, or whose scissor reaches outside its viewport (the chip need not
+  clip to the viewport's sides there); a list with the restart index in it.
+
+Checked on a PC against the programs run another way
+(`tools/xenos_vertex_eval.py`): `tests/view_cull_test.cpp` on programs put
+together for it, and `tools/view_cull_check.py` on dumped frames of the game
+(`MW2_DUMP_DRAWS`) -- every draw's rows at every vertex of its window (the
+worst 0.0093 of the bound), and 375 of the 376 draws that are wholly beyond a
+plane left out. The picture of the held frame is the same with it on and off.
+
 ## The frame arena
 
 Everything a draw reads that is not a texture is copied into one host-visible

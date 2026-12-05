@@ -297,6 +297,23 @@ add_test(NAME warmup-list-player COMMAND warmup-list-test player)
 add_test(NAME warmup-list-floor COMMAND warmup-list-test floor)
 add_test(NAME warmup-list-off COMMAND warmup-list-test off)
 
+# ---- a draw wholly outside the view --------------------------------------------
+# MW2_VIEW_CULL's arithmetic (runtime/gpu/view_cull.cpp) against vertex programs
+# run another way: tests/data/view_cull.vectors is tools/view_cull_vectors.py's
+# output -- programs of no title in the microcode's own encoding, their
+# constants, vertices as a console holds them and the position
+# tools/xenos_vertex_eval.py gives each in 32-bit arithmetic. A program whose
+# position is affine in one fetched element is taken and any other refused;
+# the cull's rows give the evaluator's x, y and w at every vertex to within the
+# cull's own bound; a run of vertices beyond one plane is left out, and the
+# same run with one vertex inside every plane is kept.
+add_executable(view-cull-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/view_cull_test.cpp"
+    "${MW2_RUNTIME}/gpu/view_cull.cpp")
+target_include_directories(view-cull-test PRIVATE "${MW2_RUNTIME}")
+target_compile_definitions(view-cull-test PRIVATE
+    VIEW_CULL_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/data/view_cull.vectors")
+add_test(NAME view-cull COMMAND view-cull-test)
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
@@ -323,4 +340,5 @@ if(WIN32)
     target_link_options(warmup-list-test PRIVATE -static)
     target_link_options(film-ahead-test PRIVATE -static)
     target_link_options(log-queue-test PRIVATE -static)
+    target_link_options(view-cull-test PRIVATE -static)
 endif()

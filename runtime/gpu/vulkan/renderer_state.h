@@ -841,6 +841,12 @@ namespace vk::renderer::detail
     // The frame whose picture carries this renderer frame number is done.
     void EndFrameDraws(uint64_t frame, bool worldDrawn);
 
+    // ---- MW2_VIEW_CULL (renderer_viewcull.cpp) ----
+    // Whether every vertex of the draw is beyond one plane of the view, so
+    // that it rasterises nothing and is not made.
+    bool ViewCulled(const gpu::RegisterFile& r, const DrawCall& call, const VkRect2D& scissor);
+    void ViewCullFrame(bool world);
+    void ReportViewCull();
     inline void Skip(const char* why)
     {
         g.skipped[why]++;

@@ -1032,6 +1032,7 @@ void vk::renderer::Report()
 {
     ReportVertexWeight();
     ReportPrimitives();
+    ReportViewCull();
     if constexpr (!diag::kOn) return;
     vk::capture::Report();
     vk::display::Report();
