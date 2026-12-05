@@ -7,6 +7,7 @@
 //   renderer_targets.cpp      EDRAM surfaces as images, passes, framebuffers, clears
 //   renderer_resolve.cpp      resolves: to a texture, or the frame to the window
 //   renderer_scene.cpp        the scene drawn smaller while the graphics chip is late
+//   renderer_postscene.cpp    the title's scene draws into its frame, at the scene's size
 //   renderer_frame.cpp        command buffers, submission, frame slots, queries
 //   renderer_arena.cpp        what a draw reads copied into the frame arena
 //   renderer_pipelines.cpp    shaders, pipelines and the shader cache
@@ -1153,6 +1154,38 @@ namespace vk::renderer::detail
     VkImageBlit SceneBlit(const Target& from, VkImageAspectFlags aspect, VkOffset2D at, VkOffset2D into,
                           uint32_t width, uint32_t height);
 
+    // The title's scene draws into its frame, at the scene's size
+    // (renderer_postscene.cpp, MW2_POST_SCENE; the rule is post_scene.h's).
+    // With the key unset each returns at its first line. At start-up, at
+    // shutdown with the device idle, and for the report; then:
+    void StartPostScene();
+    void StopPostScene();
+    void PostSceneReport();
+    // At a colour resolve, before any of its commands: the image the part
+    // of a scene surface drawn smaller is kept in, beside the copy it is
+    // stretched into, or null. And the copy into it, the surface readable.
+    Resolved* PostScenePartFor(uint32_t destination, const Target& source, uint32_t x, uint32_t y, uint32_t width,
+                               uint32_t height);
+    void PostSceneKeepPart(Resolved& part, const Target& source, VkImage sourceImage);
+    // Before a colour resolve reads `source`, and at a clear of a target.
+    void PostSceneBeforeResolve(const TargetKey& source, bool clearsColour);
+    void PostSceneCleared(const Target& target);
+    // At a draw, with a command buffer open and the title's scissor: the
+    // image it is drawn into in place of its colour target, or null; its
+    // viewport and scissor taken there; and the draw recorded.
+    Target* PostSceneTarget(const gpu::RegisterFile& r, const TargetKey& colourKey, const Target& colour,
+                            gpu::EdramMode mode, const shader::Translation& pixel, const VkRect2D& scissor);
+    void PostSceneRewrite(VkViewport& viewport, VkRect2D& scissor);
+    void PostSceneDrew(uint64_t pixelShader);
+    // What a draw in the part binds where its fetch names `copy`: the kept
+    // part, with its bits put into the texture cache's key, or null.
+    const Resolved* PostSceneReads(uint32_t address, uint32_t ring, const Resolved& copy, uint64_t& key);
+    // The share of the frame's pixels a pass into `colour` draws.
+    float PostSceneShare(const Target& colour);
+    // At the swap, with the frame's copy; and a frame finished.
+    void PostSceneSwap(const Resolved& frame);
+    void PostSceneFrame(bool world);
+
     // Traditional render pass and framebuffer fallback for Vulkan 1.1 / Mali
     VkRenderPass GetRenderPass(VkFormat colourFormat, VkFormat depthFormat, VkSampleCountFlagBits samples);
     VkFramebuffer GetFramebuffer(VkRenderPass pass, VkImageView colourView, VkImageView depthView,
@@ -1421,6 +1454,8 @@ namespace vk::renderer::detail
     FrameReadBacks PlanReadBacks();
     ResolveRing* ResolvedAt(const gpu::TextureFetch& fetch);
     void DestroyResolveVolume(Resolved& resolved);
+    bool MakeResolveImage(Resolved& into, uint32_t width, uint32_t height, uint32_t scale, VkFormat format,
+                          bool depth = false, bool exact = false, bool attachment = false);
     bool DumpingResolves();
     void DumpResolve(const Resolved& into, uint32_t destination, const TargetKey& from);
     // Copies the finished frame out, inside its own command buffer.

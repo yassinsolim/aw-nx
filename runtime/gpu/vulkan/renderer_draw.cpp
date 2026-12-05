@@ -254,16 +254,23 @@ namespace vk::renderer::detail
                 // are different entries, so that is part of the key too.
                 // And so is whether it is the depth's copy or the colour's
                 // (ResolveKey), and the copy's volume.
-                const bool linearise = !volume && !newest->depth && fetch.Linearises() && newest->gammaView;
-                const uint64_t key = ResolveKey(fetch.BaseAddress(), newest->depth) |
-                                     (uint64_t(ring->newest + 1) << 32) |
-                                     (uint64_t(linearise ? 1 : 0) << 34) |
-                                     (uint64_t(volume ? 1 : 0) << 35);
+                // A draw in the frame's scene part reads the scene's part
+                // itself where its fetch names the copy the part was
+                // stretched into (renderer_postscene.cpp): another view, and
+                // so another entry.
+                uint64_t key = ResolveKey(fetch.BaseAddress(), newest->depth) |
+                               (uint64_t(ring->newest + 1) << 32) |
+                               (uint64_t(volume ? 1 : 0) << 35);
+                const Resolved* const part = volume || newest->depth
+                    ? nullptr : PostSceneReads(fetch.BaseAddress(), ring->newest, *newest, key);
+                const Resolved& read = part ? *part : *newest;
+                const bool linearise = !volume && !newest->depth && fetch.Linearises() && read.gammaView;
+                key |= uint64_t(linearise ? 1 : 0) << 34;
                 ids[slot] = volume
                     ? vk::textures::Adopt(key, newest->volumeView, fetch, fetch.Width() * newest->scale,
                                           fetch.Height() * newest->scale, newest->volumeDepth)
-                    : vk::textures::Adopt(key, linearise ? newest->gammaView : newest->view, fetch,
-                                          newest->width * newest->scale, newest->height * newest->scale);
+                    : vk::textures::Adopt(key, linearise ? read.gammaView : read.view, fetch,
+                                          read.width * read.scale, read.height * read.scale);
                 if (ids[slot])
                 {
                     note(slot, newest->scale);
@@ -811,6 +818,13 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
     // depth image made under another count is reused; a framebuffer cannot mix
     // them.
     if (colourTarget->samples != depthTarget->samples) { Skip("sample counts differ"); return; }
+    // The title's scene draws into its frame go into an image aside, at the
+    // size the scene was drawn at (renderer_postscene.cpp, MW2_POST_SCENE);
+    // the pass's size in the title's pixels stays the frame's.
+    Target* const framePart = PostSceneTarget(r, colourKey, *colourTarget, edramMode, pixel->translation, scissor);
+    const uint32_t frameWidth = std::min(colourTarget->width, depthTarget->width);
+    const uint32_t frameHeight = std::min(colourTarget->height, depthTarget->height);
+    if (framePart) colourTarget = framePart;
     const uint32_t passWidth = std::min(colourTarget->width, depthTarget->width);
     const uint32_t passHeight = std::min(colourTarget->height, depthTarget->height);
     // A surface of the scene's is drawn in this frame's part of it
@@ -845,6 +859,11 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         BeginRendering(*colourTarget, *depthTarget, passWidth, passHeight);
     }
     else if (g.passUnsure) ResumeRendering();
+    // The pass's size in the title's pixels, which its scissor and a draw
+    // in window coordinates are in: the frame's for a draw in the frame's
+    // scene part.
+    const uint32_t titleWidth = framePart ? frameWidth : g.currentWidth;
+    const uint32_t titleHeight = framePart ? frameHeight : g.currentHeight;
 
     if (Timing())
         g.setupNanoseconds += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1095,13 +1114,13 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         scissor.extent.height = uint32_t(int32_t(scissor.extent.height) + scissor.offset.y);
         scissor.offset.y = 0;
     }
-    if (uint32_t(scissor.offset.x) >= g.currentWidth || uint32_t(scissor.offset.y) >= g.currentHeight)
+    if (uint32_t(scissor.offset.x) >= titleWidth || uint32_t(scissor.offset.y) >= titleHeight)
     { Skip("scissor outside target"); return; }
 
     scissor.extent.width = std::min(scissor.extent.width,
-                                    g.currentWidth - uint32_t(scissor.offset.x));
+                                    titleWidth - uint32_t(scissor.offset.x));
     scissor.extent.height = std::min(scissor.extent.height,
-                                     g.currentHeight - uint32_t(scissor.offset.y));
+                                     titleHeight - uint32_t(scissor.offset.y));
     if (!scissor.extent.width || !scissor.extent.height) { Skip("empty scissor"); return; }
 
     State::Bound& bound = g.bound;
@@ -1124,16 +1143,16 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
     {
         float ndc[4] = { 1.0f, 1.0f, 0.0f, 0.0f };
         if (!viewportControl.XScale() && !viewportControl.YScale() &&
-            g.currentWidth && g.currentHeight)
+            titleWidth && titleHeight)
         {
             ndc[0] = 2.0f / float(surface.Pitch());
-            ndc[1] = 2.0f / float(g.currentHeight);
+            ndc[1] = 2.0f / float(titleHeight);
             ndc[2] = -1.0f;
             ndc[3] = -1.0f;
             viewport.x = 0.0f;
             viewport.y = 0.0f;
-            viewport.width = float(g.currentWidth);
-            viewport.height = float(g.currentHeight);
+            viewport.width = float(titleWidth);
+            viewport.height = float(titleHeight);
         }
         std::memcpy(values + bindings::kRecordNdc, ndc, sizeof ndc);
     }
@@ -1216,6 +1235,7 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
     // The title's pixels up to here, the images' from here: the part of the
     // scene this frame draws, then the pass's scale.
     if (ofScene && DrawnSmaller(*colourTarget)) ToDrawnScene(viewport, scissor);
+    else if (framePart) PostSceneRewrite(viewport, scissor);
     viewport.x *= float(passScale);
     viewport.y *= float(passScale);
     viewport.width *= float(passScale);
@@ -1237,6 +1257,19 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
             scissor.extent.width = std::min(scissor.extent.width, uint32_t(maxX - scissor.offset.x));
             scissor.extent.height = std::min(scissor.extent.height, uint32_t(maxY - scissor.offset.y));
         }
+    }
+    // MW2_TRACE_SHADER_VERTS: what the draw covers at most, as it is drawn.
+    if (named && DiagnoseHere())
+    {
+        static uint32_t said = 0;
+        if (said++ < 48)
+            LOGK("verts: %016llX/%016llX drawn into %ux%u through viewport %.1f,%.1f %.1fx%.1f and scissor"
+                 " %d,%d %ux%u: %llu pixels at most",
+                 (unsigned long long)call.vertexHash, (unsigned long long)call.pixelHash,
+                 colourTarget->width * colourTarget->scale, colourTarget->height * colourTarget->scale,
+                 double(viewport.x), double(viewport.y), double(viewport.width), double(viewport.height),
+                 scissor.offset.x, scissor.offset.y, scissor.extent.width, scissor.extent.height,
+                 (unsigned long long)scissor.extent.width * scissor.extent.height);
     }
 
     if (!bound.viewportValid || std::memcmp(&bound.viewport, &viewport, sizeof viewport))
@@ -1437,6 +1470,7 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
     }
     gpu::detail::SetCurrentDrawStage("Draw_Record");
     vk::record::Joining(op);
+    if (framePart) PostSceneDrew(call.pixelHash);
     colourTarget->draws++;
     // The depth target too, so a dump can tell a depth buffer some pass is
     // testing against from one no pass has ever bound.

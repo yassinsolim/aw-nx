@@ -86,6 +86,10 @@ namespace vk::textures
     // view can come back with the very same handle -- Adopt's comparison then
     // sees no change, and the entry still holds the freed image's address.
     void ForgetViews();
+    // The same for one view, which the caller is destroying once the GPU is
+    // done with every command that named it; the other entries, which
+    // commands still pending may read, are left as they are.
+    void ForgetView(void* view);
 
     // Already in the guest's block layout, with a default sampler and no caching:
     // the path tools/upload_texture.cpp tests, where there is no fetch constant.

@@ -317,6 +317,7 @@ namespace vk::renderer::detail
     // first.
     void ClearColour(Target& target, uint32_t packed)
     {
+        PostSceneCleared(target);
         VkClearColorValue value{};
         value.float32[0] = ((packed >> 16) & 0xFF) / 255.0f;
         value.float32[1] = ((packed >>  8) & 0xFF) / 255.0f;
@@ -850,7 +851,7 @@ namespace vk::renderer::detail
         g.currentScale = colour.scale;
         g.currentShare = DrawnSmaller(colour)
             ? float(colour.drawnWidth) * float(colour.drawnHeight) / (float(g.scene.width) * float(g.scene.height))
-            : 1.0f;
+            : PostSceneShare(colour);
         // A query has to end in the instance it began in, and a boundary
         // still unsettled could close this one under it: it is settled now.
         if (g.guestCounting) ReleaseGate();

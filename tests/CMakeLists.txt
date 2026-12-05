@@ -307,6 +307,17 @@ if(Threads_FOUND)
 endif()
 add_test(NAME pass-split COMMAND pass-split-test)
 
+# ---- the title's scene draws into its frame, at the scene's size ---------------
+# MW2_POST_SCENE's rule (runtime/gpu/vulkan/post_scene.h): which draws of a
+# frame are drawn in the scene's part and where the one stretch over the frame
+# comes, and the viewport and scissor taken from the frame's pixels to the
+# part's. Off, every draw is the frame's and no rectangle is rewritten. The
+# images and the chip's time are a console's.
+add_executable(post-scene-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/post_scene_test.cpp")
+target_include_directories(post-scene-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME post-scene COMMAND post-scene-test)
+
 # ---- the title's reads, and the image packs' re-reads paced ----------------
 # What the reads of a run come to by kind of file and by thread, how much of
 # them was read before (the ranges of a file are checked against a bit a

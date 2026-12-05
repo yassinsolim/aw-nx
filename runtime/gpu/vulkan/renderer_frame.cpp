@@ -609,6 +609,7 @@ namespace vk::renderer::detail
         LogFrame(worldDrawn);
         NoteFrame(worldDrawn);
         SceneFrame(worldDrawn);
+        PostSceneFrame(worldDrawn);
         ZcullFrame(worldDrawn);
         EarlyZFrame(worldDrawn);
         gpu::cuts::Frame(worldDrawn);
