@@ -319,6 +319,28 @@ target_compile_definitions(nvk-switch-test PRIVATE
     AW_NX_PATCH="${CMAKE_CURRENT_SOURCE_DIR}/../switch/patches/mesa-mw2nx.patch")
 add_test(NAME nvk-switch COMMAND nvk-switch-test)
 
+# What the driver switches do at each frame's end, with the report on: the
+# renderer's own file (renderer_nvk_switch.cpp), compiled as the Switch
+# compiles it, over a Mesa of three structures. A frame may write the paths'
+# ten-second line once in ten seconds and nothing else, and never asks for the
+# report of a run's end, which it did once a frame (5 Dec 2026): the check
+# waits one interval out, ten seconds, to see the line come.
+add_executable(nvk-frame-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/nvk_frame_test.cpp"
+    "${MW2_RUNTIME}/gpu/vulkan/renderer_nvk_switch.cpp")
+target_include_directories(nvk-frame-test PRIVATE "${MW2_RUNTIME}")
+if(TARGET Vulkan::Headers)
+    target_link_libraries(nvk-frame-test PRIVATE Vulkan::Headers)
+elseif(TARGET Vulkan::Vulkan)
+    target_include_directories(nvk-frame-test PRIVATE
+        $<TARGET_PROPERTY:Vulkan::Vulkan,INTERFACE_INCLUDE_DIRECTORIES>)
+endif()
+target_compile_definitions(nvk-frame-test PRIVATE MW2_HAVE_VULKAN=1 MW2_SWITCH=1)
+if(Threads_FOUND)
+    target_link_libraries(nvk-frame-test PRIVATE Threads::Threads)
+endif()
+add_test(NAME nvk-frame COMMAND nvk-frame-test)
+
 # ---- the title's reads, and the image packs' re-reads paced ----------------
 # What the reads of a run come to by kind of file and by thread, how much of
 # them was read before (the ranges of a file are checked against a bit a
@@ -425,6 +447,7 @@ if(WIN32)
     target_link_options(warmup-floor-test PRIVATE -static)
     target_link_options(warmup-list-test PRIVATE -static)
     target_link_options(nvk-switch-test PRIVATE -static)
+    target_link_options(nvk-frame-test PRIVATE -static)
     target_link_options(read-pace-test PRIVATE -static)
     target_link_options(graphics-preset-test PRIVATE -static)
     target_link_options(worker-walk-test PRIVATE -static)
