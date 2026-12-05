@@ -106,6 +106,22 @@ port's changes, which this fork shares its runtime with, are in
     s. The log's `nvk: driver paths` line says the three states at start.
     Not run on a console: the PC checks that the structures the renderer
     reads match the patch (`ctest nvk-switch`).
+  - **Build options for how the runtime is compiled** (the Black Ops II port
+    builds all of its code with `-O3`, LTO and profile-guided optimisation
+    and reports +9.8% from LTO and +9.0% from PGO on theirs; here the guest
+    code is clang's static library, which these do not touch, and only the
+    runtime, the renderer and the XMA decoder are GCC's):
+    `-DAW_NX_RUNTIME_O3=ON` takes `-O3` for the files the console's profile
+    names (the renderer and what feeds it, the kernel's waits, the sound and
+    the decoder's hot files), `-DAW_NX_RUNTIME_LTO=ON` links the runtime and
+    the decoder with `-flto`, and `-DAW_NX_RUNTIME_PGO=generate|use`
+    prepares GCC's profile counters (written to `sdmc:/aw-nx/pgo` at
+    `exit()`; the training run is a console's). All off by default; the
+    frame pointer stays, since the crash report, the hang dump and
+    `MW2_PROFILE` walk it. All three programs build with the options on and
+    off on a PC; none has run on a console. `-O3` adds 113 KB of code to a
+    40 MB program, LTO takes 120 to 150 KB off it
+    ([docs/runtime.md](docs/runtime.md#how-the-switchs-runtime-is-compiled)).
 
 ## 0.3.1
 

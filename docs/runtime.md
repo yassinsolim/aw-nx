@@ -651,3 +651,56 @@ Open, and as they were before the zone (3 Dec 2026):
   `bc_decoder.h`, whose `gpu/texture.h` is not on that target's include path.
   Its objects that this work touched (`launcher/precompile.cpp`,
   `shader_build.cpp`) compile.
+
+### How the Switch's runtime is compiled
+
+The recompiled code is clang's, a static library built by `switch/build_ppc.sh`.
+Everything else the program is made of -- the runtime, the renderer, the XMA
+decoder -- is devkitA64's GCC 15.2 at `-g -O2 -fno-omit-frame-pointer`, file by
+file, with no link-time optimisation and no profile. The frame pointer is there
+for the crash report and what stands in for a debugger on a console: the exit
+report (`aw_nx_report_exit`), the hang dump's thread stacks and the backtraces
+(`runtime/switch/crash_switch.cpp`, `platform_switch.cpp`) and the driver's
+device-lost line (`nvk_log_switch.cpp`) all walk the chain of frame records, as
+the profile's call stacks do, so it stays whatever else changes; `-g` costs
+nothing in the code.
+
+Three build options of `switch/CMakeLists.txt`, off by default, each a build of
+its own to compare on a console. Each can be given as `-D<name>=...` when the
+build folder is configured, or as an environment variable of the same name
+(`AW_NX_RUNTIME_O3=1 bash switch/build.sh`; `build.sh` configures once, so a
+folder made without it stays as it was):
+
+- `AW_NX_RUNTIME_O3=ON` takes `-O3` for the files the console's profile of a six-bot
+  match names (the renderer's draw, arena, resolve, frame and pipeline files,
+  the texture cache, the recorder, the command processor, the memory watch,
+  the kernel's object waits and critical sections, the XMA decoder's
+  `xma.cpp`, the mixer's audio files, and FFmpeg's `wmaprodec.c`, `wma.c`,
+  `vlc.c`, the transforms and the float DSP). It adds 112 to 114 KB of code to
+  a program of 38 to 41 MB, since most of the code is the recompiled guest's,
+  which these options do not touch.
+- `AW_NX_RUNTIME_LTO=ON` adds link-time optimisation across the runtime and
+  the decoder (`-flto`, partitions bounded by `AW_NX_LTO_JOBS`, 4 by default,
+  the memory the link takes with it); the programs come out 120 to 150 KB
+  smaller than without it. The `__wrap_` functions the link's `--wrap` options
+  rename calls to are named to the link with `--undefined`, so that LTO keeps
+  them (it keeps all of them, and the wrapped `memalign` call lands on its
+  wrapper in the linked program).
+- `AW_NX_RUNTIME_PGO=generate` instruments the O3 list's files with GCC's
+  profile counters (no value profiling: devkitA64's libgcov keeps the
+  indirect-call profiler's variables thread-local through `tpidr_el0`, which
+  Horizon's threads do not set), links `libgcov`, and the program writes its
+  counters to `sdmc:/aw-nx/pgo/` when the process ends through `exit()`.
+  `AW_NX_RUNTIME_PGO=use AW_NX_PGO_DIR=<the folder copied back>` builds
+  with them (`-fprofile-partial-training`, `-fprofile-correction`). A counter
+  file's name is the object's path under the build folder with `#` for `/`,
+  and that path holds the source's whole path, so the `use` build must be of
+  the same checkout at the same path as the training build; the configure
+  step says which of the O3 list's files have no profile in the folder (the
+  compile itself stays silent about that, by `-Wno-missing-profile`) and stops
+  when it has none. The training run is a console's; it has not been made, and
+  whether the program's close from HOME reaches `exit()` in time to write the
+  counters is not known.
+
+The flags and the lessons about the counters are the Black Ops II port's
+(`bo2-360-nx`, `app/CMakeLists.txt`, `app/build_switch.sh`).
