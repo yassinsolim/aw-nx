@@ -201,9 +201,12 @@ describes, uploading it the first time it is seen.
   must match the kind the shader declares; where the title binds a 2D texture
   to a slot the program reads as a cube or volume, the declared kind's 1x1
   stand-in (element 0, 1 or 2 of the image array: 2D, cube, volume) is named
-  instead. So are unbound slots. The stand-ins hold neutral opaque white
-  texels `(255, 255, 255, 255)`, which keeps a lighting table or ambient map
-  that is unbound from drawing black silhouettes.
+  instead. So are unbound slots, the slots of an image the cache has let go
+  and those of a texture that found no room (below). The stand-ins hold black
+  texels `(0, 0, 0, 0)` on the desktop and the Switch and opaque white
+  `(255, 255, 255, 255)` on Android, where it keeps a lighting table or
+  ambient map that is unbound from drawing black silhouettes
+  (`MakeFallbackOf`; `MW2_TEXTURE_STANDIN_FILL` changes it for a test).
 - **Size limit.** An extent beyond `maxImageDimension2D` is rejected before
   anything is created: creating one is undefined behaviour, not an error, and
   a misparsed fetch constant can describe one. Failures are cached per fetch
@@ -269,7 +272,7 @@ describes, uploading it the first time it is seen.
   image ever gets, and the old one's last was recorded before it was let go.
   `MW2_TEXTURE_RETIRE=0` keeps the range until the image is destroyed.
 - **No room.** A texture the driver has no memory for, or the heap no bytes to
-  read it into, samples the stand-in and is made again later: after 30 frames,
+  read it into, samples the stand-in (black off Android) and is made again later: after 30 frames,
   then twice as long after each refusal up to 960. A frame that has had two
   uploads refused makes no more of them again until the next, since each read
   its texture first; a texture never refused is made in the frame that binds

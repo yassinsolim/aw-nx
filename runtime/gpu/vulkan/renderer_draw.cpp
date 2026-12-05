@@ -124,6 +124,10 @@ namespace vk::renderer::detail
             if (copyScale) scaled[copyScale == g.scale ? 0 : 1] |= 1u << slot;
         };
         Stopwatch watch(g.textureNanoseconds);
+        // MW2_TRACE_STANDIN: the stand-ins the draw's slots have sampled so far
+        // in all, to say after its lookups whether this draw sampled one.
+        vk::textures::StandIns standIns;
+        if constexpr (diag::kOn) standIns = vk::textures::StandInSlots();
         uint64_t ids[vk::textures::kSlots]{};
         const uint64_t epoch = vk::textures::Epoch();
         for (uint32_t bits = mask; bits; bits &= bits - 1)
@@ -164,6 +168,8 @@ namespace vk::renderer::detail
             {
                 g.textureSlotsKept++;
                 ids[slot] = kept.id;
+                if constexpr (diag::kOn)
+                    if (!ids[slot]) vk::textures::NoteNone(fetch);
                 note(slot, kept.copyScale);
                 if constexpr (diag::kOn)
                     if (!kept.copyScale && ids[slot] && g.currentSamples > 1)
@@ -242,6 +248,8 @@ namespace vk::renderer::detail
             }
             ids[slot] = vk::textures::Upload(fetch, nullptr);
             keep(ids[slot], 0);
+            if constexpr (diag::kOn)
+                if (!ids[slot]) vk::textures::NoteNone(fetch);
             // MW2_MARK_EMPTY: the world pass is the multisampled one; the
             // interface and the post chain are not. A texture read from an empty
             // block matters when a draw into the world binds it.
@@ -290,6 +298,7 @@ namespace vk::renderer::detail
             const uint32_t slot = uint32_t(std::countr_zero(bits));
             record[vertexWords + slot] = vk::textures::Handle(ids[slot], vertex.textureKinds[slot]);
         }
+        if constexpr (diag::kOn) vk::textures::NoteDraw(standIns);
     }
 
     // The draws the recorder holds back, to be made with one call; on the

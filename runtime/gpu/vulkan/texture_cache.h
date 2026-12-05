@@ -155,5 +155,18 @@ namespace vk::textures
     };
     Memory MemoryHeld();
 
+    // Diagnostics (MW2_TRACE_STANDIN=<file>): what the draws sampled in place of
+    // a texture, and why. `StandIns` counts slots, running: bound to the id of
+    // an image let go (Handle), a texture waiting to be made again after it
+    // found no room, a fetch that failed for good, and a texture of another
+    // kind than the shader declares. TexturesFor takes StandInSlots() before a
+    // draw's lookups and gives it back to NoteDraw after them, which counts
+    // the draw once if any of its slots changed; NoteNone is told of each
+    // slot that came back with no image.
+    struct StandIns { uint64_t letGo = 0, noRoom = 0, failed = 0, kind = 0; };
+    StandIns StandInSlots();
+    void NoteNone(const gpu::TextureFetch& fetch);
+    void NoteDraw(const StandIns& before);
+
     void Report();
 }

@@ -62,6 +62,9 @@ vk::textures::Memory vk::textures::MemoryHeld() { return {}; }
 void vk::textures::MemoryWritten(uint32_t, uint32_t) {}
 uint64_t vk::textures::Epoch() { return 0; }
 void vk::textures::BeginUploads(uint32_t) {}
+vk::textures::StandIns vk::textures::StandInSlots() { return {}; }
+void vk::textures::NoteNone(const gpu::TextureFetch&) {}
+void vk::textures::NoteDraw(const StandIns&) {}
 #else
 
 #include <algorithm>
@@ -71,6 +74,7 @@ void vk::textures::BeginUploads(uint32_t) {}
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <cstdio>
 #include <map>
 #include <deque>
 #include <mutex>
@@ -106,6 +110,35 @@ namespace
     {
         static const bool on = diag::Flag("MW2_FLASH_HUNT");
         return on;
+    }
+
+    // MW2_TRACE_STANDIN=<file> (diagnostics): a line a frame, in a CSV, of the
+    // draws that sampled a stand-in for a texture the cache had no image for
+    // and of what the rules that let images go have done (StandInLine). Also
+    // the images let go are remembered, to say how long each was gone before
+    // a draw named it again (NoteRemade).
+    const char* StandInTrace()
+    {
+        static const char* const path = diag::Text("MW2_TRACE_STANDIN");
+        return path && *path ? path : nullptr;
+    }
+
+    bool StandInFor(uint32_t xenosFormat)
+    {
+        static const uint64_t mask = [] {
+            uint64_t bits = 0;
+            if (const char* list = diag::Text("MW2_TEXTURE_STANDIN_FMT"))
+                for (const char* at = list; *at;)
+                {
+                    char* end = nullptr;
+                    const unsigned long format = std::strtoul(at, &end, 10);
+                    if (end == at) break;
+                    if (format < 64) bits |= 1ull << format;
+                    at = *end ? end + 1 : end;
+                }
+            return bits;
+        }();
+        return xenosFormat < 64 && (mask >> xenosFormat & 1);
     }
 
     // What the decoder writes into. It writes into `dst.bytes` itself, so
@@ -324,6 +357,12 @@ namespace
     // What the staging buffers hold now, for the heartbeat (vk::textures::Memory).
     std::atomic<uint64_t> g_stagingBytes{ 0 };
 
+    // The rules that let an image go, for the diagnostics: an idle image whose
+    // memory the title rewrote (SweepImages), one nothing names any more, one
+    // past the budget (Evict), and one for a short heap (LookAtTheHeap).
+    enum LetGoCause : uint32_t { kLetGoStale, kLetGoOrphan, kLetGoBudget, kLetGoPressure, kLetGoCauses };
+    constexpr const char* kLetGoNames[kLetGoCauses] = { "stale", "orphaned", "over budget", "short heap" };
+
     struct State
     {
         VkDevice device = VK_NULL_HANDLE;
@@ -484,6 +523,27 @@ namespace
         uint64_t heapLeast = ~0ull, pieceLeast = ~0ull;   // the least seen at a look
         uint64_t heapSeen = 0, heapSeenAt = 0, heapTotals = 0;
         uint64_t lookNanos = 0, lookMostNanos = 0;
+
+        // Diagnostics (MW2_TRACE_STANDIN, StandInTrace): what a draw sampled in
+        // place of a texture, and what the rules that let an image go cost.
+        // The images let go, by content (ContentOf), each with the frame and
+        // the rule, so that the next bind of one says how long it was gone;
+        // the same counted by rule and by how many frames passed before it
+        // was bound again; the slots that came back with no image (NoteNone);
+        // the draws told of (NoteDraw) and those that sampled a stand-in, in
+        // this frame and in all; the most the cache held.
+        struct LetGoNote { uint64_t frame = 0, bytes = 0; uint32_t cause = 0; };
+        std::unordered_map<std::array<uint32_t, 6>, LetGoNote, WordsHash> letGone;
+        uint64_t letGoCount[kLetGoCauses] = {}, letGoBytes[kLetGoCauses] = {};
+        uint64_t remadeCount[kLetGoCauses] = {}, remadeBytes[kLetGoCauses] = {};
+        // Frames from let go to bound again: under 16, 32, 64, 128, 256, 600, 960, more.
+        static constexpr size_t kRemadeBuckets = 8;
+        uint64_t remadeAfter[kRemadeBuckets] = {};
+        uint64_t noneNoRoom = 0, noneFailed = 0;
+        uint64_t drawsTold = 0, standInDraws = 0, standInDrawsNoRoom = 0, standInDrawsLetGo = 0, standInDrawsFailed = 0;
+        uint64_t frameDraws = 0, frameStandIn = 0, frameNoRoom = 0, frameLetGo = 0, frameFailed = 0, frameRemade = 0;
+        uint64_t liveMost = 0, memoryMost = 0, chargedMost = 0, doomedMost = 0;
+        std::FILE* standInFile = nullptr;
     };
     State g;
 
@@ -1261,10 +1321,13 @@ namespace
         if (!MakeImage(out, nullptr)) return false;
 #if defined(MW2_ANDROID) || defined(__ANDROID__)
         // White on a phone: what its lighting reads where nothing is bound.
-        constexpr uint8_t kFill = 255;
+        constexpr uint8_t kDefaultFill = 255;
 #else
-        constexpr uint8_t kFill = 0;
+        // Black elsewhere, the Switch included.
+        constexpr uint8_t kDefaultFill = 0;
 #endif
+        // MW2_TEXTURE_STANDIN_FILL=<0 to 255> (diagnostics, a test): what the stand-ins hold.
+        const uint8_t kFill = uint8_t(diag::Number("MW2_TEXTURE_STANDIN_FILL", kDefaultFill) & 0xFF);
         const std::vector<uint8_t> texels(4 * layers, kFill);
         if (!StageInto(out, texels.data(), texels.size(), nullptr)) return false;
         const State::Sampler sampler = SamplerFor(0);
@@ -2590,9 +2653,19 @@ namespace
     // The image stops existing for the cache now; its Vulkan objects are
     // destroyed once the GPU is done with the frames that could still sample
     // it (DestroyDoomed).
-    void Release(uint64_t id)
+    void Release(uint64_t id, uint32_t cause)
     {
         Image& image = g.images[size_t(id - 1)];
+        if constexpr (diag::kOn)
+        {
+            g.letGoCount[cause]++;
+            g.letGoBytes[cause] += image.memory.size;
+            if (StandInTrace())
+            {
+                if (g.letGone.size() >= 200000) g.letGone.clear();
+                g.letGone[image.content] = { g.frame, image.memory.size, cause };
+            }
+        }
         Unname(id, image);
         // A handle to the id still in a draw's hands samples the stand-in
         // from here on. Left as it was, the entry would name the view's place
@@ -2741,7 +2814,7 @@ namespace
             Image& image = g.images[i];
             if (!Idle(image)) continue;
             // Nothing names it (Orphan), and no draw has for long enough.
-            if (image.orphaned) { Release(uint64_t(i + 1)); continue; }
+            if (image.orphaned) { Release(uint64_t(i + 1), kLetGoOrphan); continue; }
             if (!image.watchStamp || Unchanged(image)) continue;
             // The watch answers for whole pages, and a neighbour's write is
             // not this texture's: the bytes decide.
@@ -2754,7 +2827,7 @@ namespace
             }
             g.stale++;
             g.staleBytes += image.bytes;
-            Release(uint64_t(i + 1));
+            Release(uint64_t(i + 1), kLetGoStale);
         }
     }
 
@@ -2782,6 +2855,91 @@ namespace
 #endif
     }
 
+    // MW2_TRACE_STANDIN: the line of the frame that has just ended (NewFrame):
+    // its draws, those that sampled a stand-in and for what (NoteDraw), the
+    // slots that did (they are counted again when a vertex and a pixel stage
+    // both sample one), the images made again that an earlier rule had let go,
+    // what the cache holds in MB, and what each rule has let go in all.
+    void StandInLine()
+    {
+        static uint64_t slotsBefore[4] = {};
+        if (!g.standInFile)
+        {
+            g.standInFile = std::fopen(StandInTrace(), "w");
+            if (!g.standInFile) return;
+            std::fprintf(g.standInFile,
+                         "frame,draws,standin_draws,noroom_draws,letgo_draws,failed_draws,noroom_slots,letgo_slots,"
+                         "failed_slots,kind_slots,remade,live_mb,memory_mb,charged_mb,images,doomed,waiting,"
+                         "let_go_stale,let_go_orphaned,let_go_budget,let_go_pressure\n");
+        }
+        const uint64_t slots[4] = { g.noneNoRoom, g.letGoAskedTotal, g.noneFailed, g.kindMismatches };
+        uint64_t held = 0;
+        for (const Image& image : g.images)
+            if (image.image && !image.borrowed) held++;
+        std::fprintf(g.standInFile,
+                     "%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%.1f,%.1f,%.1f,%llu,%zu,%zu,%llu,%llu,%llu,%llu\n",
+                     (unsigned long long)(g.frame - 1), (unsigned long long)g.frameDraws,
+                     (unsigned long long)g.frameStandIn, (unsigned long long)g.frameNoRoom,
+                     (unsigned long long)g.frameLetGo, (unsigned long long)g.frameFailed,
+                     (unsigned long long)(slots[0] - slotsBefore[0]), (unsigned long long)(slots[1] - slotsBefore[1]),
+                     (unsigned long long)(slots[2] - slotsBefore[2]), (unsigned long long)(slots[3] - slotsBefore[3]),
+                     (unsigned long long)g.frameRemade, double(g.liveBytes) / 1048576.0,
+                     double(g.memoryBytes) / 1048576.0, double(Charged()) / 1048576.0, (unsigned long long)held,
+                     g.doomed.size(), g.waits.Waiting(), (unsigned long long)g.letGoCount[kLetGoStale],
+                     (unsigned long long)g.letGoCount[kLetGoOrphan], (unsigned long long)g.letGoCount[kLetGoBudget],
+                     (unsigned long long)g.letGoCount[kLetGoPressure]);
+        if (g.frameStandIn || g.frame % 120 == 0) std::fflush(g.standInFile);
+        std::memcpy(slotsBefore, slots, sizeof slots);
+        g.frameDraws = g.frameStandIn = g.frameNoRoom = g.frameLetGo = g.frameFailed = g.frameRemade = 0;
+    }
+
+    // MW2_TRACE_STANDIN, the summary (the half-minute line and the end of the
+    // run): what each rule has let go, how long each image let go was gone
+    // before a draw named it again, the most the cache held, and how many
+    // draws sampled a stand-in.
+    void SayStandIns()
+    {
+        char gone[400] = "";
+        size_t at = 0;
+        for (uint32_t cause = 0; cause < kLetGoCauses && at < sizeof gone; cause++)
+            at += size_t(std::snprintf(gone + at, sizeof gone - at, "%s%s %llu (%llu MB), %llu of them bound again",
+                                       cause ? "; " : "", kLetGoNames[cause],
+                                       (unsigned long long)g.letGoCount[cause],
+                                       (unsigned long long)(g.letGoBytes[cause] >> 20),
+                                       (unsigned long long)g.remadeCount[cause]));
+        LOGI("textures: let go by rule: %s", gone);
+        LOGI("textures: frames from let go to bound again: under 16 %llu, 32 %llu, 64 %llu, 128 %llu, 256 %llu,"
+             " 600 %llu, 960 %llu, more %llu; %zu let go and not bound again yet",
+             (unsigned long long)g.remadeAfter[0], (unsigned long long)g.remadeAfter[1],
+             (unsigned long long)g.remadeAfter[2], (unsigned long long)g.remadeAfter[3],
+             (unsigned long long)g.remadeAfter[4], (unsigned long long)g.remadeAfter[5],
+             (unsigned long long)g.remadeAfter[6], (unsigned long long)g.remadeAfter[7], g.letGone.size());
+        LOGI("textures: the most held: images %llu MB, their memory %llu MB, charged against the budget %llu MB"
+             " (of it %llu MB on its way out); draws that sampled a stand-in: %llu of %llu (no room %llu, a let-go"
+             " id %llu), %llu failed for good",
+             (unsigned long long)(g.liveMost >> 20), (unsigned long long)(g.memoryMost >> 20),
+             (unsigned long long)(g.chargedMost >> 20), (unsigned long long)(g.doomedMost >> 20),
+             (unsigned long long)g.standInDraws, (unsigned long long)g.drawsTold,
+             (unsigned long long)g.standInDrawsNoRoom, (unsigned long long)g.standInDrawsLetGo,
+             (unsigned long long)g.standInDrawsFailed);
+        // What is held, by the Xenos format the title gave it.
+        uint64_t byFormat[64] = {}, bytesByFormat[64] = {};
+        for (const Image& image : g.images)
+            if (image.image && !image.borrowed && image.xenosFormat < 64)
+            {
+                byFormat[image.xenosFormat]++;
+                bytesByFormat[image.xenosFormat] += image.bytes;
+            }
+        char formats[600] = "";
+        size_t used = 0;
+        for (uint32_t format = 0; format < 64 && used < sizeof formats; format++)
+            if (byFormat[format])
+                used += size_t(std::snprintf(formats + used, sizeof formats - used, "%sfmt %u: %llu (%llu MB)",
+                                             used ? ", " : "", format, (unsigned long long)byFormat[format],
+                                             (unsigned long long)(bytesByFormat[format] >> 20)));
+        LOGI("textures: held by format: %s", formats);
+    }
+
     // "Recent" for an eviction that cannot wait for kUnusedFrames: it has to
     // reach past every frame slot whose recorded commands can still name an
     // image -- a slot is reused only once the GPU is done with it, so that
@@ -2795,7 +2953,7 @@ namespace
     // until it is given back, so the images let go here count as gone. The
     // same list every time: the pass a short heap asks for does not ask the
     // heap for a new one.
-    uint64_t EvictOldest(uint64_t graceFrames, uint64_t target, uint64_t& bytes)
+    uint64_t EvictOldest(uint64_t graceFrames, uint64_t target, uint64_t& bytes, uint32_t cause)
     {
         const uint64_t leaving = Charged() - Live();
         static std::vector<std::pair<uint64_t, uint64_t>> candidates;
@@ -2813,7 +2971,7 @@ namespace
             if (Live() + leaving <= target) break;
             bytes += g.images[size_t(id - 1)].bytes;
             count++;
-            Release(id);
+            Release(id, cause);
         }
         return count;
     }
@@ -2827,12 +2985,12 @@ namespace
 #if defined(MW2_ANDROID) || defined(__ANDROID__)
         // First pass: normal idle age. Then, if still over budget (e.g. a
         // streaming rush), the images not bound in recent frames go too.
-        uint64_t count = EvictOldest(kUnusedFrames + kSweepFrames, target, bytes);
-        if (Charged() > target) count += EvictOldest(kEmergencyFrames, target, bytes);
+        uint64_t count = EvictOldest(kUnusedFrames + kSweepFrames, target, bytes, kLetGoBudget);
+        if (Charged() > target) count += EvictOldest(kEmergencyFrames, target, bytes, kLetGoBudget);
 #else
         // The idle ones only (Idle): an id let go sooner could be given to
         // another image while a command yet to be made still names it.
-        const uint64_t count = EvictOldest(kUnusedFrames, target, bytes);
+        const uint64_t count = EvictOldest(kUnusedFrames, target, bytes, kLetGoBudget);
 #endif
 
         g.evicted += count;
@@ -2938,7 +3096,7 @@ namespace
         uint64_t count = 0, bytes = 0;
         if (g.pressure)
         {
-            count = EvictOldest(grace, charged / 4 * 3, bytes);
+            count = EvictOldest(grace, charged / 4 * 3, bytes, kLetGoPressure);
             g.pressureEvicted += count;
             g.pressureEvictedBytes += bytes;
         }
@@ -3004,6 +3162,14 @@ void vk::textures::NewFrame()
         g.letGoAsked = 0;
         g.kindMismatchesSaid = g.kindMismatches;
     }
+    if constexpr (diag::kOn)
+    {
+        g.liveMost = std::max(g.liveMost, g.liveBytes);
+        g.memoryMost = std::max(g.memoryMost, g.memoryBytes);
+        g.chargedMost = std::max(g.chargedMost, Charged());
+        g.doomedMost = std::max(g.doomedMost, g.doomedBytes);
+        if (StandInTrace()) StandInLine();
+    }
     if (!g.device) return;
     // Every half minute, what the cache holds and how much of it is in use.
     if constexpr (diag::kOn)
@@ -3067,6 +3233,7 @@ void vk::textures::NewFrame()
                  (unsigned long long)g.pressureEvicted, (unsigned long long)(g.pressureEvictedBytes >> 20),
                  (unsigned long long)(g.blocksGivenBack >> 20), (unsigned long long)(g.driverCacheTrimmed >> 20),
                  (unsigned long long)g.pressureEased);
+            if (StandInTrace()) SayStandIns();
         }
 #if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
     // Soon after a refusal, but not every frame of a run of them.
@@ -3193,6 +3360,23 @@ namespace
         g.pressureLookDue = true;
         return vk::textures::kNone;
     }
+
+    // MW2_TRACE_STANDIN: Upload has found no image for this texture and is
+    // about to make one. If one was let go before, this is its first bind
+    // since: by which rule, and how many frames ago.
+    void NoteRemade(const std::array<uint32_t, 6>& content)
+    {
+        const auto gone = g.letGone.find(content);
+        if (gone == g.letGone.end()) return;
+        const uint64_t waited = g.frame - gone->second.frame;
+        const size_t bucket = waited < 16 ? 0 : waited < 32 ? 1 : waited < 64 ? 2 : waited < 128 ? 3
+                            : waited < 256 ? 4 : waited < 600 ? 5 : waited < 960 ? 6 : 7;
+        g.remadeAfter[bucket]++;
+        g.remadeCount[gone->second.cause]++;
+        g.remadeBytes[gone->second.cause] += gone->second.bytes;
+        g.frameRemade++;
+        g.letGone.erase(gone);
+    }
 }
 
 uint64_t vk::textures::Upload(const gpu::TextureFetch& fetch, const char** error)
@@ -3243,6 +3427,18 @@ uint64_t vk::textures::Upload(const gpu::TextureFetch& fetch, const char** error
         RefreshIfChanged(held->second);
         return named;
     }
+
+    if constexpr (diag::kOn)
+        if (StandInTrace()) NoteRemade(content);
+    // MW2_TEXTURE_STANDIN_FMT=18,20 (diagnostics, a test): a texture of one of
+    // those Xenos formats is never made and samples the stand-in, to see what
+    // a stand-in does to the picture where it is sampled.
+    if constexpr (diag::kOn)
+        if (StandInFor(fetch.Format()))
+        {
+            if (error) *error = "MW2_TEXTURE_STANDIN_FMT";
+            return kNone;
+        }
 
     // A texture that found no room before (FailForRoom) samples the stand-in
     // until its wait is up, and is then made again -- in a frame that has not
@@ -3635,6 +3831,36 @@ uint32_t vk::textures::Handle(uint64_t id, uint8_t kind, const float** perTexel)
     return (image ? ElementOf(id) : uint32_t(kind)) | (sampler << vk::bindings::kHandleImageBits);
 }
 
+vk::textures::StandIns vk::textures::StandInSlots()
+{
+    return { g.letGoAskedTotal, g.noneNoRoom, g.noneFailed, g.kindMismatches };
+}
+
+void vk::textures::NoteNone(const gpu::TextureFetch& fetch)
+{
+    if constexpr (!diag::kOn) return;
+    std::array<uint32_t, 6> key{};
+    for (uint32_t i = 0; i < 6; i++) key[i] = fetch.d[i];
+    // One waiting to be made again, or refused just now, is a texture with no
+    // room; any other that came back with no image failed for good.
+    if (g.waits.Ask(key, g.frame) != room::Answer::New) g.noneNoRoom++;
+    else g.noneFailed++;
+}
+
+void vk::textures::NoteDraw(const StandIns& before)
+{
+    if constexpr (!diag::kOn) return;
+    const StandIns now = StandInSlots();
+    g.drawsTold++;
+    g.frameDraws++;
+    const bool noRoom = now.noRoom != before.noRoom, letGo = now.letGo != before.letGo,
+               failed = now.failed != before.failed;
+    if (noRoom) { g.standInDrawsNoRoom++; g.frameNoRoom++; }
+    if (letGo) { g.standInDrawsLetGo++; g.frameLetGo++; }
+    if (failed) { g.standInDrawsFailed++; g.frameFailed++; }
+    if (noRoom || letGo) { g.standInDraws++; g.frameStandIn++; }
+}
+
 void* vk::textures::Set() { return g.bindless; }
 
 bool vk::textures::Readback(uint64_t id, std::vector<uint8_t>& bytes, const char** error)
@@ -3756,6 +3982,15 @@ void vk::textures::Report()
          " another sampler state of an image already held",
          (unsigned long long)g.stale, (unsigned long long)(g.staleBytes >> 20),
          (unsigned long long)g.staleNotReally, (unsigned long long)g.shared);
+    if (StandInTrace())
+    {
+        SayStandIns();
+        if (g.standInFile)
+        {
+            std::fclose(g.standInFile);
+            g.standInFile = nullptr;
+        }
+    }
     if (g.markedEmpty)
         LOGI("textures: %llu binds painted magenta (MW2_MARK_EMPTY)",
              (unsigned long long)g.markedEmpty);
