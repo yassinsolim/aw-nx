@@ -41,8 +41,9 @@ What keeps a hook from being missed:
   - the strong alias. A hook of a function this did not keep weak is a second definition of sub_X, and the
     program does not link: a library made before a hook was added cannot be linked with the runtime that has it.
   - --library LIB --objects DIR: every recompiled function the runtime's objects define must be a weak symbol of
-    the library (switch/build.sh runs it on every build that has direct calls, for a plainer message than the
-    linker's).
+    the library, and no call in the library may go to __imp__X where X is weak (a compiler or a link that took a
+    weak alias for its function: the program would link and the hook not be reached). switch/build.sh runs it
+    on every build that has direct calls, for a plainer message than the linker's.
   - tests/direct_calls_test.py: every way the runtime's sources define a guest function is one this reads.
 
     tools/direct_calls.py --tree ppc_aw_mp_tu17 --out out/switch-ppc-awmp17-direct/generated --fp-exact
@@ -338,14 +339,20 @@ def symbols(nm, paths):
     return found
 
 
-def check_objects(library, objects, nm):
-    """Every recompiled function the runtime's objects define must be a weak symbol of the library."""
+def library_names(library, nm):
+    """The library's weak symbols, and its recompiled functions (X where it defines __imp__X too)."""
     weak, strong = set(), set()
     for kind, name in symbols(nm, [library]):
         (weak if kind in "WwVv" else strong).add(name)
     recompiled = {name[7:] for name in strong if name.startswith("__imp__")} & (weak | strong)
     if not recompiled:
         raise Unknown(f"{library} defines no recompiled function (__imp__X with its X)")
+    return weak, recompiled
+
+
+def check_objects(library, objects, nm):
+    """Every recompiled function the runtime's objects define must be a weak symbol of the library."""
+    weak, recompiled = library_names(library, nm)
     paths = [os.path.join(directory, name) for directory, _, names in os.walk(objects)
              for name in names if name.endswith((".o", ".obj"))]
     if not paths:
@@ -353,6 +360,42 @@ def check_objects(library, objects, nm):
     hooks = sorted({name for kind, name in symbols(nm, paths) if kind not in "WwVvUu" and name in recompiled})
     missed = [name for name in hooks if name not in weak]
     return hooks, missed, len(weak & recompiled), len(recompiled)
+
+
+# A relocation as objdump -r prints it: where, its kind, the symbol and what is added to it.
+RELOCATION = re.compile(r"^[0-9A-Fa-f]+\s+(R_\w+)\s+(\S+?)(?:[+-]0x[0-9A-Fa-f]+)?\s*$")
+
+
+def calls_past(library, nm, objdump):
+    """The library's calls of __imp__X where X is one of its weak names, counted by X, and the calls read.
+
+    A function the runtime may replace is called by its weak name, and a compiler or a link that took the weak
+    alias for its function would write the call to __imp__X instead: the program links, and a hook of X is not
+    reached from there. Nothing else says so."""
+    weak, recompiled = library_names(library, nm)
+    replaceable = weak & recompiled
+    try:
+        listing = subprocess.Popen([objdump, "-r", library], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                   text=True, errors="replace")
+    except OSError as problem:
+        raise Unknown(f"{objdump} did not start ({problem}): name the library's objdump with --objdump")
+    past, calls = {}, 0
+    for row in listing.stdout:
+        # Most of a library's relocations are of data (a counting build has ten million): the kind first.
+        if "CALL" not in row and "JUMP" not in row and "PLT" not in row:
+            continue
+        match = RELOCATION.match(row)
+        if not match or not re.search(r"CALL|JUMP|PLT", match.group(1)):
+            continue
+        calls += 1
+        target = match.group(2)
+        if target.startswith("__imp__") and target[7:] in replaceable:
+            past[target[7:]] = past.get(target[7:], 0) + 1
+    if listing.wait():
+        raise Unknown(f"{objdump} -r {library} failed")
+    if not calls:
+        raise Unknown(f"{objdump} -r {library} shows no call: its relocations are not read")
+    return past, calls
 
 
 def main():
@@ -365,6 +408,7 @@ def main():
     parser.add_argument("--library", help="with --objects: the recompiled library that was built")
     parser.add_argument("--objects", help="the runtime's build folder, whose objects are checked against --library")
     parser.add_argument("--nm", default="aarch64-none-elf-nm")
+    parser.add_argument("--objdump", help="the same tools' objdump (default: --nm's name with objdump for nm)")
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--no-direct", action="store_true", help="leave the calls and the aliases as generated")
     parser.add_argument("--fp-exact", action="store_true",
@@ -383,9 +427,20 @@ def main():
                 print("  the library is older than the hook (build it again: switch/build_ppc.sh), or the hook "
                       "is written in a way tools/direct_calls.py does not read", file=sys.stderr)
                 return 1
+            objdump = args.objdump or re.sub(r"nm(\.exe)?$", r"objdump\1", args.nm)
+            past, calls = calls_past(args.library, args.nm, objdump)
+            if past:
+                print(f"direct_calls: {sum(past.values())} calls in {args.library} go to a function itself where "
+                      "its weak name is to be called, so a hook of it is not reached from them:", file=sys.stderr)
+                for name, count in sorted(past.items()):
+                    print(f"  __imp__{name}: {count}", file=sys.stderr)
+                print("  the compiler or the link took a weak alias for its function: this library is not to be "
+                      "linked into a program", file=sys.stderr)
+                return 1
             if not args.quiet:
                 print(f"direct_calls: the runtime defines {len(hooks)} recompiled functions, each a weak symbol "
-                      f"of {os.path.basename(args.library)} ({weak} weak of {recompiled})")
+                      f"of {os.path.basename(args.library)} ({weak} weak of {recompiled}), and none of its "
+                      f"{calls} calls goes past a weak name")
             return 0
         if not args.tree:
             parser.error("--tree, or --library with --objects")

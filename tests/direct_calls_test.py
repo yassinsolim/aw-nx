@@ -16,7 +16,9 @@ Five things, the first three and the fifth's rewrite on any machine and without 
   3. That check bites: a made repository with a hook written each wrong way is refused.
   4. With a C++ compiler for ELF (Linux): the copies compile and link, a hooked function is reached by the hook
      from its direct callers' side and through the table, and a hook the tool was not told of DOES NOT LINK
-     (the strong alias is a second definition), which --library/--objects reports by name.
+     (the strong alias is a second definition), which --library/--objects reports by name. A library whose
+     calls of a hooked function go to the function itself (a compiler that took the weak alias for it) does
+     link and misses the hook: --library/--objects reads the calls' relocations and refuses it.
   5. --fp-exact: the negated multiply-adds (vnmsubfp, fnmsub, fnmadd) are written with switch/ppc/guest_fp.h's
      helpers in each form the recompiler has, nothing else moves, a form the tool does not know stops it; and
      (x86-64 Linux with a C++ compiler) the helpers negate every number and leave every NaN as it is.
@@ -481,6 +483,34 @@ def compiled(folder):
     hooks, missed, weak, recompiled = direct_calls.check_objects(direct, os.path.join(build, "direct"), nm)
     check(hooks == ["sub_82000030"] and not missed and weak == 1 and recompiled == 5,
           f"--objects: the one hook is of a weak symbol ({hooks}, {missed}, {weak} of {recompiled})")
+
+    # The other road past a hook: the call written to the function itself although its name is weak, as a
+    # compiler or a link that took the alias for its function would write it. Nothing of that in what was made;
+    # a library made so links, its direct callers miss the hook, and the calls' relocations say it.
+    objdump = shutil.which("objdump")
+    if objdump:
+        for name, lib in (("plain", plain), ("direct", direct)):
+            past, calls = direct_calls.calls_past(lib, nm, objdump)
+            check(not past and calls > 0, f"no call of the {name} library goes past a weak name: {past}, {calls} read")
+        taken = os.path.join(folder, "taken")
+        for n in (0, 1):
+            text = direct_calls.read(os.path.join(out, f"ppc_recomp.{n}.cpp"))
+            write(os.path.join(taken, f"ppc_recomp.{n}.cpp"),
+                  text.replace("\tsub_82000030(ctx, base);", "\t__imp__sub_82000030(ctx, base);"))
+        library_taken = library([os.path.join(taken, f"ppc_recomp.{n}.cpp") for n in (0, 1)], "taken")
+        linked, objects = program(library_taken, "taken")
+        output = run(os.path.join(build, "taken.exe")).stdout.strip()
+        # A: B (1, the import, C itself: 2), C itself again: 4, D: 104; C through the table is still the hook's.
+        check(linked.returncode == 0 and output == "104 11 1010",
+              f"calls written past the weak name link, and the hook is not reached from them: {output}")
+        past, _ = direct_calls.calls_past(library_taken, nm, objdump)
+        check(set(past) == {"sub_82000030"} and past["sub_82000030"] >= 2, f"the relocations show them: {past}")
+        tool = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "tools", "direct_calls.py"), "--library",
+                               library_taken, "--objects", objects, "--nm", nm], capture_output=True, text=True)
+        check(tool.returncode == 1 and "__imp__sub_82000030: " in tool.stderr,
+              f"and the tool refuses the library: rc {tool.returncode} {tool.stderr[-200:]}")
+    else:
+        print("direct_calls_test: no objdump here: the calls' relocations were not read")
 
     # A hook the library was made without: the plain library takes it, the direct one must not link.
     write(os.path.join(root, "runtime", "late.cpp"),
