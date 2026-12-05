@@ -11,14 +11,21 @@
 #   JOBS=<n>                parallel compiles (default 2; the recompiled sources are large)
 #   NVK_SDK=<folder>        a ready NVK SDK (lib/libvulkan.a, include/vulkan), such as the
 #                           one switch/setup.sh downloads; step 2 is then skipped
-#   DIRECT=1 LTO=1 PGO=generate|use
-#                           how the recompiled code is optimised (switch/build_ppc.sh), each
-#                           off unless asked. A program built with any of them is in a
-#                           folder of its own, out/switch-<title>-direct-lto and the like, so
-#                           that out/switch-<title> is always the plain one.
+#   DIRECT=1 LTO=1 PGO=generate|use FP_EXACT=0
+#                           how the recompiled code is built (switch/build_ppc.sh). A
+#                           program built with any of them is in a folder of its own,
+#                           out/switch-<title>-direct-lto and the like, so that
+#                           out/switch-<title> is always the plain one.
+#   PRINT=folder            only says which folder this build's program is made in
+#                           (switch/setup.sh asks)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TITLE="${TITLE:-aw}"
+if [ "${PRINT:-}" = folder ]; then
+    PPC_BUILD="$(TITLE="$TITLE" PRINT=folder bash "$ROOT/switch/build_ppc.sh")"
+    echo "$ROOT/out/switch-$TITLE${PPC_BUILD#"$ROOT/out/switch-ppc-$TITLE"}"
+    exit 0
+fi
 JOBS="${JOBS:-2}"
 MESA_DIR="${MESA_DIR:-/root/nx/mesa}"
 NVK_SDK="${NVK_SDK:-$MESA_DIR/mesa-unified-install/opt/devkitpro/portlibs/switch}"

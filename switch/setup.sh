@@ -23,6 +23,10 @@
 #   --no-sd               build the programs only (out/switch-*/*.nro)
 #   --titles "<list>"     which programs: aw (campaign), awmp (multiplayer), awmp17
 #                         (multiplayer with title update 17); default all that can be built
+#   --build <kind>        an optimised build of the recompiled code instead of the plain
+#                         one: direct, direct-lto or direct-lto-pgo (switch/build_ppc.sh says
+#                         what each is; the last needs a console's profile in switch/pgo/).
+#                         The programs are then out/switch-<title>-<kind>/<title>.nro
 #   --jobs <n>            parallel compiles (default: by the memory there is, 2 GB each)
 #   --build-mesa          build the NVK driver from source instead of downloading it
 #   --no-deps             do not install packages (they are there already)
@@ -46,7 +50,7 @@ say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;31msetup: %s\033[0m\n' "$*" >&2; exit 1; }
 
 GAME_ISO="" INSTALL_ISO="" DLC="" XEX_DIR="" XEXP="" SD="$ROOT/out/sd" TITLES="" JOBS=""
-BUILD_MESA=0 DEPS=1 YES=0
+BUILD_MESA=0 DEPS=1 YES=0 BUILD_KIND=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --game-iso)    GAME_ISO="$2"; shift 2 ;;
@@ -57,6 +61,7 @@ while [ $# -gt 0 ]; do
         --sd)          SD="$2"; shift 2 ;;
         --no-sd)       SD=""; shift ;;
         --titles)      TITLES="$2"; shift 2 ;;
+        --build)       BUILD_KIND="$2"; shift 2 ;;
         --jobs)        JOBS="$2"; shift 2 ;;
         --build-mesa)  BUILD_MESA=1; shift ;;
         --no-deps)     DEPS=0; shift ;;
@@ -65,6 +70,18 @@ while [ $# -gt 0 ]; do
         *) echo "setup: unknown option $1" >&2; usage 1 ;;
     esac
 done
+
+# --build names a kind of build by its folder's suffix; switch/build.sh says where a
+# kind's program is made (program <title>).
+BUILD_ENV=()
+case "$BUILD_KIND" in
+    "") ;;
+    direct)         BUILD_ENV=(DIRECT=1) ;;
+    direct-lto)     BUILD_ENV=(DIRECT=1 LTO=1) ;;
+    direct-lto-pgo) BUILD_ENV=(DIRECT=1 LTO=1 PGO=use) ;;
+    *) die "--build: direct, direct-lto or direct-lto-pgo, not $BUILD_KIND" ;;
+esac
+program() { env "${BUILD_ENV[@]}" TITLE="$1" PRINT=folder bash switch/build.sh; }
 
 # ---- what there is to work from --------------------------------------------
 [ "$(uname -s)" = Linux ] || die "run this in Ubuntu 24.04 or WSL2"
@@ -180,7 +197,7 @@ fi
 # ---- the programs ----------------------------------------------------------
 for t in $TITLES; do
     say "$t: recompile, compile and link (the longest step)"
-    TITLE="$t" JOBS="$JOBS" MESA_DIR="$MESA_DIR" NVK_SDK="$NVK_SDK" \
+    env "${BUILD_ENV[@]}" TITLE="$t" JOBS="$JOBS" MESA_DIR="$MESA_DIR" NVK_SDK="$NVK_SDK" \
         ISO="$GAME_ISO" XEX_DIR="$XEX_DIR" DLC="$DLC" XEXP="$XEXP" bash switch/build.sh
 done
 say "the launcher"
@@ -193,7 +210,7 @@ if [ -n "$SD" ]; then
     say "the SD card's files, in $SD"
     mkdir -p "$SD/switch/aw-nx" "$SD/aw-nx/bin" "$SD/aw-nx/dlc" out/logs
     cp out/switch-launcher/aw-nx.nro "$SD/switch/aw-nx/aw-nx.nro"
-    for t in $TITLES; do cp "out/switch-$t/$t.nro" "$SD/aw-nx/bin/$t.nro"; done
+    for t in $TITLES; do cp "$(program "$t")/$t.nro" "$SD/aw-nx/bin/$t.nro"; done
     if [ -n "$GAME_ISO" ]; then
         echo "the Game Disc's files"
         python3 tools/xdvdfs.py "$GAME_ISO" "$SD/aw-nx/game" > out/logs/sd_game.log
@@ -219,7 +236,7 @@ if [ -n "$SD" ]; then
 fi
 
 say "done"
-for t in $TITLES; do ls -la "out/switch-$t/$t.nro"; done
+for t in $TITLES; do ls -la "$(program "$t")/$t.nro"; done
 if [ -n "$SD" ]; then
     cat <<EOF
 
