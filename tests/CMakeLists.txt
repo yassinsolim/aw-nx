@@ -231,6 +231,41 @@ endif()
 add_test(NAME direct-calls COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/direct_calls_test.py")
 add_test(NAME pgo-counters COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/pgo_counters_test.py")
 set_tests_properties(pgo-counters PROPERTIES SKIP_RETURN_CODE 77)
+# ---- the warm-up's recorded pipelines and the Switch's heap -----------------
+# When the warm-up of a previous run's recorded pipelines asks how much of the
+# Switch's heap is free (runtime/gpu/vulkan/warmup_floor.h): seldom, and never
+# for a pipeline that is there already -- the asking is every free piece of
+# the heap walked under malloc's lock, and asked for each of a player's 31,402
+# records it was three minutes of every start (4 Dec 2026). The rules alone
+# first; then the renderer's own warm-up (renderer_pipelines.cpp, compiled as
+# the Switch compiles it, with the Vulkan headers and nothing of a driver)
+# fed lists the check writes, a list a process: one whose pipelines are there,
+# one shaped as that player's, one that does not fit under the floor, and one
+# with the floor switched off.
+add_executable(warmup-floor-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/warmup_floor_test.cpp")
+target_include_directories(warmup-floor-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME warmup-floor COMMAND warmup-floor-test)
+add_executable(warmup-list-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/warmup_list_test.cpp"
+    "${MW2_RUNTIME}/gpu/vulkan/renderer_pipelines.cpp")
+target_include_directories(warmup-list-test PRIVATE "${MW2_RUNTIME}")
+if(TARGET Vulkan::Headers)
+    target_link_libraries(warmup-list-test PRIVATE Vulkan::Headers)
+elseif(TARGET Vulkan::Vulkan)
+    target_include_directories(warmup-list-test PRIVATE
+        $<TARGET_PROPERTY:Vulkan::Vulkan,INTERFACE_INCLUDE_DIRECTORIES>)
+endif()
+target_compile_definitions(warmup-list-test PRIVATE MW2_HAVE_VULKAN=1 MW2_SWITCH=1)
+find_package(Threads)
+if(Threads_FOUND)
+    target_link_libraries(warmup-floor-test PRIVATE Threads::Threads)
+    target_link_libraries(warmup-list-test PRIVATE Threads::Threads)
+endif()
+add_test(NAME warmup-list-there COMMAND warmup-list-test there)
+add_test(NAME warmup-list-player COMMAND warmup-list-test player)
+add_test(NAME warmup-list-floor COMMAND warmup-list-test floor)
+add_test(NAME warmup-list-off COMMAND warmup-list-test off)
 
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
@@ -252,4 +287,6 @@ if(WIN32)
     target_link_options(clock-choice-test PRIVATE -static)
     target_link_options(heap-zone-test PRIVATE -static)
     target_link_options(stale-disconnect-test PRIVATE -static)
+    target_link_options(warmup-floor-test PRIVATE -static)
+    target_link_options(warmup-list-test PRIVATE -static)
 endif()
