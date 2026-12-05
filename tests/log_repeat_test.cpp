@@ -120,6 +120,19 @@ int main()
                                              std::to_string(Count(lines, "restaged")));
     }
 
+    // A line of a series (LOGT: the sound's counters, one a second) is never
+    // folded: four hundred seconds that read alike are four hundred lines.
+    {
+        const std::vector<std::string> lines = Written("series", []
+        {
+            for (int i = 0; i < 400; i++) LOGT("case-series: dry +%d (%d), cushion %u frames", 0, 7, 4u);
+        });
+        Check(Count(lines, "case-series") == 400, "400 counter lines are written 400 times, not " +
+                                                  std::to_string(Count(lines, "case-series")));
+        if (!lines.empty())
+            Check(lines.front().rfind("[i] ", 0) == 0, "and carry the level marker: " + lines.front());
+    }
+
     // Shader and pipeline hashes are written without 0x too, and are the other
     // thing here that repeats with only a number changing.
     {

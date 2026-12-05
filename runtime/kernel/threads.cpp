@@ -5,6 +5,7 @@
 #include "objects.h"
 #include "../guest.h"
 #include "../log.h"
+#include "../env.h"
 #include "../crash.h"
 #include "../platform.h"
 #include "../title.h"
@@ -17,6 +18,9 @@
 #include <cstdio>
 #include <memory>
 #include <utility>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 using namespace kernel;
 
@@ -43,6 +47,31 @@ namespace
                                                       : platform::ThreadAffinityRole::SpareCore;
     }
 
+    // The title's threads that feed a film's sound, by the names it gives them
+    // (RtlRaiseException, exceptions.cpp). Bink asks for its own threads'
+    // priorities relative to the thread that opens a film, which on Horizon
+    // is the difference between a sound thread that runs when it is wanted
+    // and one that waits behind the loader (docs/audio.md): they are raised
+    // to the sound's own priority whatever they asked for (MW2_AUDIO_THREADS=0
+    // leaves them as asked).
+    constexpr int32_t kSoundIncrement = 16;          // time critical: the sound's priority (platform::GuestThreadPriority)
+
+    bool FeedsSound(const std::string& name) { return name == "Bink Snd" || name == "Bink IO"; }
+
+    bool SoundThreadsRaised()
+    {
+        static const bool on = env::Number("MW2_AUDIO_THREADS", 1) != 0;
+        return on;
+    }
+
+    struct GuestThread;
+    // The guest thread this host thread is; null for any other (the main
+    // thread, the audio mixer's).
+    thread_local GuestThread* t_self = nullptr;
+
+    std::mutex g_registryLock;
+    std::unordered_map<uint32_t, std::weak_ptr<GuestThread>> g_registry;   // by the guest's thread id
+
     // Signalled once it has exited, which is what a wait on a thread waits for.
     struct GuestThread : Dispatcher
     {
@@ -56,6 +85,26 @@ namespace
         std::atomic<uint32_t> hostThread{ 0 };   // platform::ThreadId, once it runs
         std::atomic<uintptr_t> hostHandle{ 0 };  // platform::ThreadHandle, once it runs
         std::atomic<int32_t> priority{ 0 };      // KeSetBasePriorityThread's increment
+        // What the thread's name puts under what the title asked: 0 none.
+        std::atomic<int32_t> floor{ 0 };
+        // The increment the host thread runs at: what was asked, or the floor.
+        int32_t Increment() const
+        {
+            const int32_t asked = priority.load(), least = floor.load();
+            return least ? std::max(asked, least) : asked;
+        }
+
+        // The title named this thread. A name that is a film's sound's raises
+        // it (kSoundIncrement), now if it runs and when it starts if not.
+        void Named(const std::string& given)
+        {
+            if (!SoundThreadsRaised() || !FeedsSound(given)) return;
+            floor.store(kSoundIncrement);
+            if (const uintptr_t handle = hostHandle.load()) platform::GuestThreadPriority(Increment(), handle);
+            LOGI("audio: guest thread %u (\"%s\") feeds a film's sound and runs at the sound's priority (it asked %+d)",
+                 threadId, given.c_str(), priority.load());
+        }
+
         bool exited = false;      // under the dispatcher lock
         Event resumeGate;         // signalled when the thread may run
 
@@ -102,11 +151,12 @@ namespace
             Dispatcher* gate = &resumeGate;
             Wait(&gate, 1, false, nullptr);
             hostThread = platform::ThreadId();
+            t_self = this;
             platform::SetThreadAffinity(RoleOn(processor));
             platform::GuestThreadPriority();
             // The title may have set its priority while it was suspended.
             hostHandle = platform::ThreadHandle();
-            if (const int32_t asked = priority.load()) platform::GuestThreadPriority(asked, 0);
+            if (const int32_t asked = Increment()) platform::GuestThreadPriority(asked, 0);
 
             // ExCreateThread's fourth argument is XAPI's thread-startup shim, and the
             // kernel enters that rather than the routine: it installs the per-thread state
@@ -187,6 +237,10 @@ PPC_FUNC(__imp__ExCreateThread)
     uint32_t handle = InsertHandle(t, crash::CurrentThreadName(), uint32_t(ctx.lr));
     if (handleOut) *handleOut = handle;
     if (threadIdOut) *threadIdOut = t->threadId;
+    {
+        std::lock_guard registry(g_registryLock);
+        g_registry[t->threadId] = t;
+    }
     // The KTHREAD is the thread's dispatcher header: ObReferenceObjectByHandle
     // hands it out and KeResumeThread and KeSetAffinityThread take it.
     constexpr uint32_t kCurrentThreadOffset = 256;   // KPCR.CurrentThread
@@ -260,23 +314,28 @@ PPC_FUNC(__imp__KeSetAffinityThread)
         LOGW("KeSetAffinityThread: %08X is not a guest thread", ctx.r3.u32);
     ctx.r3.u64 = affinity;
 }
+
 // KeSetBasePriorityThread(thread, increment): the console's priorities, which
 // Horizon needs as the console did (platform::GuestThreadPriority). Answers
-// the increment the thread had before.
+// the increment the thread had before. Said once for each increment a thread
+// asks, up to four, with the priority it then runs at where the host says:
+// the Database thread asks for +1 and +0 sixty times a second, and the first
+// 64 lines of a run were all its.
 PPC_FUNC(__imp__KeSetBasePriorityThread)
 {
     constexpr uint32_t kCurrentThreadOffset = 256;   // KPCR.CurrentThread
     const uint32_t object = ctx.r3.u32;
     const int32_t increment = int32_t(ctx.r4.u32);
     static thread_local int32_t t_ownPriority = 0;   // a thread that is no GuestThread: the main thread
-    int32_t before = 0;
+    int32_t before = 0, applied = increment;
     uint32_t id = 0, routine = 0;
     if (auto t = ObjectAtAs<GuestThread>(object))
     {
         before = t->priority.exchange(increment);
         id = t->threadId;
         routine = t->startAddress;
-        if (const uintptr_t handle = t->hostHandle.load()) platform::GuestThreadPriority(increment, handle);
+        applied = t->Increment();
+        if (const uintptr_t handle = t->hostHandle.load()) platform::GuestThreadPriority(applied, handle);
     }
     else if (object == *GuestPtr<be32>(ctx.r13.u32 + kCurrentThreadOffset))
     {
@@ -284,16 +343,50 @@ PPC_FUNC(__imp__KeSetBasePriorityThread)
         id = 1;
         platform::GuestThreadPriority(increment, 0);
     }
-    static std::atomic<uint32_t> s_said{ 0 };
-    if (s_said.fetch_add(1, std::memory_order_relaxed) < 64)
-        LOGI("thread %u (routine %08X) asks for priority %+d (was %+d)", id, routine, increment, before);
+    static std::mutex s_askedLock;
+    static std::unordered_map<uint32_t, std::vector<int32_t>> s_asked;   // by the thread's id
+    bool say = false;
+    {
+        std::lock_guard asked(s_askedLock);
+        std::vector<int32_t>& seen = s_asked[id];
+        if (seen.size() < 4 && std::find(seen.begin(), seen.end(), increment) == seen.end())
+        {
+            seen.push_back(increment);
+            say = true;
+        }
+    }
+    if (say)
+    {
+        const int runs = platform::GuestPriority(applied);
+        char at[48] = "";
+        if (runs >= 0) std::snprintf(at, sizeof at, ", runs at priority 0x%X", unsigned(runs));
+        LOGI("thread %u (routine %08X) asks for priority %+d (was %+d)%s", id, routine, increment, before, at);
+    }
     ctx.r3.u64 = uint32_t(before);
 }
+
+// The title named a guest thread (kernel.h).
+void kernel::NameThread(uint32_t id, const std::string& name)
+{
+    std::shared_ptr<GuestThread> held;
+    GuestThread* t = nullptr;
+    if (id == 0 || id == 0xFFFFFFFFu) t = t_self;
+    else
+    {
+        std::lock_guard registry(g_registryLock);
+        const auto found = g_registry.find(id);
+        if (found != g_registry.end()) held = found->second.lock();
+        t = held.get();
+    }
+    if (t) t->Named(name);
+}
+
 PPC_FUNC(__imp__KeQueryBasePriorityThread)
 {
     auto t = ObjectAtAs<GuestThread>(ctx.r3.u32);
     ctx.r3.u64 = t ? uint32_t(t->priority.load()) : 0;
 }
+
 // NtYieldExecution(): the processor to whoever is ready for it. Black Ops
 // III's SwitchToThread (sub_826C72E0) tells its caller whether another thread
 // ran by the answer not being STATUS_NO_YIELD_PERFORMED; the host does not

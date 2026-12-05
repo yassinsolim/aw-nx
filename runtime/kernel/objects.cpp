@@ -54,6 +54,17 @@ namespace
 
     DispatcherMutex g_dispatcher;
 
+    // What the calling thread has spent asleep in a wait, a sleep or a lock's
+    // slow path (kernel::BlockedNanoseconds).
+    thread_local uint64_t t_blockedNs = 0;
+    // The part of it the dispatcher's own lock held the thread off.
+    thread_local uint64_t t_lockedNs = 0;
+
+    uint64_t Since(Clock::time_point from)
+    {
+        return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - from).count());
+    }
+
     std::mutex g_handleLock;
     std::unordered_map<uint32_t, std::shared_ptr<Object>> g_handles;
     uint32_t g_nextHandle = 0x00010004;
@@ -212,24 +223,37 @@ uintptr_t kernel::CurrentThread()
 
 DispatcherMutex& kernel::DispatcherLock() { return g_dispatcher; }
 
+uint64_t kernel::BlockedNanoseconds() { return t_blockedNs; }
+uint64_t kernel::LockedNanoseconds() { return t_lockedNs; }
+void kernel::NoteBlocked(uint64_t nanoseconds) { t_blockedNs += nanoseconds; }
+
 #ifdef MW2_SWITCH
 void kernel::DispatcherMutex::LockSlow()
 {
     // What it guards is a few loads and stores and at most a wake, so the
     // holder is usually done before a thread would be asleep.
     static const int spins = int(env::Number("MW2_DISPATCH_SPINS", 2000));
+    const Clock::time_point from = Clock::now();
     for (int i = 0; i < spins; i++)
     {
         __asm__ volatile("yield");
         uint32_t free = 0;
         if (word_.load(std::memory_order_relaxed) == 0 &&
             word_.compare_exchange_weak(free, 1, std::memory_order_acquire))
+        {
+            const uint64_t held = Since(from);
+            t_lockedNs += held;
+            t_blockedNs += held;
             return;
+        }
     }
     // Held as 2 from here: its unlock wakes one sleeper, which takes it only if
     // nobody has in between.
     while (word_.exchange(2, std::memory_order_acquire) != 0)
         svcWaitForAddress(&word_, ArbitrationType_WaitIfEqual, 2, -1);
+    const uint64_t held = Since(from);
+    t_lockedNs += held;
+    t_blockedNs += held;
 }
 
 void kernel::DispatcherMutex::WakeOne() { svcSignalToAddress(&word_, SignalType_Signal, 0, 1); }
@@ -465,6 +489,8 @@ uint32_t kernel::Wait(Dispatcher* const* objects, uint32_t count, bool all,
             // Look once more now that a set without the lock will see us.
             continue;
         }
+        const Clock::time_point slept = Clock::now();
+        const uint64_t lockedBefore = t_lockedNs;
 #ifdef MW2_SWITCH
         // Every wake happens under the lock, so none is missed between the
         // look above and the sleep: one after the unlock leaves `woken` 1.
@@ -479,6 +505,8 @@ uint32_t kernel::Wait(Dispatcher* const* objects, uint32_t count, bool all,
         if (timed) block.wake.wait_until(held, deadline);
         else block.wake.wait(held);
 #endif
+        const uint64_t away = Since(slept);
+        t_blockedNs += away - std::min(away, t_lockedNs - lockedBefore);
     }
     if (registered)
         for (uint32_t i = 0; i < count; i++)

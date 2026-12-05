@@ -142,6 +142,16 @@ namespace horizon
         uint32_t CushionFrames();
         // How late the mixer finished a frame, after it handed it over.
         void MixedLate(int64_t nanoseconds);
+        // What the game is doing says how much to hold at least (frames beyond
+        // the device's) and whether the silence audout has played counts for
+        // now (audio_cushion.h, audio_phase.h).
+        void Hold(uint32_t floorFrames, bool boostCounts);
+        // What the cushion beyond the device's frames is made of: what the late
+        // spells ask, what the silence heard has added, and the phase's floor.
+        void Parts(uint32_t& spelled, uint32_t& heard, uint32_t& floor);
+        // The slowest call to the audio service since the last asking, in
+        // nanoseconds (and starts again).
+        uint64_t TakeSlowestCall();
         // The times audout had nothing left to play.
         uint64_t Underruns();
     }

@@ -16,6 +16,8 @@
 #include "../android/android.h"
 #elif defined(MW2_SWITCH)
 #include "../switch/horizon.h"
+#elif defined(MW2_AUDIO_SIM)
+#include "../platform.h"
 #endif
 #include "../kernel/kernel.h"
 
@@ -969,6 +971,10 @@ void apu::xma::RegisterStore(uint32_t address, uint32_t value)
         // for a core until the thread on it waits: in the campaign the mixer
         // ran at 86% of real time behind it.
         thread_local const bool raised = (horizon::RaiseAudioPriority(), true);
+        (void)raised;
+#elif defined(MW2_AUDIO_SIM)
+        // And on the PC's model of Horizon (platform.cpp, MW2_SIM_HORIZON).
+        thread_local const bool raised = (platform::GuestThreadPriority(16, 0), true);
         (void)raised;
 #endif
         ForEachContext((r - kRegKick0) * 32, value, [](Context& c) { c.Work(); });

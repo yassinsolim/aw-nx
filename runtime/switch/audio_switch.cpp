@@ -6,10 +6,13 @@
 // audout as soon as it is mixed, so what audout holds is known to the frame
 // and the mixer keeps it at a cushion (apu/audio.cpp): what audout needs when
 // the mixer is on time, and more for a while after the mixer has finished
-// frames late. Four frames to a buffer, counted with the one being filled as
-// if audout had it, left audout nothing to play every time the mixer was a
-// little late: in the campaign's opening, 832 gaps in 88 seconds of sound.
+// frames late, after audout has played silence, and while the game is in a
+// boot, a load or a film (audio_cushion.h, audio_governor.h). Four frames to a
+// buffer, counted with the one being filled as if audout had it, left audout
+// nothing to play every time the mixer was a little late: in the campaign's
+// opening, 832 gaps in 88 seconds of sound.
 #include "horizon.h"
+#include "../audio_governor.h"
 #include "../log.h"
 
 #include <switch.h>
@@ -33,6 +36,9 @@ namespace
     // What audout holds when the mixer is on time: the mixer is woken on
     // time above every other thread, and takes a millisecond or two to mix.
     constexpr uint32_t kDeviceFrames = 4;              // 21.3 ms
+    // The most the cushion asks audout to hold beyond that: 4 and 20 are 24
+    // frames, 128 ms, under the 28 the mixer drops above.
+    constexpr uint32_t kMostCushion = 20;              // 107 ms
 
     std::mutex g_lock;
     bool g_open = false;
@@ -45,13 +51,33 @@ namespace
     std::atomic<uint64_t> g_underruns{ 0 };
     bool g_warnedAppend = false;
 
+    // The slowest call to the audio service since it was last asked (in
+    // nanoseconds): a mixer thread that waits on audout's answer is late for
+    // it, whatever the processor was doing.
+    std::atomic<uint64_t> g_slowest{ 0 };
+
+    // The rules for what to hold beyond the device's frames: the mixer's
+    // thread feeds them, the rest read.
+    audio_governor::Governor g_governor(kDeviceFrames, kMostCushion);
+
+    int64_t Nanoseconds() { return int64_t(armTicksToNs(armGetSystemTick())); }
+
+    void NoteCall(int64_t from)
+    {
+        const uint64_t took = uint64_t(Nanoseconds() - from);
+        if (took > g_slowest.load(std::memory_order_relaxed)) g_slowest.store(took, std::memory_order_relaxed);
+    }
+
     void Reclaim()
     {
         for (;;)
         {
             AudioOutBuffer* released = nullptr;
             u32 count = 0;
-            if (R_FAILED(audoutGetReleasedAudioOutBuffer(&released, &count)) || !count || !released) break;
+            const int64_t from = Nanoseconds();
+            const Result rc = audoutGetReleasedAudioOutBuffer(&released, &count);
+            NoteCall(from);
+            if (R_FAILED(rc) || !count || !released) break;
             g_free[g_freeCount++] = released;
             if (g_queued) g_queued--;
         }
@@ -64,31 +90,6 @@ namespace
                 LOGW("audout: nothing left to play (%llu time%s)", (unsigned long long)n, n == 1 ? "" : "s");
         }
     }
-
-    // How late the mixer has been finishing its frames, in its frames: the
-    // Android sink's measure (runtime/android/audio.cpp), which the cushion
-    // grows by while it goes on. A spell is over when no frame has been late
-    // for a quarter of a second, and after a second in any case; the cushion
-    // is the third longest spell of this quarter-minute or the one before.
-    constexpr uint32_t kMostLateFrames = 20;           // 107 ms
-    constexpr int64_t kLatePeriodNs = 15'000'000'000;
-    constexpr int64_t kSpellApartNs = 250'000'000;
-    constexpr int64_t kFrameNs = 1'000'000'000ll * kFrameSamples / 48000;
-    struct Late
-    {
-        uint32_t worst[3]{};
-        void Add(uint32_t frames)
-        {
-            for (uint32_t& place : worst)
-                if (frames > place) std::swap(frames, place);
-        }
-    };
-    Late g_lateNow, g_lateBefore;                      // the mixer's thread
-    uint32_t g_spellFrames = 0;
-    int64_t g_latePeriodEnds = 0, g_lastLateAt = 0, g_spellBegan = 0;
-    std::atomic<uint32_t> g_lateFrames{ 0 };
-
-    int64_t Nanoseconds() { return int64_t(armTicksToNs(armGetSystemTick())); }
 }
 
 bool horizon::audio::Open()
@@ -117,6 +118,7 @@ bool horizon::audio::Open()
     }
     g_freeCount = kBuffers;
     g_open = true;
+    g_governor.Reset(Nanoseconds(), 0);
     return true;
 }
 
@@ -143,7 +145,9 @@ void horizon::audio::Write(const float* samples, uint32_t frames)
         }
         buffer->data_size = count * 2 * sizeof(int16_t);
         armDCacheFlush(buffer->buffer, buffer->data_size);
+        const int64_t from = Nanoseconds();
         const Result rc = audoutAppendAudioOutBuffer(buffer);
+        NoteCall(from);
         if (R_SUCCEEDED(rc)) { g_queued++; g_dry = false; continue; }
         g_free[g_freeCount++] = buffer;
         if (!g_warnedAppend)
@@ -162,39 +166,27 @@ uint32_t horizon::audio::QueuedFrames()
     return g_queued;
 }
 
-uint32_t horizon::audio::DeviceFrames() { return kDeviceFrames; }
+uint32_t horizon::audio::DeviceFrames() { return g_governor.DeviceFrames(); }
 
-uint32_t horizon::audio::CushionFrames() { return kDeviceFrames + g_lateFrames.load(std::memory_order_relaxed); }
+uint32_t horizon::audio::CushionFrames() { return g_governor.CushionFrames(); }
 
 void horizon::audio::MixedLate(int64_t nanoseconds)
 {
-    const int64_t now = Nanoseconds();
-    if (g_spellFrames && (now - g_lastLateAt >= kSpellApartNs || now - g_spellBegan >= 4 * kSpellApartNs))
-    {
-        g_lateNow.Add(g_spellFrames);
-        g_spellFrames = 0;
-    }
-    if (now >= g_latePeriodEnds)
-    {
-        g_lateBefore = g_lateNow;
-        g_lateNow = Late{};
-        g_latePeriodEnds = now + kLatePeriodNs;
-    }
-    // The cushion has a frame for the mixer's lateness already.
-    if (nanoseconds > kFrameNs)
-    {
-        if (!g_spellFrames) g_spellBegan = now;
-        g_spellFrames = std::max(g_spellFrames, std::min(kMostLateFrames, uint32_t((nanoseconds - 1) / kFrameNs)));
-        g_lastLateAt = now;
-    }
-    Late withThis = g_lateNow;
-    withThis.Add(g_spellFrames);
-    const uint32_t wanted = std::max(withThis.worst[2], g_lateBefore.worst[2]);
-    const uint32_t had = g_lateFrames.exchange(wanted, std::memory_order_relaxed);
-    if (wanted != had && (wanted == 0 || had == 0))
-        LOGI("audio: the mixer %s; audout holds %u ms when it is on time", wanted
-             ? "is finishing its frames late (the processor is busy)" : "is on time again",
-             unsigned((kDeviceFrames + wanted) * kFrameNs / 1'000'000));
+    g_governor.MixedLate(nanoseconds, Nanoseconds(), g_underruns.load(std::memory_order_relaxed));
 }
+
+void horizon::audio::Hold(uint32_t floorFrames, bool boostCounts)
+{
+    g_governor.Hold(floorFrames, boostCounts, Nanoseconds());
+}
+
+void horizon::audio::Parts(uint32_t& spelled, uint32_t& heard, uint32_t& floor)
+{
+    spelled = g_governor.Spelled();
+    heard = g_governor.Heard();
+    floor = g_governor.Floor();
+}
+
+uint64_t horizon::audio::TakeSlowestCall() { return g_slowest.exchange(0, std::memory_order_relaxed); }
 
 uint64_t horizon::audio::Underruns() { return g_underruns.load(std::memory_order_relaxed); }

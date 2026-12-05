@@ -49,6 +49,21 @@ namespace kernel
     // thread that runs guest code (the audio worker).
     uint32_t NewThreadId();
 
+    // The title named a guest thread (the 0x406D1388 exception, which names
+    // the caller with an id of 0 or -1 and another thread by its guest id):
+    // the threads that feed a film's sound are raised to the sound's
+    // priority by their names (MW2_AUDIO_THREADS, threads.cpp).
+    void NameThread(uint32_t guestThreadId, const std::string& name);
+
+    // The time the calling thread has spent so far asleep in the kernel's waits
+    // and sleeps and held off the dispatcher's lock, which the sound's counters
+    // take either side of a mixer frame to say whether it waited (objects.cpp).
+    uint64_t BlockedNanoseconds();
+    // The part of it spent held off the dispatcher's own lock, and a sleep
+    // the caller took itself (a guest thread's Sleep) added to it.
+    uint64_t LockedNanoseconds();
+    void NoteBlocked(uint64_t nanoseconds);
+
     // The kernel publishes a small block of clock values the title reads directly
     // rather than through a call. It arrives as a data import, which nothing
     // resolves, so it has to be created and kept ticking here. 100ns ticks since

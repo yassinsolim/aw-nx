@@ -1,7 +1,9 @@
 #include "platform.h"
 
+#include "guest_priority.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -72,11 +74,61 @@ void platform::SetThreadName(const char* name)
     if (set) set(GetCurrentThread(), wide);
 }
 
-void platform::LowerThreadPriority() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); }
+namespace
+{
+    // MW2_SIM_HORIZON=1: the Switch's scheduling on a PC, to measure what that
+    // scheduler does with the priorities the title and the runtime ask for
+    // (docs/audio.md). Horizon runs the highest priority ready on a core, takes
+    // a core from nothing of its own priority and boosts nothing that wakes;
+    // here the same numbers (guest_priority.h) are Windows' own seven levels in
+    // their order, with the boosting off, and the process held to a few of the
+    // PC's processors from outside. Not the same scheduler: the same order.
+    bool Horizon()
+    {
+        static const bool on = [] {
+            const char* asked = std::getenv("MW2_SIM_HORIZON");
+            return asked && *asked && !(asked[0] == '0' && !asked[1]);
+        }();
+        return on;
+    }
+
+    int LevelFor(int horizon)
+    {
+        if (horizon <= guest_priority::kAudio) return THREAD_PRIORITY_HIGHEST;
+        if (horizon <= guest_priority::kRuntime) return THREAD_PRIORITY_NORMAL;
+        if (horizon <= guest_priority::kAboveGuest) return THREAD_PRIORITY_BELOW_NORMAL;
+        if (horizon < guest_priority::kLeastBackground) return THREAD_PRIORITY_LOWEST;
+        return THREAD_PRIORITY_IDLE;
+    }
+
+    void Apply(HANDLE thread, int horizon)
+    {
+        SetThreadPriorityBoost(thread, TRUE);
+        SetThreadPriority(thread, LevelFor(horizon));
+    }
+}
+
+void platform::LowerThreadPriority()
+{
+    if (Horizon()) Apply(GetCurrentThread(), guest_priority::Lower());
+    else SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+}
 void platform::IdleThreadPriority() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE); }
-void platform::GuestThreadPriority() {}
-void platform::GuestThreadPriority(int, uintptr_t) {}
-uintptr_t platform::ThreadHandle() { return 0; }
+void platform::GuestThreadPriority() { if (Horizon()) Apply(GetCurrentThread(), guest_priority::kGuest); }
+void platform::GuestThreadPriority(int increment, uintptr_t handle)
+{
+    if (Horizon()) Apply(handle ? HANDLE(handle) : GetCurrentThread(), guest_priority::For(increment));
+}
+int platform::GuestPriority(int increment) { return Horizon() ? guest_priority::For(increment) : -1; }
+uintptr_t platform::ThreadHandle()
+{
+    if (!Horizon()) return 0;
+    // A handle another thread can use: the pseudo-handle is only the caller's.
+    HANDLE real = nullptr;
+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &real, 0, FALSE,
+                    DUPLICATE_SAME_ACCESS);
+    return uintptr_t(real);
+}
 
 // Only Android pins threads (below): a desktop scheduler places them better
 // than a guess at the machine's cores would.
@@ -234,6 +286,7 @@ void platform::IdleThreadPriority()
 void platform::GuestThreadPriority() {}
 void platform::GuestThreadPriority(int, uintptr_t) {}
 uintptr_t platform::ThreadHandle() { return 0; }
+int platform::GuestPriority(int) { return -1; }
 
 #if defined(__ANDROID__)
 #include "log.h"

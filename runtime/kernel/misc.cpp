@@ -221,7 +221,10 @@ PPC_FUNC(__imp__KeDelayExecutionThread)
                 LOGW("KeDelayExecutionThread: sleeping %.1f seconds", double(ns) / 1e9);
             const bool traced = pacing::On();
             if (traced) { pacing::Note(pacing::kSleep, uint32_t(ctx.lr)); pacing::NoteCallers(ctx.r1.u32); }
+            const auto slept = std::chrono::steady_clock::now();
             std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+            kernel::NoteBlocked(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                             std::chrono::steady_clock::now() - slept).count()));
             if (traced) pacing::Note(pacing::kKernelWaitEnd);
         }
         else

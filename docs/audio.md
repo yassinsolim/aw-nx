@@ -202,3 +202,89 @@ To check the output without listening, record the sink's monitor while the game
 runs:
 
     parec --device="$(pactl get-default-sink).monitor" --file-format=wav out.wav
+
+## The Switch's sound path, its counters and what holds it up
+
+Written down from the code (5 Dec 2026, after a play-through that found the
+loading screen's and the cutscenes' sound choppy). Priorities are Horizon's
+numbers, 0x2A the sound's and 0x30 the lowest a title thread gets
+(`runtime/guest_priority.h`).
+
+**The path.** The title's XAudio2 registers a render callback; the runtime's
+*audio mixer* thread (8 MB stack, priority 0x2A, kept off core 2, ideal core 0)
+calls it every 5.333 ms. The callback waits for XAudio2's own two threads
+(guest ids 7 and 8, +16, so 0x2A), which kick the XMA decoder: a kick decodes
+on the kicking thread until the context's output is full. The frame (256
+samples, six channels of float) comes back through `SubmitFrame`, is folded to
+stereo 16-bit and appended to *audout* as a buffer of its own (32 buffers; four
+frames, 21.3 ms, held when the mixer is on time). Reading the queue, appending
+and reclaiming are calls to the audio service, about five a frame. A film's
+sound is Bink's: `BinkAsy` threads decode the pictures, `Bink Snd` hands the
+film's sound to XAudio2 and `Bink IO` reads the file. The title's other
+loaders read with synchronous `fread` on its own threads (the *Database*
+thread's image packs among them).
+
+**What was found.** Bink picks its threads' priorities relative to the
+caller's: it asks `GetThreadPriority(GetCurrentThread())` and adds a level.
+The title's `GetCurrentThread()` is the handle `-2`; the runtime knew only
+`-1` as "the calling thread", so the call failed and returned
+`THREAD_PRIORITY_ERROR_RETURN`, 0x7FFFFFFF, and the sums were garbage. On the
+Switch that put the film's picture decoders at 0x2A, the mixer's own priority
+(Horizon does not preempt a thread of the same priority), and `Bink Snd` and
+`Bink IO`, the threads the film's sound depends on, at 0x30, under everything.
+That is where the owner heard it, if the boot logo and the briefing (films with
+sound) are choppy and the menus' background films (no sound thread) are not
+(inference). *Read in code; the priorities were logged on the PC
+(`MW2_SIM_HORIZON=1`); the console has not been run with it.*
+
+| switch | default | effect |
+|---|---|---|
+| `MW2_SELF_HANDLE=0` | 1 | the title's `GetCurrentThread()` is the caller again, so Bink's priorities are the caller's plus a level (0x2D, 0x2E), not garbage |
+| `MW2_AUDIO_THREADS=0` | 1 | Bink's sound and read threads (found by the name the title gives them) run at the sound's priority, 0x2A |
+| `MW2_AUDIO_PHASE_HOLD=0` | 1 | the sink holds at least 8 frames over the device's while booting and loading, 4 in the menus, 10 in a cutscene, none in play |
+| `MW2_AUDIO_SILENCE_HOLD=N` | 1 | silence audout played adds 3 frames (to 20) outside play (1), nowhere (0) or everywhere, as Android does (2); it is given back after 20 quiet seconds |
+| `MW2_AUDIO_STATS=N` | 1 | the counters' line once a second for a second with a dry spell, a dropped frame, a gap, 8 late frames or a read of 100 ms; 2 every second; 0 none |
+| `MW2_TRACE_AUDIO=1` | | three probe threads (0x2A, the title's, 0x30) that say how late they run after a 2 ms sleep, and a line for each late mixer frame (diagnostic) |
+| `MW2_SIM_HORIZON=1` | | a PC build only: Windows' seven priority levels in Horizon's order, no boost, to measure the above off the console |
+
+In play the cushion is what it was: the late spells' rule alone, none of the
+above (`audio_cushion.h`). The cushion's most is 20 frames over the device's,
+under the 28 the mixer drops above.
+
+**The counters.** One line a second, only while something is wrong, never
+folded by the log's repeat counting (`LOGT`):
+
+    audio: 61.4 s cutscene: dry +1 (4), late +9 (206; woke 5, waited 4, computed 0, starved 0), worst 41.2 ms = woke 30.0 + ran 11.2 (cpu 3.1, blocked 1.0), dropped +0 (2), gaps +2 (16), sound 97%, held 21 ms (least 5), cushion 14 frames (late 1, silence 0, phase 10), film seoul_load.bik
+
+`dry` is audout finding nothing to play (the sound the player hears break),
+`late` a frame finished more than one frame after it was due, with where the time
+went (*woke*: the thread was not running when its time came; *waited*: the
+callback sat on another thread or a lock; *computed*: it ran; *starved*: ready
+and not running), `dropped` frames the sink was not given, `gaps` runs of 1 to
+40 frames of digital silence between sound (a heuristic: natural pauses count
+too, so it is read against the same phase of another run) and `sound` the share
+of the frames that had sound in them. The phase (boot, menu, loading,
+cutscene, play) is the runtime's guess (`audio_phase.h`): a menu's background
+film is the menu; a level's `_load` file opening is a load; the world drawn six
+frames in a row ends it. Each phase's totals are said as it ends and in the
+end-of-run report. A change of what the sink holds is its own line.
+
+**Measured on a PC** (not the console): `MW2_AUDIO_SIM=ON` builds the Switch's
+mixer and cushion on a model of audout that plays nothing, with
+`MW2_SIM_HORIZON=1`, the game held to three E-cores of an i9-14900KF and two
+threads at 30% of a core beside it, the campaign's first level as the harness
+starts it, the four runs at once on separate cores:
+
+| arm | callbacks | late frames | dry | dropped | callback at most |
+|---|---|---|---|---|---|
+| all four keys off (as before) | 36,816 | 4,556 | 99 | 180 | 5,185 ms |
+| defaults | 43,262 | 600 | 3 | 8 | 70 ms |
+| `MW2_SELF_HANDLE=0` only | 43,347 | 2,632 | 1 | 9 | 61 ms |
+| both cushion keys 0 only | 43,206 | 2,077 | 11 | 9 | 46 ms |
+
+One run of each, not repeated, on a machine others were using: only the first
+arm's distance from the rest (4,556 late frames and 99 dry spells against 600
+and 3) is large enough to read as more than noise (inference); the other three
+are not told apart by it. The cores are faster than the console's and the
+scheduler is Windows', so this says how the priorities and the cushion behave
+on that stand-in, not how many gaps the console has.

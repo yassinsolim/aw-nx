@@ -61,6 +61,7 @@ PPC_FUNC(__imp__RtlRaiseException)
         }
         else
             LOGI("thread %u named \"%s\" (not applied)", threadId, name.c_str());
+        kernel::NameThread(threadId, name);
         return;
     }
 

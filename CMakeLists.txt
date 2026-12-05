@@ -113,6 +113,7 @@ option(MW2_PORTABLE "Link the C++ runtime statically, for a binary that runs on 
 option(MW2_DIAGNOSTICS "Build the traces, dumps, statistics, reports and test harness (runtime/diagnostics.h)" ON)
 option(MW3_RECOMP_ONLY "Build only the MW3 generated PPC library; runtime hooks are not ready yet" OFF)
 option(MW3_LINK_PROBE "Link a diagnostic MW3 desktop executable after the compile-only checks" OFF)
+option(MW2_AUDIO_SIM "A PC build whose sound mixer runs on a stand-in for the Switch's audout (it plays nothing): to measure the Switch's mixer under load" OFF)
 
 # The x86-64 level the game is compiled for. The 360's vector unit reads memory
 # big-endian, so nearly every vector load, store and permute of the recompiled
@@ -634,6 +635,12 @@ if(MW2_DIAGNOSTICS)
     target_compile_definitions(mw2 PRIVATE MW2_DIAGNOSTICS=1)
 else()
     target_compile_definitions(mw2 PRIVATE MW2_DIAGNOSTICS=0)
+endif()
+# The sound mixer on a stand-in for the Switch's audout, which plays nothing: a
+# measuring build, to run the Switch's mixer, cushion and counters under a PC's
+# stress (docs/audio.md). Off, the PC plays through SDL as before.
+if(MW2_AUDIO_SIM)
+    target_compile_definitions(mw2 PRIVATE MW2_AUDIO_SIM=1)
 endif()
 target_include_directories(mw2 PRIVATE "${CMAKE_SOURCE_DIR}/runtime")
 

@@ -199,6 +199,20 @@ namespace mw2log
         if (const char* suffix = Repeat(line))
             std::fprintf(stderr, "%s%s%s\n", Stamp(), line.c_str(), suffix);
     }
+
+    // The same line, never folded into its repeats: for the lines whose
+    // series is the point -- one a second while something is going wrong,
+    // each with its own numbers -- where "the 1st, 2nd, 4th ... " would write
+    // a minute of them as six lines and lose the seconds between.
+    inline void WriteRaw(char level, const char* format, ...) __attribute__((format(printf, 2, 3)));
+    inline void WriteRaw(char level, const char* format, ...)
+    {
+        va_list arguments;
+        va_start(arguments, format);
+        const std::string& line = Line(level, format, arguments);
+        va_end(arguments);
+        std::fprintf(stderr, "%s%s\n", Stamp(), line.c_str());
+    }
 }
 #endif
 
@@ -211,7 +225,19 @@ namespace mw2log
 #   define MW2_LOG_AT(level, fmt, ...) mw2log::Write(level, fmt, ##__VA_ARGS__)
 #endif
 
+// A line of a series (the sound's counters, once a second while it has
+// something to say): written every time, as MW2_LOG_ALL writes everything.
+#if defined(MW2_NO_LOGGING)
+#   define MW2_LOG_RAW_AT(level, fmt, ...) \
+        do { if (false) std::fprintf(stderr, fmt "\n", ##__VA_ARGS__); } while (false)
+#elif defined(MW2_ANDROID)
+#   define MW2_LOG_RAW_AT(level, fmt, ...) mw2log::AndroidWrite(level, fmt, ##__VA_ARGS__)
+#else
+#   define MW2_LOG_RAW_AT(level, fmt, ...) mw2log::WriteRaw(level, fmt, ##__VA_ARGS__)
+#endif
+
 #define LOGI(fmt, ...) MW2_LOG_AT('i', fmt, ##__VA_ARGS__)
 #define LOGW(fmt, ...) MW2_LOG_AT('w', fmt, ##__VA_ARGS__)
 #define LOGE(fmt, ...) MW2_LOG_AT('E', fmt, ##__VA_ARGS__)
 #define LOGK(fmt, ...) MW2_LOG_AT('k', fmt, ##__VA_ARGS__)
+#define LOGT(fmt, ...) MW2_LOG_RAW_AT('i', fmt, ##__VA_ARGS__)

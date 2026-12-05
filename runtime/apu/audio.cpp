@@ -6,8 +6,18 @@
 // frames are dropped (the device has stalled, or there is none); the callback
 // still runs at the nominal rate either way, because the title's sound state
 // machines advance inside it and a silent run must still finish its sounds.
+//
+// On the Switch (and on a PC build that stands a model of audout in for the
+// device, MW2_AUDIO_SIM) the mixer is counted: what late, dry and dropped
+// frames there were, and where a late frame's time went, by what the game was
+// doing (audio_phase.h, audio_stats.h), in a line once a second while there is
+// something to say, and in a line for each phase as it ends.
 #include <ppc_recomp_shared.h>
 #include "audio.h"
+#include "../audio_cushion.h"
+#include "../audio_phase.h"
+#include "../audio_stats.h"
+#include "../audio_probe.h"
 #include "../diagnostics.h"
 #include "../env.h"
 #include "../guest.h"
@@ -15,11 +25,23 @@
 #include "../movie_trace.h"
 #include "../crash.h"
 #include "../platform.h"
+#include "../read_stats.h"
 #include "../kernel/kernel.h"
 #include "../kernel/voice.h"
 
 #ifdef MW2_USE_SDL
 #include <SDL3/SDL.h>
+#endif
+
+#if defined(MW2_ANDROID) || defined(MW2_SWITCH) || defined(MW2_AUDIO_SIM)
+// A sink that holds the frames the mixer makes and says how many it holds:
+// the mixer keeps it at a cushion (CushionFrames) rather than pumping to a
+// low-water mark.
+#define AUDIO_PACED 1
+#endif
+#if defined(MW2_SWITCH) || defined(MW2_AUDIO_SIM)
+// audout, or the PC's model of it: one sink, one set of rules.
+#define AUDIO_HORIZON 1
 #endif
 
 #ifdef MW2_ANDROID
@@ -28,6 +50,9 @@ namespace sink = android::audio;
 #elif defined(MW2_SWITCH)
 #include "../switch/horizon.h"
 namespace sink = horizon::audio;
+#elif defined(MW2_AUDIO_SIM)
+#include "audio_sim.h"
+namespace sink = audio_sim;
 #endif
 
 #include <algorithm>
@@ -58,7 +83,7 @@ namespace
 #ifdef MW2_ANDROID
     constexpr uint32_t kHighWaterFrames = 48;   // drop above this (256 ms)
     constexpr int      kMostCaughtUp = 40;      // frames mixed late before the clock is taken afresh (213 ms)
-#elif defined(MW2_SWITCH)
+#elif defined(AUDIO_HORIZON)
     constexpr uint32_t kHighWaterFrames = 28;   // drop above this (149 ms): audout takes 32 frames at most
     constexpr int      kMostCaughtUp = 40;      // as Android's
 #else
@@ -90,7 +115,7 @@ namespace
     // more than a frame after they were due (the mixer's thread's).
     std::atomic<uint64_t> g_callbackNs{ 0 }, g_callbackMostNs{ 0 }, g_mixedLate{ 0 };
     std::atomic<bool> g_outputOpen{ false };
-#if defined(MW2_ANDROID) || defined(MW2_SWITCH)
+#ifdef AUDIO_PACED
     // The frame being mixed was due more than a frame ago (WorkerMain).
     std::atomic<bool> g_catchingUp{ false };
 #endif
@@ -106,6 +131,67 @@ namespace
         static const bool off = env::Flag("MW2_NO_AUDIO");
         return off;
     }
+
+#ifdef AUDIO_HORIZON
+    // What the sink holds at least while the game is in each phase, in frames
+    // beyond the device's four (audio_cushion.h): where the sound broke up
+    // was a boot's loading screen, a level's load and the film shown over it,
+    // and a gap there is heard before the mixer has been late three times.
+    // Play holds none: the sound as close to the picture as the device
+    // allows. MW2_AUDIO_PHASE_HOLD=0 holds none anywhere.
+    constexpr uint32_t kBootHold = 8, kMenuHold = 4, kLoadingHold = 8, kCutsceneHold = 10;
+
+    uint32_t HoldFor(audio_phase::Phase phase)
+    {
+        switch (phase)
+        {
+        case audio_phase::Phase::Boot:     return kBootHold;
+        case audio_phase::Phase::Menu:     return kMenuHold;
+        case audio_phase::Phase::Loading:  return kLoadingHold;
+        case audio_phase::Phase::Cutscene: return kCutsceneHold;
+        case audio_phase::Phase::Play:     return 0;
+        }
+        return 0;
+    }
+
+    bool PhaseHold()
+    {
+        static const bool on = env::Number("MW2_AUDIO_PHASE_HOLD", 1) != 0;
+        return on;
+    }
+
+    // What the silence audout has played adds to the cushion (audio_cushion.h
+    // Underruns): 0 never, 1 outside play (the default), 2 everywhere, as the
+    // Android sink does.
+    uint32_t SilenceHold()
+    {
+        static const uint32_t mode = uint32_t(env::Number("MW2_AUDIO_SILENCE_HOLD", 1));
+        return mode;
+    }
+
+    // The mixer's counters (MW2_AUDIO_STATS: 0 none, 1 the seconds worth a
+    // line, 2 every second), kept by the mixer's thread alone.
+    audio_stats::Recorder g_stats(int(env::Number("MW2_AUDIO_STATS", 1)));
+    audio_phase::Phase g_phase = audio_phase::Phase::Boot;           // the phase the counters are in
+    audio_phase::Phase g_seen = audio_phase::Phase::Boot;            // and the one the game has been in since g_seenAt
+    Clock::time_point g_seenAt{}, g_began{};
+    uint32_t g_hold = UINT32_MAX;
+    bool g_holdBoost = true;
+    bool g_traced = false;
+
+    // What the thread's own processor time is, for telling a callback that ran
+    // from one that waited: the Switch counts it for a thread; a PC does not
+    // (a late callback there is `ran`, or `waited` where the kernel's waits
+    // account for it).
+    int64_t ThreadCpuNs()
+    {
+#ifdef MW2_SWITCH
+        return int64_t(horizon::ThreadCpuNanoseconds());
+#else
+        return -1;
+#endif
+    }
+#endif
 
     // MW2_AUDIO_DUMP=<file.wav>: the title's mix as it submits it, six
     // channels of 32-bit floats at 48 kHz, to check that a run nobody listens
@@ -181,6 +267,15 @@ namespace
         }
         g_outputOpen = true;
         LOGI("audio: audout open; feeding 5.1 float at 48 kHz");
+#elif defined(MW2_AUDIO_SIM)
+        // The stand-in for audout (apu/audio_sim.cpp): plays nothing.
+        if (!audio_sim::Open())
+        {
+            LOGW("audio: the simulated audout would not start; frames are discarded");
+            return;
+        }
+        g_outputOpen = true;
+        LOGI("audio: a simulated audout open (this build plays nothing); feeding 5.1 float at 48 kHz");
 #elif defined(MW2_USE_SDL)
         if (OutputDisabled()) { LOGI("audio: output disabled (MW2_NO_AUDIO)"); return; }
         if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
@@ -214,7 +309,7 @@ namespace
     // Frames of 5.333 ms the host still holds, or 0 without a device.
     uint32_t QueuedFrames()
     {
-#if defined(MW2_ANDROID) || defined(MW2_SWITCH)
+#ifdef AUDIO_PACED
         return sink::QueuedFrames();
 #elif defined(MW2_USE_SDL)
         std::lock_guard<std::mutex> guard(g_streamLock);
@@ -225,6 +320,108 @@ namespace
         return 0;
 #endif
     }
+
+#ifdef AUDIO_HORIZON
+    // The phase the counters are in follows the game's (audio_phase.h), a
+    // phase having to last a fifth of a second to count: a film's file opened
+    // and let go of again in a frame is not a cutscene. A phase just left is
+    // said in a line, with what it held.
+    void FollowPhase(Clock::time_point now)
+    {
+        const audio_phase::Phase now_ = audio_phase::Now();
+        if (now_ != g_seen) { g_seen = now_; g_seenAt = now; }
+        if (g_seen == g_phase || now - g_seenAt < std::chrono::milliseconds(200)) return;
+        if (g_stats.Of(g_phase).frames)
+            LOGT("%s", g_stats.Summary(g_phase).c_str());
+        const std::string film = audio_phase::LastFilm();
+        LOGT("audio: %.1f s: %s -> %s%s%s", std::chrono::duration<double>(now - g_began).count(),
+             audio_phase::Name(g_phase), audio_phase::Name(g_seen), film.empty() ? "" : ", last film ",
+             film.c_str());
+        g_phase = g_seen;
+    }
+
+    // What the sink is asked to hold for the phase and for the silence heard.
+    void FollowHold()
+    {
+        const uint32_t floor = PhaseHold() ? HoldFor(g_phase) : 0;
+        const bool boost = SilenceHold() >= 2 || (SilenceHold() == 1 && g_phase != audio_phase::Phase::Play);
+        if (floor == g_hold && boost == g_holdBoost) return;
+        g_hold = floor;
+        g_holdBoost = boost;
+        sink::Hold(floor, boost);
+    }
+
+    // One mixer frame counted, and once a second the line for what the second
+    // held. `due` is when the frame was owed, `woke` when the mixer began it,
+    // `ended` when the title's callback returned.
+    void Account(Clock::time_point due, Clock::time_point woke, Clock::time_point ended, int64_t cpu0,
+                 uint64_t blocked0, uint64_t locked0)
+    {
+        auto ns = [](Clock::duration d) { return int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count()); };
+        FollowPhase(ended);
+        FollowHold();
+        audio_stats::FrameTimes t;
+        t.lateNs = ns(ended - due);
+        t.wokeNs = ns(woke - due);
+        if (cpu0 >= 0) t.cpuNs = std::max<int64_t>(0, ThreadCpuNs() - cpu0);
+        t.blockedNs = int64_t(kernel::BlockedNanoseconds() - blocked0);
+        g_stats.Frame(g_phase, t);
+        g_stats.Dry(g_phase, sink::Underruns());
+        if (g_traced && t.lateNs > 4'000'000)
+        {
+            static Clock::time_point second{};
+            static uint32_t said = 0;
+            if (ended - second >= std::chrono::seconds(1)) { second = ended; said = 0; }
+            if (said++ < 40)
+                LOGT("audio: a frame %.1f ms late: woke %.1f ms after it was due, ran %.1f ms (cpu %.1f, blocked %.1f"
+                     " of it %.1f on the dispatcher's lock), %u frames in the sink",
+                     double(t.lateNs) / 1e6, double(t.wokeNs) / 1e6, double(t.lateNs - std::max<int64_t>(0, t.wokeNs)) / 1e6,
+                     double(t.cpuNs) / 1e6, double(t.blockedNs) / 1e6,
+                     double(kernel::LockedNanoseconds() - locked0) / 1e6, sink::QueuedFrames());
+        }
+        const int64_t nowNs = ns(ended.time_since_epoch());
+        if (!g_stats.Due(nowNs)) return;
+        // The reads of the second: a film's or a streamed sound's file that
+        // stood a tenth of a second is a gap in the sound that is not the
+        // mixer's.
+        const read_stats::Window film = read_stats::Take(read_stats::kFilm);
+        const read_stats::Window sound = read_stats::Take(read_stats::kSound);
+        const read_stats::Window other = read_stats::Take(read_stats::kOther);
+        const bool stalled = film.longestNs >= 100'000'000 || sound.longestNs >= 100'000'000;
+        uint32_t spelled = 0, heard = 0, floor = 0;
+        sink::Parts(spelled, heard, floor);
+        audio_stats::Recorder::Hold hold;
+        hold.spelled = spelled;
+        hold.heard = heard;
+        hold.floor = floor;
+        hold.frames = std::max({ spelled, g_holdBoost ? heard : 0u, floor });
+        const std::string film_ = audio_phase::LastFilm();
+        bool said = false;
+        std::string line = g_stats.Tick(nowNs, g_phase, std::chrono::duration<double>(ended - g_began).count(),
+                                        film_.c_str(), hold, sink::DeviceFrames(), stalled, said);
+        const uint64_t slowest = sink::TakeSlowestCall();
+        if (g_traced)
+        {
+            // How late a thread of each priority ran again after a sleep.
+            const std::string probes = audio_probe::Take(4'000'000, g_stats.Level() >= 2);
+            if (!probes.empty()) LOGT("%s", probes.c_str());
+        }
+        if (!said) return;
+        char more[256];
+        int n = 0;
+        if (slowest >= 2'000'000)
+            n += std::snprintf(more + n, sizeof more - size_t(n), ", the audio service's slowest call %.1f ms",
+                               double(slowest) / 1e6);
+        if (film.reads || sound.reads || other.reads)
+            n += std::snprintf(more + n, sizeof more - size_t(n),
+                               ", reads (n, slowest ms): film %llu %.0f, sound %llu %.0f, other %llu %.0f",
+                               (unsigned long long)film.reads, double(film.longestNs) / 1e6,
+                               (unsigned long long)sound.reads, double(sound.longestNs) / 1e6,
+                               (unsigned long long)other.reads, double(other.longestNs) / 1e6);
+        if (n > 0) line.append(more, size_t(n));
+        LOGT("%s", line.c_str());
+    }
+#endif
 
     // The worker owns a guest stack and thread block: the callback is guest
     // code and reads its thread id out of r13 like any other.
@@ -276,6 +473,15 @@ namespace
         // of its priority is ready: this one goes ahead of all of them.
         horizon::RaiseAudioPriority();
         Clock::time_point due{};
+#elif defined(MW2_AUDIO_SIM)
+        // The same, on the PC's model of it (platform.cpp, MW2_SIM_HORIZON).
+        platform::GuestThreadPriority(16, 0);
+        Clock::time_point due{};
+#endif
+#ifdef AUDIO_HORIZON
+        g_began = g_seenAt = Clock::now();
+        g_traced = diag::Flag("MW2_TRACE_AUDIO");
+        if (g_traced) audio_probe::Start();
 #endif
 
 #ifndef MW2_ANDROID
@@ -284,6 +490,11 @@ namespace
         for (;;)
         {
             uint32_t callback = 0, context = 0;
+#ifdef AUDIO_HORIZON
+            Clock::time_point woke{};
+            int64_t cpu0 = -1;
+            uint64_t blocked0 = 0, locked0 = 0;
+#endif
             {
                 std::unique_lock<std::mutex> guard(g_lock);
                 Client* pick = nullptr;
@@ -295,17 +506,24 @@ namespace
                     continue;
                 }
                 const auto now = Clock::now();
-#if defined(MW2_ANDROID) || defined(MW2_SWITCH)
-#ifdef MW2_SWITCH
+#ifdef AUDIO_PACED
+#ifdef AUDIO_HORIZON
                 // audout plays what it holds and then nothing. Holding less
                 // than it needs when the mixer is on time -- at the start, or
                 // after a stall longer than the cushion -- the next frame is
                 // mixed now rather than at its time, so the sound runs that
                 // much ahead of the clock again rather than from hand to
                 // mouth. Once a millisecond at most, should audout take none.
-                const bool starving = g_outputOpen && sink::QueuedFrames() < sink::DeviceFrames() &&
+                // What it holds is asked once for the turn of the loop: each
+                // asking is a call to the audio service.
+                const uint32_t held = g_outputOpen ? sink::QueuedFrames() : 0;
+                const bool starving = g_outputOpen && held < sink::DeviceFrames() &&
                                       now - lastPump >= std::chrono::milliseconds(1);
                 if (pick->next > now && !starving)
+#else
+                // Android's clock: no early pump.
+                if (pick->next > now)
+#endif
 #else
                 // Android's clock: no early pump.
                 if (pick->next > now)
@@ -314,9 +532,10 @@ namespace
                     g_wake.wait_until(guard, pick->next);
                     continue;
                 }
-#ifdef MW2_SWITCH
+#ifdef AUDIO_HORIZON
                 if (pick->next > now) g_earlyPumps++;
 #endif
+#ifdef AUDIO_PACED
                 // A frame that comes late is still mixed, and the ones due
                 // since are mixed straight after it: the title's sound runs
                 // on the count of these frames, and one that was passed over
@@ -343,12 +562,24 @@ namespace
                 auto interval = kFrameInterval;
                 if (g_outputOpen)
                 {
+#ifdef AUDIO_HORIZON
+                    const uint32_t cushion = sink::CushionFrames();
+                    // A cushion just raised is filled an eighth fast, and one
+                    // just let go of is drained a fiftieth slow, which a gap
+                    // (the first) and a game that has started to play (the
+                    // second) do not wait a few seconds for.
+                    if (held > cushion) interval += kFrameInterval / audio_cushion::SlowDivisor(held, cushion);
+                    else if (held + 2 <= cushion && cushion > sink::DeviceFrames())
+                        interval -= kFrameInterval / audio_cushion::HurryDivisor(held, cushion);
+                    else if (held == 0) interval -= kFrameInterval / 200;
+#else
                     const uint32_t held = sink::QueuedFrames();
                     const uint32_t cushion = sink::CushionFrames();
                     if (held > cushion) interval += kFrameInterval / 200;
                     else if (held + 2 <= cushion && cushion > sink::DeviceFrames())
                         interval -= kFrameInterval / 50;
                     else if (held == 0) interval -= kFrameInterval / 200;
+#endif
                 }
                 due = pick->next;
                 pick->next += interval;
@@ -369,6 +600,9 @@ namespace
 #endif
                 callback = pick->callback;
                 context = pick->context;
+#ifdef AUDIO_HORIZON
+                woke = now;
+#endif
             }
 #ifndef MW2_ANDROID
             lastPump = Clock::now();
@@ -376,16 +610,26 @@ namespace
             g_callbacks++;
             // The callback takes the context it registered: the title's own object.
             const auto began = Clock::now();
+#ifdef AUDIO_HORIZON
+            // What the thread has run and waited so far, to say after the
+            // callback where its time went.
+            if (g_stats.Level()) { cpu0 = ThreadCpuNs(); blocked0 = kernel::BlockedNanoseconds(); locked0 = kernel::LockedNanoseconds(); }
+#endif
             caller.Call(callback, context);
             const auto ended = Clock::now();
             const uint64_t tookNs = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(ended - began).count());
             g_callbackNs.fetch_add(tookNs, std::memory_order_relaxed);
             if (tookNs > g_callbackMostNs.load(std::memory_order_relaxed))
                 g_callbackMostNs.store(tookNs, std::memory_order_relaxed);
-#if defined(MW2_ANDROID) || defined(MW2_SWITCH)
+#ifdef AUDIO_PACED
             const int64_t lateNs = std::chrono::duration_cast<std::chrono::nanoseconds>(ended - due).count();
             if (lateNs > int64_t(std::chrono::nanoseconds(kFrameInterval).count())) g_mixedLate++;
             sink::MixedLate(lateNs);
+#ifdef AUDIO_HORIZON
+            // `woke` is when the loop took the frame, which for one pumped
+            // early is before it was due: no lateness there.
+            Account(due, std::max(woke, due), ended, g_stats.Level() ? cpu0 : -1, blocked0, locked0);
+#endif
 #endif
         }
     }
@@ -466,37 +710,60 @@ void apu::audio::SubmitFrame(uint32_t handle, uint32_t samplesGuestAddress)
 #ifdef MW2_ANDROID
         android::audio::Latency(queuedMs, deviceMs);
         underruns = android::audio::Underruns();
-#elif defined(MW2_SWITCH)
-        underruns = horizon::audio::Underruns();
+#elif defined(AUDIO_HORIZON)
+        underruns = sink::Underruns();
 #endif
         movies::Sound(queuedMs, deviceMs, underruns);
     }
-#if defined(MW2_ANDROID) || defined(MW2_SWITCH)
+#ifdef AUDIO_PACED
     if (!g_outputOpen) return;
+#ifdef AUDIO_HORIZON
+    // What the sink holds, asked once: each asking is a call to the audio
+    // service, and the mixer is waited for.
+    const uint32_t held = sink::QueuedFrames();
+    if (held > kHighWaterFrames) { g_dropped++; g_stats.Submitted(g_phase, held, -1.0f, true); return; }
+#else
     if (sink::QueuedFrames() > kHighWaterFrames) { g_dropped++; return; }
+#endif
     // The device played silence where a late frame should have been, so the
     // frames mixed late are owed to nobody once the sink holds what it does
     // when the mixer is on time: played as well, they would stay in the sink
     // and every sound after them would be that much later for good.
+#ifdef AUDIO_HORIZON
+    if (g_catchingUp.load(std::memory_order_relaxed) && held >= sink::CushionFrames())
+    {
+        g_dropped++;
+        g_stats.Submitted(g_phase, held, -1.0f, true);
+        return;
+    }
+#else
     if (g_catchingUp.load(std::memory_order_relaxed) &&
         sink::QueuedFrames() >= sink::CushionFrames()) { g_dropped++; return; }
+#endif
     {
         // Six planes of 256 big-endian floats to interleaved host floats,
         // the same conversion the SDL path makes; the sink folds them down.
         const uint32_t* in = reinterpret_cast<const uint32_t*>(guest::Base() + guest::Fold(samplesGuestAddress));
         alignas(16) float out[kFrameFloats];
+        float peak = 0.0f;
         for (uint32_t s = 0; s < kSamplesPerChannel; s++)
             for (uint32_t c = 0; c < kChannels; c++)
             {
                 uint32_t bits; std::memcpy(&bits, &in[c * kSamplesPerChannel + s], 4);
                 bits = __builtin_bswap32(bits);
                 std::memcpy(&out[s * kChannels + c], &bits, 4);
+                peak = std::max(peak, std::fabs(out[s * kChannels + c]));
             }
         // The other players' voices are no part of the title's mix: the
         // console sent them to the headset (kernel/voice.cpp). Into the
         // first client's frames only, or two clients would play them twice.
         if (i == 0) kernel::voice::Mix(out, kSamplesPerChannel, kChannels);
         sink::Write(out, kSamplesPerChannel);
+#ifdef AUDIO_HORIZON
+        // Whether the title's mix had sound in it, for the gaps: a voice that
+        // has run out of what it plays breaks up with the device never dry.
+        g_stats.Submitted(g_phase, held + 1, peak, false);
+#endif
     }
     return;
 #endif
@@ -539,10 +806,16 @@ void apu::audio::Report()
          " a frame late%s",
          double(g_callbackNs.load()) / 1e3 / double(g_callbacks.load()), double(g_callbackMostNs.load()) / 1e6,
          (unsigned long long)g_mixedLate.load(),
-#ifdef MW2_SWITCH
-         (std::string("; audout ran dry ") + std::to_string(horizon::audio::Underruns()) + " times").c_str()
+#ifdef AUDIO_HORIZON
+         (std::string("; audout ran dry ") + std::to_string(sink::Underruns()) + " times").c_str()
 #else
          ""
 #endif
     );
+#ifdef AUDIO_HORIZON
+    // By phase, for the ones the game was in.
+    for (uint32_t p = 0; p < audio_phase::kPhases; p++)
+        if (g_stats.Of(audio_phase::Phase(p)).frames)
+            LOGI("%s", g_stats.Summary(audio_phase::Phase(p)).c_str());
+#endif
 }

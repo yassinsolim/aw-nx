@@ -73,6 +73,31 @@ add_executable(log-test
 target_include_directories(log-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME log COMMAND log-test)
 
+# ---- the sound's counters and what the sink holds ---------------------------
+# The rules for how much the audio sink holds beyond the device's frames
+# (audio_cushion.h: the late spells', the silence's, the phase's), what the
+# player is in the middle of as the runtime tells it (audio_phase.h), the
+# counters and the line they say once a second (audio_stats.h), and what
+# priority a title thread that asks for an increment runs at, with what the
+# Bink library asked before its own thread was the caller's
+# (guest_priority.h).
+add_executable(audio-cushion-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/audio_cushion_test.cpp")
+target_include_directories(audio-cushion-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME audio-cushion COMMAND audio-cushion-test)
+add_executable(audio-phase-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/audio_phase_test.cpp")
+target_include_directories(audio-phase-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME audio-phase COMMAND audio-phase-test)
+add_executable(audio-stats-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/audio_stats_test.cpp")
+target_include_directories(audio-stats-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME audio-stats COMMAND audio-stats-test)
+add_executable(guest-priority-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/guest_priority_test.cpp")
+target_include_directories(guest-priority-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME guest-priority COMMAND guest-priority-test)
+
 # ---- the software block-compressed decoder ---------------------------------
 # What a GPU without native BC support samples (bc_decoder.cpp), checked against
 # a decoder written from the formats themselves -- so a wrong index bit order,
@@ -272,4 +297,8 @@ if(WIN32)
     target_link_options(stale-disconnect-test PRIVATE -static)
     target_link_options(warmup-floor-test PRIVATE -static)
     target_link_options(warmup-list-test PRIVATE -static)
+    target_link_options(audio-cushion-test PRIVATE -static)
+    target_link_options(audio-phase-test PRIVATE -static)
+    target_link_options(audio-stats-test PRIVATE -static)
+    target_link_options(guest-priority-test PRIVATE -static)
 endif()

@@ -6,6 +6,7 @@
 #include "objects.h"
 #include "../guest.h"
 #include "../log.h"
+#include "../env.h"
 #include "../crash.h"
 #include "../diagnostics.h"
 #include <atomic>
@@ -437,7 +438,17 @@ PPC_FUNC(__imp__ObReferenceObjectByHandle)
     // set its priority and start it.
     auto* out = GuestPtr<be32>(ctx.r5.u32);
     uint32_t header = 0;
-    if (ctx.r3.u32 == kCurrentThreadHandle)
+    // The title's GetCurrentThread() is (HANDLE)-2, NT's own name for the
+    // calling thread, and Bink asks what priority the thread that opens a
+    // film has to set its own threads' relative to it. The lookup failed,
+    // GetThreadPriority answered 0x7FFFFFFF (its error), and every thread
+    // came out as that plus one or minus one: the two that decode, time
+    // critical, and the one that carries the sound and the one that reads,
+    // idle -- which on Horizon is the film's sound under the loader and
+    // two decoders where the mixer is (docs/audio.md). MW2_SELF_HANDLE=0
+    // keeps the old answer.
+    static const bool selfHandle = env::Number("MW2_SELF_HANDLE", 1) != 0;
+    if (ctx.r3.u32 == kCurrentThreadHandle || (selfHandle && ctx.r3.u32 == 0xFFFFFFFEu))
         header = *GuestPtr<be32>(ctx.r13.u32 + 256);   // KPCR.CurrentThread
     else
         header = HeaderOf(LookupHandle(ctx.r3.u32));

@@ -3,6 +3,7 @@
 #include "../platform.h"
 #include "../log.h"
 #include "../heap_owner.h"
+#include "../guest_priority.h"
 #include "horizon.h"
 #include <switch.h>
 #include <pthread.h>
@@ -143,6 +144,23 @@ void horizon::RaiseAudioPriority()
 
 uintptr_t platform::ThreadHandle() { return uintptr_t(threadGetCurHandle()); }
 
+namespace
+{
+    bool GuestPrioritiesHonoured()
+    {
+        static const bool honoured = [] {
+            const char* asked = std::getenv("MW2_GUEST_PRIORITIES");
+            return !(asked && asked[0] == '0');
+        }();
+        return honoured;
+    }
+}
+
+int platform::GuestPriority(int increment)
+{
+    return GuestPrioritiesHonoured() ? guest_priority::For(increment, GuestBase()) : int(GuestBase());
+}
+
 // The console's increments, from IDLE's -16 to TIME_CRITICAL's +16 (the title
 // asks for 17 too): time critical with the sound's threads, above normal over
 // the title's other threads and under the runtime's, below normal and idle
@@ -154,17 +172,8 @@ uintptr_t platform::ThreadHandle() { return uintptr_t(threadGetCurHandle()); }
 // priority.
 void platform::GuestThreadPriority(int increment, uintptr_t handle)
 {
-    static const bool honoured = [] {
-        const char* asked = std::getenv("MW2_GUEST_PRIORITIES");
-        return !(asked && asked[0] == '0');
-    }();
-    if (!honoured) return;
-    const s32 base = GuestBase();
-    const s32 priority = increment >= 15  ? kAudioPriority
-                       : increment > 0    ? std::min(kAboveGuestPriority, base)
-                       : increment == 0   ? base
-                       : increment > -15  ? std::min(base + 1, kIdlePriority)
-                                          : LowerPriority();
+    if (!GuestPrioritiesHonoured()) return;
+    const s32 priority = guest_priority::For(increment, GuestBase());
     const Handle thread = handle ? Handle(handle) : CUR_THREAD_HANDLE;
     svcSetThreadPriority(thread, priority);
     if (priority == kAudioPriority) KeepOffConsumerCore(thread);

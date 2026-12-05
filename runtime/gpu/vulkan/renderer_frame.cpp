@@ -10,6 +10,7 @@
 #include "../../hang_marks.h"
 #include "../../pacing_trace.h"
 #include "../../report.h"
+#include "../../audio_phase.h"
 
 #include <algorithm>
 #include <atomic>
@@ -601,6 +602,7 @@ namespace vk::renderer::detail
         report::Done({ g.draws, g.segments, g.arenaWritten[kArenaConstants],
                        g.arenaWritten[kArenaVertices], g.arenaWritten[kArenaIndices] });
         report::Frame(worldDrawn);
+        audio_phase::WorldFrame(worldDrawn);
         LogFrame(worldDrawn);
         NoteFrame(worldDrawn);
         SceneFrame(worldDrawn);

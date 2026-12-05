@@ -35,6 +35,10 @@ namespace platform
     void GuestThreadPriority(int increment, uintptr_t handle);
     // The calling thread's handle for the above, or 0 where there is none.
     uintptr_t ThreadHandle();
+    // The priority a title thread that asks for this increment runs at, as the
+    // number the host's scheduler is given (guest_priority.h), for the log;
+    // -1 where the title's priorities are not applied.
+    int GuestPriority(int increment);
 
     enum class ThreadAffinityRole {
         PrimeCore,       // The ring consumer: the one stage every frame goes through, the only thread let on the fastest core

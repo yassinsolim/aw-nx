@@ -21,11 +21,14 @@
 #include "../env.h"
 #include "../log.h"
 #include "../movie_trace.h"
+#include "../audio_phase.h"
+#include "../read_stats.h"
 #if defined(MW2_SWITCH)
 #include "../switch/horizon.h"
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -72,6 +75,15 @@ namespace
 #endif
     }
 
+    // A file's own name, whichever way its path is separated: a volume's
+    // paths are the console's, with backslashes, which a path of this host
+    // may not split.
+    std::string Basename(const std::string& path)
+    {
+        const size_t at = path.find_last_of("\\/");
+        return at == std::string::npos ? path : path.substr(at + 1);
+    }
+
     struct FileObject : Object
     {
         std::FILE* handle = nullptr;
@@ -80,6 +92,11 @@ namespace
         bool isDirectory = false;
         bool writable = false;
         bool deleteOnClose = false;
+        // A Bink film's file, which the phase of the game's sound follows
+        // (audio_phase.h) while it is open, and the class of its reads
+        // (read_stats.h).
+        bool film = false;
+        uint8_t readClass = read_stats::kOther;
         // Xenia exposes Harddisk0\\Partition0 as a zero-length NullDevice;
         // it has a handle but no host FILE* backing it.
         bool nullDevice = false;
@@ -101,6 +118,7 @@ namespace
         const char* TypeName() const override { return "file"; }
         ~FileObject() override
         {
+            if (film) audio_phase::FilmClosed(Basename(path.string()).c_str());
             // Writable is only ever true inside a mounted save package -- the
             // disc is read-only and a write anywhere else is discarded before it
             // reaches a handle -- so this is paid on saves and nothing else, and
@@ -402,6 +420,7 @@ namespace
         static const std::string kUpdate = "patch_";
         if (name.size() > kUpdate.size() && name.compare(0, kUpdate.size(), kUpdate) == 0) name.erase(0, kUpdate.size());
         vk::renderer::LevelLoading();
+        audio_phase::LevelLoading();
         std::lock_guard lock(g_levelLock);
         if (name == g_level) return;
         g_level = name;
@@ -409,6 +428,21 @@ namespace
 #if defined(MW2_SWITCH)
         horizon::HeapLevelChanged();
 #endif
+    }
+
+    // Which class a file's reads are of, and whether it is a film (the phase):
+    // by its name, as movie_trace.h picks the files it follows.
+    void ClassifyFile(FileObject& f)
+    {
+        const std::string name = Basename(f.path.string());
+        if (name.find(".bik") != std::string::npos)
+        {
+            f.film = true;
+            f.readClass = read_stats::kFilm;
+            audio_phase::FilmOpened(name.c_str());
+        }
+        else if (name.find("soundfile") != std::string::npos)
+            f.readClass = read_stats::kSound;
     }
 
     uint32_t OpenFileCommon(const char* operation, const std::string& guestPath,
@@ -485,6 +519,7 @@ namespace
             f->isDirectory = entry->directory;
             if (!entry->directory) f->descriptor = found.volume->Acquire();
             information = FILE_OPENED;
+            if (!entry->directory) ClassifyFile(*f);
             handleOut = InsertHandle(f);
             if (TraceFiles())
                 LOGK("open %s -> %s in %s (read-only)", guestPath.c_str(), relative.c_str(), found.volume->Name().c_str());
@@ -546,6 +581,7 @@ namespace
                         : truncate ? (disposition == FILE_SUPERSEDE ? FILE_SUPERSEDED : FILE_OVERWRITTEN)
                                    : FILE_OPENED;
         }
+        if (!f->isDirectory && f->handle) ClassifyFile(*f);
         handleOut = InsertHandle(f);
         if (TraceFiles())
             LOGK("open %s -> %s (%s)", guestPath.c_str(), resolved.string().c_str(),
@@ -677,6 +713,7 @@ PPC_FUNC(__imp__NtReadFile)
         if (bounce.size() < length) bounce.resize(length);
         size_t got;
         const double began = movies::On() ? movies::Clock() : 0.0;
+        const auto readBegan = std::chrono::steady_clock::now();
         if (file->entry)
         {
             const uint64_t at = offset >= 0 ? uint64_t(offset) : file->position;
@@ -691,6 +728,9 @@ PPC_FUNC(__imp__NtReadFile)
             else if (file->writable) std::fseek(file->handle, 0, SEEK_CUR);
             got = std::fread(bounce.data(), 1, length, file->handle);
         }
+        read_stats::Note(read_stats::Class(file->readClass), got,
+                         uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                      std::chrono::steady_clock::now() - readBegan).count()));
         if (movies::On())
             movies::Read(file->path.filename().string().c_str(), length, offset, movies::Clock() - began);
         std::memcpy(guest::Base() + guest::Fold(buffer), bounce.data(), got);

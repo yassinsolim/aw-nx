@@ -5,6 +5,36 @@ port's changes, which this fork shares its runtime with, are in
 [docs/CHANGELOG-android.md](docs/CHANGELOG-android.md) and in
 [aw-recomp](https://github.com/yassinsolim/aw-recomp/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+- **Advanced Warfare: the sound of the boot logo and of the cutscenes breaking
+  up, found in how the film library's threads were scheduled.** The film
+  library (Bink) gives its threads priorities relative to the thread that makes
+  them, which it asks the system for with the handle the title calls "the
+  current thread" (`-2`); the runtime knew only `-1`, the call failed, and the
+  priorities that came of its error value were the sound's own for the
+  picture decoders and the lowest there is for the film's sound and read
+  threads. The handle is the caller's now, and the film's sound and read
+  threads (named "Bink Snd" and "Bink IO") run at the sound's priority. On a
+  PC model of the console's scheduler with the game held to three cores and
+  load beside it, mixer frames finished late fell from 4,556 to 600 and audout's
+  silences from 99 to 3 in a four-minute run through the boot, the menu and
+  the first level's briefing film (one run of each; the console has not been
+  measured). Keys:
+  `MW2_SELF_HANDLE=0`, `MW2_AUDIO_THREADS=0` ([docs/audio.md](docs/audio.md)).
+- **The sound sink holds more where the sound broke up, and nothing more in
+  play.** The Android sink's rule that silence audout played adds to what it
+  holds is in, outside play only, and the sink holds a floor by what the game is
+  doing (a boot or a load 43 ms over the device's, the menus 21, a cutscene 53,
+  play none), with the sink filled faster just after a rise and let down faster
+  after a fall. `MW2_AUDIO_PHASE_HOLD=0`, `MW2_AUDIO_SILENCE_HOLD=0`.
+- **Counters for the sound's breaks, to be read off the console.** Once a second,
+  while something is wrong, one `audio:` line with the phase (boot, menu,
+  loading, cutscene, play), audout's silences, late and dropped frames, where a
+  late frame's time went (not woken, waiting on another thread, working) and
+  what the sink holds; the phase's totals when it ends. `MW2_AUDIO_STATS`,
+  `MW2_TRACE_AUDIO` ([docs/switches.md](docs/switches.md)).
+
 ## 0.3.1
 
 Steadier: no "Lost connection to host" as the next match loads, no closing at a
