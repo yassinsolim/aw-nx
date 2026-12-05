@@ -216,6 +216,24 @@ have a verdict kept, 224 are shown in view by vertices kept, 69 are out by
 their box and 48 are gone through (76,000 vertices, the skinned ones a PC does
 not watch); the asking is 0.9 ms a frame where asking afresh is 2.9.
 
+On the Switch (5 December 2026: handheld, its own clocks, the scene at 58 % of
+the width, the key in turns within one launch), that view held still without
+post effects: 424 verdicts kept, 147 draws shown in view by vertices kept, 76
+out by their box and 23.5 gone through (33,000 vertices). The scene's pass
+goes from 29.94 to 21.10 ms of the chip -- its depth-alone part from 217,194
+triangles and 6.88 ms to 141,587 and 4.60, its colour part from 430,629 and
+23.06 to 278,791 and 16.50, so a triangle outside the view cost the chip 30 ns
+for depth alone and 43 with colour, what one inside costs before its pixels --
+and the view from 22.9 to 28.0 frames a second. The asking is 3.6 ms a frame
+of the renderer's thread, whose own time rises by 0.4 ms (18.7 to 19.1): the
+draws not made give most of it back. Recovery's opening at rest, where 22,000
+triangles a frame go: the chip 29.4 to 28.6 ms, 34.5 to 35.0 frames a second,
+the thread 0.1 to 0.6 ms dearer. With every draw asked afresh (the first
+build; the arm `all`) the same thread's time rose from 18.3 to 46.4 ms and
+Recovery fell from 34.5 to 23.8 frames a second: on the Switch the cull is
+what is kept. (The pass timer's rows count the title's draws, the left-out
+ones too; their triangles are the ones made.)
+
 Checked on a PC against the programs run another way
 (`tools/xenos_vertex_eval.py`): `tests/view_cull_test.cpp` on programs put
 together for it (the rows at every vertex; the slice's rows against the whole
