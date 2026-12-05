@@ -172,3 +172,22 @@ None. Modern Warfare 3 and its executables are Activision's; the player
 supplies a disc image of their own copy, and nothing made from it (extracted
 files, the decrypted image, generated C++, APKs, executables) is ever committed
 or published. `tools/check_no_game_files.py` checks every tracked file.
+
+## bo2-360-nx (the Switch's fourth core)
+
+The placement of the game's threads over the Switch's fourth core
+(`runtime/switch/core3_switch.h` and `.cpp`, `tests/core3_test.cpp`,
+[docs/fourth-core.md](docs/fourth-core.md)) follows
+[AlvaroEPena/bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx) (GPL-3.0),
+`sdk/src/ui/switch_core3.cpp` and the settings `bo2zm_core3_*` in
+`app/src/bo2zm_switch.cpp`, at commit dd18996: keeping every thread off core 3
+unless a rule names it, the rule format (`name prefix[:core mask[:priority]]`,
+the first match winning), the meter thread on core 3 that reads the core's idle
+time and our pinned threads' processor time, and the failsafe (our pinned
+threads over 85% of core 3 for 2 s in a row give the core back). It was read and
+written again for this game's threads, runtime and logging, not copied. The
+forwarder's ThreadInfo word `0x030073F7` and the "CPU Cores" row are read from
+the Sphaira they point to ([NaGaa95/sphaira](https://github.com/NaGaa95/sphaira),
+`source/owo.cpp`, `source/ui/forwarder_editor.cpp`); nothing of it is included.
+Atmosphère's kernel and sysmodule sources and libnx's `thread.h` and `newlib.c`
+were read for the facts in `docs/fourth-core.md` and are not included either.

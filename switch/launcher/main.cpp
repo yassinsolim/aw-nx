@@ -204,6 +204,29 @@ namespace
         bool secret = false;
     };
 
+#if !defined(__SWITCH2__)
+    // The CPU cores row's help, with the cores this launch was given: hbloader
+    // loads the game inside this process, so what the launcher has is what the
+    // game gets (runtime/switch/core3_switch.h, docs/fourth-core.md).
+    const char* CoresHelp()
+    {
+        static std::string text;
+        if (!text.empty()) return text.c_str();
+        u64 mask = 0;
+        const bool known = R_SUCCEEDED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0));
+        text = "A game on the Switch has three processor cores; the fourth is the system's, and a homebrew process "
+               "has it only if it was started for it (an hbl.nsp patched for four cores, or a forwarder made with "
+               "CPU Cores 4 in Sphaira). Automatic (the default): every thread may use the cores the process has. "
+               "3 cores: no thread uses the fourth. 4 cores: only the busiest threads may, and a failsafe takes it "
+               "away again if they hold it. On a console that gives the game three cores none of this changes "
+               "anything. ";
+        if (!known) text += "This start's cores are not known.";
+        else if (mask & 0b1000) text += "This start has all four cores.";
+        else text += "This start has three cores: this row does nothing now.";
+        return text.c_str();
+    }
+#endif
+
     // Printable ASCII, as a gamertag is; at most `longest` characters.
     std::string Plain(const std::string& text, size_t longest)
     {
@@ -487,6 +510,8 @@ namespace
                     { "max", "Nintendo's highest" },
                     { "oc", "Overclock (Horizon-OC)" } },
                   "" },
+                { "MW2_CPU_CORES", "CPU cores", CoresHelp(),
+                  { { "", "Automatic" }, { "3", "3 cores" }, { "4", "4 cores, the busiest threads" } }, "" },
 #else
                 // The Switch 2's fixed resolution and its edge smoothing
                 // (runtime/switch/system_switch.cpp, gpu/vulkan/sharpen.cpp).
