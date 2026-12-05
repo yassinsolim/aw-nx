@@ -21,8 +21,8 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RAW = ROOT / "tests" / "guest_form" / "raw"
 TREE = ROOT / "tests" / "guest_form" / "tree"
-# What the script is, with what it runs beside it (a path here that is not in the checkout is left out).
-SCRIPTS = ["switch/mark_stores.sh", "tools/guest_barriers.py"]
+# What the script is (the copy that is run has no CR).
+SCRIPTS = ["switch/mark_stores.sh"]
 
 
 def text(path):
@@ -110,6 +110,23 @@ def main():
         check(count("\tPPC_ZERO(PPC_GB + ((ctx.r5.u32) & ~31), 0, 32);") == 1, "dcbz is not PPC_ZERO")
         check(not any("(base + " in l for l in lines), "an address still starts from the plain base")
         check("MW2_PPC_MEMORY_FORM" in made.get("ppc_stores_marked.cpp", ""), "the marker does not carry the library's form")
+        # The barriers of a build with plain memory: one where each function starts, one after each label and
+        # after each ordering instruction's comment, and none twice.
+        barrier = "\tPPC_GUEST_BARRIER();"
+        labels = [i for i, l in enumerate(lines) if l.startswith("loc_") and l.endswith(":")]
+        ordering = [i for i, l in enumerate(lines)
+                    if l.split(" ")[:2] in (["\t//", "sync"], ["\t//", "lwsync"], ["\t//", "eieio"], ["\t//", "db16cyc"])]
+        check(count("\tPPC_GUEST_ENTRY();") == count("\tPPC_FUNC_PROLOGUE();") == 15, "not every function has its PPC_GUEST_ENTRY()")
+        check(len(labels) == 12 and len(ordering) == 6, f"the tree has {len(labels)} labels and {len(ordering)} ordering instructions, not 12 and 6")
+        check(all(lines[i + 1] == barrier for i in labels + ordering), "a label or an ordering instruction is not followed by its barrier")
+        check(count(barrier) == len(labels) + len(ordering), "a barrier is somewhere else, or twice")
+        check(count("\tPPC_GUEST_SETJMP();") == 1 and lines[lines.index("\tPPC_GUEST_SETJMP();") + 1] == "\tenv = ctx;",
+              "the context is not handed to the barrier before it is saved for setjmp")
+        header = made.get("ppc_context.h", "").split("\n")
+        check("#define PPC_FUNC(x) void x(PPCContext& __restrict PPC_CONTEXT_ATTRIBUTE ctx, uint8_t* base)" in header and
+              "typedef void PPCFunc(struct PPCContext& __restrict__ PPC_CONTEXT_ATTRIBUTE ctx, uint8_t* base);" in header and
+              header.count("#ifndef PPC_CONTEXT_ATTRIBUTE") == 1,
+              "ppc_context.h does not take the build's attribute of the context's parameter")
 
     if failures:
         print("guest_form_passes_test: FAILED")

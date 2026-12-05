@@ -21,6 +21,8 @@
 //     the first, in every form, and the stack's are not.
 //   * A spin on a flag another thread sets ends, in every form.
 //   * The library says which form it was built in (mw2_ppc_stores_marked).
+//   * With MW2_PLAIN_MEMORY, in each of those builds, all of the above holds:
+//     what a function leaves, the watch's bytes, the spin's end.
 #include "ppc_context.h"
 
 #include <atomic>
@@ -44,6 +46,7 @@ namespace
         kMarks = 1,           // __SWITCH__: the stores keep the memory watch
         kFolds = 2,           // __SWITCH2__: the bank's second window is folded
         kStackUnmarked = 4,   // MW2_STACK_UNMARKED
+        kPlain = 8,           // MW2_PLAIN_MEMORY
     };
 }
 #define GUEST_FORMS(F) \
@@ -51,7 +54,11 @@ namespace
     F(marked, kMarks) \
     F(stack, kMarks | kStackUnmarked) \
     F(folded, kMarks | kFolds) \
-    F(folded_stack, kMarks | kFolds | kStackUnmarked)
+    F(folded_stack, kMarks | kFolds | kStackUnmarked) \
+    F(plain, kPlain) \
+    F(marked_plain, kMarks | kPlain) \
+    F(stack_plain, kMarks | kStackUnmarked | kPlain) \
+    F(folded_stack_plain, kMarks | kFolds | kStackUnmarked | kPlain)
 
 // The tree's functions that are entered from here (82000100 and 82000A00 are
 // called by others of it).
@@ -370,7 +377,7 @@ namespace
     {
         for (const Form& form : kForms)
         {
-            const int wanted = 1 | (form.bits & kMarks && form.bits & kStackUnmarked ? 2 : 0);
+            const int wanted = 1 | (form.bits & kMarks && form.bits & kStackUnmarked ? 2 : 0) | (form.bits & kPlain ? 4 : 0);
             Check(*form.marked == wanted, std::string(form.name) + ": the library says form " + std::to_string(*form.marked) +
                                               ", not " + std::to_string(wanted));
         }

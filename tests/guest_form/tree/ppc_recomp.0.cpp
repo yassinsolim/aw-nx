@@ -1,11 +1,12 @@
 // Hand-written for the checks (tests/guest_form_test.cpp, tests/guest_form_passes_test.py), in the form
-// the recompiler writes its code: what switch/mark_stores.sh and tools/guest_barriers.py are run on, and
+// the recompiler writes its code: what switch/mark_stores.sh is run on, and
 // the result is ../tree/ppc_recomp.0.cpp. None of it is from a game.
 #include "ppc_recomp_shared.h"
 
 __attribute__((alias("__imp__sub_82000000"))) PPC_WEAK_FUNC(sub_82000000);
 PPC_FUNC_IMPL(__imp__sub_82000000) {
 	PPC_FUNC_PROLOGUE();
+	PPC_GUEST_ENTRY();
 	PPCRegister r11{};
 	PPCRegister r12{};
 	PPCRegister r31{};
@@ -70,6 +71,7 @@ PPC_FUNC_IMPL(__imp__sub_82000000) {
 __attribute__((alias("__imp__sub_82000100"))) PPC_WEAK_FUNC(sub_82000100);
 PPC_FUNC_IMPL(__imp__sub_82000100) {
 	PPC_FUNC_PROLOGUE();
+	PPC_GUEST_ENTRY();
 	PPCRegister r11{};
 	// lwz r11,0(r4)
 	r11.u64 = PPC_LOAD_U32(ctx.r4.u32 + 0);
@@ -90,6 +92,7 @@ PPC_FUNC_IMPL(__imp__sub_82000100) {
 __attribute__((alias("__imp__sub_82000200"))) PPC_WEAK_FUNC(sub_82000200);
 PPC_FUNC_IMPL(__imp__sub_82000200) {
 	PPC_FUNC_PROLOGUE();
+	PPC_GUEST_ENTRY();
 	PPCRegister r11{};
 	// lwz r11,0(r3)
 	r11.u64 = PPC_LOAD_U32(ctx.r3.u32 + 0);
@@ -134,6 +137,7 @@ PPC_FUNC_IMPL(__imp__sub_82000200) {
 __attribute__((alias("__imp__sub_82000300"))) PPC_WEAK_FUNC(sub_82000300);
 PPC_FUNC_IMPL(__imp__sub_82000300) {
 	PPC_FUNC_PROLOGUE();
+	PPC_GUEST_ENTRY();
 	PPCRegister ctr{};
 	PPCCRRegister cr6{};
 	PPCRegister r11{};
@@ -145,6 +149,7 @@ PPC_FUNC_IMPL(__imp__sub_82000300) {
 	// mtctr r5
 	ctr.u64 = ctx.r5.u64;
 loc_8200030C:
+	PPC_GUEST_BARRIER();
 	// lwz r11,0(r4)
 	r11.u64 = PPC_LOAD_U32(ctx.r4.u32 + 0);
 	// addi r4,r4,4
@@ -163,6 +168,7 @@ loc_8200030C:
 	// beqlr cr6
 	if (cr6.eq) return;
 loc_82000330:
+	PPC_GUEST_BARRIER();
 	// lwzu r11,4(r7)
 	ea = 4 + ctx.r7.u32;
 	r11.u64 = PPC_LOAD_U32(ea);
@@ -181,6 +187,7 @@ loc_82000330:
 __attribute__((alias("__imp__sub_82000400"))) PPC_WEAK_FUNC(sub_82000400);
 PPC_FUNC_IMPL(__imp__sub_82000400) {
 	PPC_FUNC_PROLOGUE();
+	PPC_GUEST_ENTRY();
 	PPCRegister temp{};
 	// stfs f1,-16(r1)
 	ctx.fpscr.disableFlushMode();
@@ -209,10 +216,12 @@ PPC_FUNC_IMPL(__imp__sub_82000400) {
 __attribute__((alias("__imp__sub_82000500"))) PPC_WEAK_FUNC(sub_82000500);
 PPC_FUNC_IMPL(__imp__sub_82000500) {
 	PPC_FUNC_PROLOGUE();
+	PPC_GUEST_ENTRY();
 	PPCRegister reserved{};
 	PPCCRRegister cr0{};
 	PPCRegister r11{};
 loc_82000500:
+	PPC_GUEST_BARRIER();
 	// lwarx r10,0,r3
 	reserved.u32 = *(uint32_t*)(PPC_GB + ctx.r3.u32);
 	ctx.r10.u64 = __builtin_bswap32(reserved.u32);
@@ -226,10 +235,12 @@ loc_82000500:
 	// bne 0x82000500
 	if (!cr0.eq) goto loc_82000500;
 	// lwsync 
+	PPC_GUEST_BARRIER();
 	PPC_LWSYNC();
 	// lwz r11,4(r3)
 	r11.u64 = PPC_LOAD_U32(ctx.r3.u32 + 4);
 loc_8200051C:
+	PPC_GUEST_BARRIER();
 	// ldarx r9,r3,r4
 	reserved.u64 = *(uint64_t*)(PPC_GB + ctx.r3.u32 + ctx.r4.u32);
 	ctx.r9.u64 = __builtin_bswap64(reserved.u64);
@@ -251,13 +262,17 @@ loc_8200051C:
 __attribute__((alias("__imp__sub_82000600"))) PPC_WEAK_FUNC(sub_82000600);
 PPC_FUNC_IMPL(__imp__sub_82000600) {
 	PPC_FUNC_PROLOGUE();
+	PPC_GUEST_ENTRY();
 	PPCCRRegister cr6{};
 	PPCRegister r11{};
 	// b 0x8200060c
 	goto loc_8200060C;
 loc_82000608:
+	PPC_GUEST_BARRIER();
 	// db16cyc 
+	PPC_GUEST_BARRIER();
 loc_8200060C:
+	PPC_GUEST_BARRIER();
 	// lwz r11,0(r3)
 	r11.u64 = PPC_LOAD_U32(ctx.r3.u32 + 0);
 	// cmpwi cr6,r11,0
@@ -273,24 +288,29 @@ loc_8200060C:
 __attribute__((alias("__imp__sub_82000700"))) PPC_WEAK_FUNC(sub_82000700);
 PPC_FUNC_IMPL(__imp__sub_82000700) {
 	PPC_FUNC_PROLOGUE();
+	PPC_GUEST_ENTRY();
 	PPCRegister r11{};
 	// stw r4,4(r3)
 	PPC_STORE_U32(ctx.r3.u32 + 4, ctx.r4.u32);
 	// lwsync 
+	PPC_GUEST_BARRIER();
 	PPC_LWSYNC();
 	// stw r5,0(r3)
 	PPC_STORE_U32(ctx.r3.u32 + 0, ctx.r5.u32);
 	// sync 
+	PPC_GUEST_BARRIER();
 	PPC_SYNC();
 	// lis r11,32746
 	r11.s64 = 2146041856;
 	// stw r6,24(r11)
 	PPC_MM_STORE_U32(r11.u32 + 24, ctx.r6.u32);
 	// eieio 
+	PPC_GUEST_BARRIER();
 	PPC_EIEIO();
 	// stw r7,8(r3)
 	PPC_MM_STORE_U32(ctx.r3.u32 + 8, ctx.r7.u32);
 	// eieio 
+	PPC_GUEST_BARRIER();
 	PPC_EIEIO();
 	// lwz r3,8(r3)
 	ctx.r3.u64 = PPC_LOAD_U32(ctx.r3.u32 + 8);
@@ -301,6 +321,7 @@ PPC_FUNC_IMPL(__imp__sub_82000700) {
 __attribute__((alias("__imp__sub_82000800"))) PPC_WEAK_FUNC(sub_82000800);
 PPC_FUNC_IMPL(__imp__sub_82000800) {
 	PPC_FUNC_PROLOGUE();
+	PPC_GUEST_ENTRY();
 	uint32_t ea{};
 	// stvx v1,r3,r4
 	PPC_STORE_V128((simde__m128i*)(PPC_GB + ((ctx.r3.u32 + ctx.r4.u32) & ~0xF)), simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)ctx.v1.u8), simde_mm_load_si128((simde__m128i*)VectorMaskL)));
@@ -325,6 +346,7 @@ PPC_FUNC_IMPL(__imp__sub_82000800) {
 __attribute__((alias("__imp__sub_82000900"))) PPC_WEAK_FUNC(sub_82000900);
 PPC_FUNC_IMPL(__imp__sub_82000900) {
 	PPC_FUNC_PROLOGUE();
+	PPC_GUEST_ENTRY();
 	PPCContext env{};
 	PPCRegister temp{};
 	uint32_t ea{};
@@ -344,6 +366,7 @@ PPC_FUNC_IMPL(__imp__sub_82000900) {
 	PPC_STORE_U32(ctx.r30.u32 + 0, ctx.r5.u32);
 	// bl 0x82000f00
 	ctx.lr = 0x82000924;
+	PPC_GUEST_SETJMP();
 	env = ctx;
 	temp.s64 = setjmp(*reinterpret_cast<jmp_buf*>(PPC_GB + ctx.r3.u32));
 	if (temp.s64 != 0) ctx = env;
@@ -366,6 +389,7 @@ PPC_FUNC_IMPL(__imp__sub_82000900) {
 	ctx.lr = 0x82000948;
 	sub_82000A00(ctx, base);
 loc_82000948:
+	PPC_GUEST_BARRIER();
 	// lwz r11,0(r30)
 	ctx.r11.u64 = PPC_LOAD_U32(ctx.r30.u32 + 0);
 	// add r3,r3,r11
@@ -385,6 +409,7 @@ loc_82000948:
 __attribute__((alias("__imp__sub_82000A00"))) PPC_WEAK_FUNC(sub_82000A00);
 PPC_FUNC_IMPL(__imp__sub_82000A00) {
 	PPC_FUNC_PROLOGUE();
+	PPC_GUEST_ENTRY();
 	// stw r4,8(r30)
 	PPC_STORE_U32(ctx.r30.u32 + 8, ctx.r4.u32);
 	// b 0x82000f80
@@ -395,6 +420,7 @@ PPC_FUNC_IMPL(__imp__sub_82000A00) {
 __attribute__((alias("__imp__sub_82000B00"))) PPC_WEAK_FUNC(sub_82000B00);
 PPC_FUNC_IMPL(__imp__sub_82000B00) {
 	PPC_FUNC_PROLOGUE();
+	PPC_GUEST_ENTRY();
 	PPCCRRegister cr6{};
 	PPCRegister r11{};
 	PPCRegister r30{};
@@ -430,6 +456,7 @@ PPC_FUNC_IMPL(__imp__sub_82000B00) {
 	// stw r11,80(r31)
 	PPC_STORE_U32(r31.u32 + 80, r11.u32);
 loc_82000B48:
+	PPC_GUEST_BARRIER();
 	// lwz r3,72(r31)
 	ctx.r3.u64 = PPC_LOAD_U32(r31.u32 + 72);
 	// blr 
@@ -439,6 +466,7 @@ loc_82000B48:
 __attribute__((alias("__imp__sub_82000C00"))) PPC_WEAK_FUNC(sub_82000C00);
 PPC_FUNC_IMPL(__imp__sub_82000C00) {
 	PPC_FUNC_PROLOGUE();
+	PPC_GUEST_ENTRY();
 	PPCRegister ctr{};
 	PPCCRRegister cr6{};
 	PPCRegister r11{};
@@ -465,6 +493,7 @@ PPC_FUNC_IMPL(__imp__sub_82000C00) {
 		__builtin_unreachable();
 	}
 loc_82000C2C:
+	PPC_GUEST_BARRIER();
 	// lwz r11,0(r3)
 	r11.u64 = PPC_LOAD_U32(ctx.r3.u32 + 0);
 	// stw r11,16(r3)
@@ -472,6 +501,7 @@ loc_82000C2C:
 	// b 0x82000c54
 	goto loc_82000C54;
 loc_82000C38:
+	PPC_GUEST_BARRIER();
 	// lhz r11,4(r3)
 	r11.u64 = PPC_LOAD_U16(ctx.r3.u32 + 4);
 	// sth r11,20(r3)
@@ -479,6 +509,7 @@ loc_82000C38:
 	// b 0x82000c54
 	goto loc_82000C54;
 loc_82000C44:
+	PPC_GUEST_BARRIER();
 	// lbz r11,8(r3)
 	r11.u64 = PPC_LOAD_U8(ctx.r3.u32 + 8);
 	// stb r11,24(r3)
@@ -488,6 +519,7 @@ loc_82000C44:
 	// stb r11,25(r3)
 	PPC_STORE_U8(ctx.r3.u32 + 25, r11.u8);
 loc_82000C54:
+	PPC_GUEST_BARRIER();
 	// lwz r3,16(r3)
 	ctx.r3.u64 = PPC_LOAD_U32(ctx.r3.u32 + 16);
 	// blr 
@@ -497,6 +529,7 @@ loc_82000C54:
 __attribute__((alias("__imp__sub_82000D00"))) PPC_WEAK_FUNC(sub_82000D00);
 PPC_FUNC_IMPL(__imp__sub_82000D00) {
 	PPC_FUNC_PROLOGUE();
+	PPC_GUEST_ENTRY();
 	PPCRegister r11{};
 	PPCRegister r12{};
 	PPCRegister r31{};
@@ -552,6 +585,7 @@ PPC_FUNC_IMPL(__imp__sub_82000D00) {
 __attribute__((alias("__imp__sub_82000E00"))) PPC_WEAK_FUNC(sub_82000E00);
 PPC_FUNC_IMPL(__imp__sub_82000E00) {
 	PPC_FUNC_PROLOGUE();
+	PPC_GUEST_ENTRY();
 	uint32_t ea{};
 	// stwu r1,4(r3)
 	ea = 4 + ctx.r3.u32;

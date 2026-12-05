@@ -30,6 +30,7 @@ time and are not stored here.
 | [QR Code generator library](https://github.com/nayuki/QR-Code-generator) (C) by Project Nayuki, at 9a217d4 | `switch/launcher/third_party/qrcodegen/` | MIT (in the files) |
 | [Horizon-OC](https://github.com/Horizon-OC/Horizon-OC) | not included: the game asks its `hoc-clk` sysmodule, when installed, for a clock override (`runtime/switch/`) | GPL-2.0 |
 | Atmosphère's `hbl.nsp` | not included: `switch/dev/hbl_core3.py` patches the player's own copy | GPL-2.0 |
+| [bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx) by Alvaro Pena, at dd18996: where the compiler is made to take guest memory as it is when the recompiled code's loads are not volatile (after every label and ordering instruction: its `tools/guest_barriers.py` and `app/src/bo2zm_guest_memory.h`) | the rule in `switch/mark_stores.sh` and the plain form of `runtime/mmio_hook.h`, written anew for this recompiler's code and for clang | GPL-3.0 |
 
 ## Mesa Turnip (Vulkan driver for Qualcomm Adreno)
 

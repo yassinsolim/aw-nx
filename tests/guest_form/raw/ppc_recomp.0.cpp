@@ -1,5 +1,5 @@
 // Hand-written for the checks (tests/guest_form_test.cpp, tests/guest_form_passes_test.py), in the form
-// the recompiler writes its code: what switch/mark_stores.sh and tools/guest_barriers.py are run on, and
+// the recompiler writes its code: what switch/mark_stores.sh is run on, and
 // the result is ../tree/ppc_recomp.0.cpp. None of it is from a game.
 #include "ppc_recomp_shared.h"
 
