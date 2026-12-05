@@ -40,9 +40,11 @@ make the usual library under another name: at the configuration when
 `runtime/mmio_hook.h` does not know of the form asked for, or when the tree
 has not been through this checkout's `switch/mark_stores.sh` (its library
 could not say which form it is); and at the first file when the form the
-header gives is not the one asked for (`MW2_PPC_FORM_ASKED`). The same
-definitions given as `CXXFLAGS` make the same library, byte for byte, without
-those checks.
+header gives is not the one asked for (`MW2_PPC_FORM_ASKED`). The stack's
+definition given as `CXXFLAGS` makes the same library, byte for byte, without
+those checks; plain memory's alone makes the form without the compiler option
+its build option adds ([the limit](#volatile-and-what-a-plain-load-keeps)
+below), which is right and slower.
 
 **Which form a program is.** The library carries it
 (`mw2_ppc_stores_marked`, written into the tree by `mark_stores.sh` as the
@@ -245,6 +247,55 @@ wants, and to clang 18 the same as "all memory"; a signal fence
 a loop over it; and handing the base through an opaque statement at each
 label makes every guest store a possible store to the context.
 
+**The limit.** clang decides that nothing keeps the context's address by
+following every use of it, and stops after 100 (its capture tracking;
+`-capture-tracking-max-uses-to-explore`). A function that reads and writes
+the context more often than that, which is every large one, it takes for one
+that may have given the address away, and each barrier then writes the
+guest's registers out and reads them back. The form was first built that way
+and was worse than it looked: 4,998 functions larger than with volatile loads,
+the title's stream decoder among them (142 accesses of the context where the
+volatile form has 65), which on a PC took 7% longer for the same fastfiles
+(2.96 against 2.76 ms a megabyte, two runs each).
+So the library's build raises the limit for this form
+(`switch/ppc/CMakeLists.txt`: `-mllvm
+-capture-tracking-max-uses-to-explore=1000000`; the decoder is then 721
+instructions against the volatile form's 733, with the same 65, and on a PC
+takes the volatile form's time or less: 3.50 against 3.91 and 3.62 against
+3.61 ms a megabyte in two pairs of runs on a busier PC), and a
+compiler that does not know the option stops the build. The checks compile
+their plain forms the same way, and two of their functions are large enough
+to be on the far side of the limit, which the others are not: one loops,
+calls, and reads what the call left in the context; the other comes back from
+a `longjmp` with sixteen registers to be what they were at `setjmp` (48
+checks fail in the plain forms when its `PPC_GUEST_SETJMP()` is taken out).
+
+**In the whole game, on a PC.** The Windows build takes the same definition.
+There the watch is the system's and the processor orders memory by itself,
+so this says nothing about a store's mark or about `lwsync`: it is the
+loads, the stores and the barriers in all of the title's code. The volatile
+program and the plain one were run through the same scripts: a private match
+with six bots on Ascend for two and a half minutes; the same match left by a
+`disconnect`, which goes through the title's error path (`Com_Error`, a
+`longjmp`) back to the lobby, with frames going on; and the campaign's first
+level, then a change of level by the title's console, each to its first
+checkpoint. Both hold 60 frames a second, neither has an error or a crash,
+and no kind of log line is the plain program's alone but reports of timing.
+The campaign's runs are like for like (a console command starts the level):
+782 and 776 draws a frame in the first level, 1,774 and 1,777 in the second,
+and 5.6 to 7.3 s from a level's start to its checkpoint in either. The
+matches are not, frame by frame: the menus come 4 to 47 s into a run (the
+renderer's start-up; short runs of either program spread as widely), and
+from there every run has the same sequence, 24 to 26 s to the lobby and 30
+to 31 s more to the level.
+
+Two kinds of function keep the cost. One calls `setjmp` (above). The other
+hands registers by reference to the functions of
+`runtime/recomp/ppc_extra_instructions.cpp` (the instructions the recompiler
+has no case for: 38 functions of title update 17's), whose parameters carry
+no such promise: there the context is taken for given away, and every label
+costs what it did.
+
 **`setjmp`.** The checks found what `noescape` breaks: `setjmp` is the one
 call that is not given the context and yet returns with it changed, since
 its second return follows everything that ran up to the `longjmp`. clang 18
@@ -269,17 +320,31 @@ the functions the console's profile (`pq1`) spends its time in:
 
 | Form | Library | | The 50 functions with 48% of the samples | The 200 with 70% |
 | --- | ---: | ---: | ---: | ---: |
-| volatile, every store marked | 21,193,128 | | 176,152 | 424,492 |
+| volatile, every store marked | 21,193,128 | | 172,064 | 422,632 |
 | `MW2_STACK_UNMARKED` | 20,344,060 | -4.0% | -2.4% | -2.2% |
-| `MW2_PLAIN_MEMORY` | 21,000,972 | -0.9% | -10.1% | -4.1% |
-| both | 20,099,404 | -5.2% | -12.4% | -6.5% |
+| `MW2_PLAIN_MEMORY` | 20,753,800 | -2.1% | -11.9% | -5.9% |
+| both | 19,853,936 | -6.3% | -14.2% | -8.3% |
 
-With plain memory 13,863 of the library's 53,047 functions are smaller and
-4,998 larger (why those grow was not gone through). The gain is where the
-time is: the busiest functions read the same fields again and again. (One
-function of the six files tried first went from 1,083 instructions to 608,
-its guest loads from 140 to 32.) Size is not time: whether it is faster is
-the console's to say, and it is not taken by default.
+(With the limit as clang has it, plain memory was 21,000,972, -0.9%, -10.4%
+and -4.1%.) In those functions, each one's instructions and its loads and
+stores counted against the volatile form's, and the mean taken by the
+functions' samples: what their time would be if a function's time went with
+its instructions. A guide, not a measure:
+
+| Form | The 50: instructions | loads and stores | The 200: instructions | loads and stores |
+| --- | ---: | ---: | ---: | ---: |
+| `MW2_STACK_UNMARKED` | -2.1% | -2.9% | -2.3% | -3.2% |
+| `MW2_PLAIN_MEMORY` | -6.4% | -8.8% | -5.2% | -7.5% |
+| both | -8.3% | -11.8% | -7.4% | -10.8% |
+| plain memory with the limit as clang has it | -5.3% | -1.5% | -4.0% | -1.3% |
+
+With plain memory 14,781 of the library's 53,047 functions are smaller and
+3,967 larger, by 113,576 bytes in all (25 of them by 400 bytes or more; 205
+are in the profile, 6,932 bytes). The gain is where the time is: the busiest
+functions read the same fields again and again. (One function of the six
+files tried first went from 1,083 instructions to 608, its guest loads from
+140 to 32.) Size is not time: whether it is faster is the console's to say,
+and it is not taken by default.
 
 ## `lwsync`, `sync` and `eieio`
 

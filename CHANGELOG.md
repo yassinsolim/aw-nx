@@ -225,11 +225,21 @@ port's changes, which this fork shares its runtime with, are in
     then mark, and so does a hardware register's. The checks run the same
     functions in every form and hold what they leave against each other;
     they found one fault on the way, a context that was not put back after a
-    `longjmp`, which is why a `setjmp` is given the context's address. Title
-    update 17's library is 0.9% smaller for it, 5.2% with both, and the 50
-    functions that hold half of a match's samples in the console's profile
-    are 10% smaller (12% with both). Not measured on a console, and not
-    taken by default.
+    `longjmp`, which is why a `setjmp` is given the context's address. A PC
+    run found a second thing: clang follows the uses of the guest's
+    registers only up to 100, so in every large function a label wrote them
+    all out and read them back, and the title's stream decoder was 7% slower
+    on a PC than with volatile loads; the library's build now lifts that
+    limit for this form, and two large functions are among the checks'.
+    Title update 17's library is 2.1% smaller for it, 6.3% with both, and
+    the 50 functions that hold half of a match's samples in the console's
+    profile are 12% smaller (14% with both), with 9% fewer loads and stores
+    by the samples' weight (12% with both). On a PC the volatile program and
+    the plain one each play two and a half minutes of a match with six
+    bots, leave it by the title's error path and load the lobby again, and
+    play the campaign's first level and a change of level, at the same frame
+    rate and with no error. Not measured on a console, and not taken by
+    default.
   - `lwsync` stays `dmb ish`, `sync` `dmb ish` and `eieio` `dmb ishst`.
     bo2-360-nx drops all three; the Switch's processor is as weakly ordered
     as the console's, a reader that loads a flag and then its data needs the

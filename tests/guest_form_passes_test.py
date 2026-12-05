@@ -92,8 +92,8 @@ def main():
         def count(line):
             return sum(1 for l in lines if l == line)
 
-        # The frame's chain is a stack store: stwu r1,-N(r1) three times and stwux r1,r1,r12 once ...
-        check(count("\tPPC_SP_STORE_U32(ea, ctx.r1.u32);") == 4, "the four stores of the frame's chain are not PPC_SP_STORE_U32")
+        # The frame's chain is a stack store: stwu r1,-N(r1) five times and stwux r1,r1,r12 once ...
+        check(count("\tPPC_SP_STORE_U32(ea, ctx.r1.u32);") == 6, "the six stores of the frame's chain are not PPC_SP_STORE_U32")
         # ... and r1's value stored through another register's ea (stwu r1,4(r3)) is not.
         check(count("\tPPC_STORE_U32(ea, ctx.r1.u32);") == 1, "stwu r1,4(r3) is not left as PPC_STORE_U32")
         check("1 left)" in said, f"the script's line does not say that one chain store is left: {said.strip()}")
@@ -116,12 +116,13 @@ def main():
         labels = [i for i, l in enumerate(lines) if l.startswith("loc_") and l.endswith(":")]
         ordering = [i for i, l in enumerate(lines)
                     if l.split(" ")[:2] in (["\t//", "sync"], ["\t//", "lwsync"], ["\t//", "eieio"], ["\t//", "db16cyc"])]
-        check(count("\tPPC_GUEST_ENTRY();") == count("\tPPC_FUNC_PROLOGUE();") == 15, "not every function has its PPC_GUEST_ENTRY()")
-        check(len(labels) == 12 and len(ordering) == 6, f"the tree has {len(labels)} labels and {len(ordering)} ordering instructions, not 12 and 6")
+        check(count("\tPPC_GUEST_ENTRY();") == count("\tPPC_FUNC_PROLOGUE();") == 17, "not every function has its PPC_GUEST_ENTRY()")
+        check(len(labels) == 17 and len(ordering) == 6, f"the tree has {len(labels)} labels and {len(ordering)} ordering instructions, not 17 and 6")
         check(all(lines[i + 1] == barrier for i in labels + ordering), "a label or an ordering instruction is not followed by its barrier")
         check(count(barrier) == len(labels) + len(ordering), "a barrier is somewhere else, or twice")
-        check(count("\tPPC_GUEST_SETJMP();") == 1 and lines[lines.index("\tPPC_GUEST_SETJMP();") + 1] == "\tenv = ctx;",
-              "the context is not handed to the barrier before it is saved for setjmp")
+        saved = [i for i, l in enumerate(lines) if l == "\tPPC_GUEST_SETJMP();"]
+        check(len(saved) == 2 and all(lines[i + 1] == "\tenv = ctx;" for i in saved) and count("\tenv = ctx;") == 2,
+              "the context is not handed to the barrier before it is saved for setjmp, in both functions that call it")
         header = made.get("ppc_context.h", "").split("\n")
         check("#define PPC_FUNC(x) void x(PPCContext& __restrict PPC_CONTEXT_ATTRIBUTE ctx, uint8_t* base)" in header and
               "typedef void PPCFunc(struct PPCContext& __restrict__ PPC_CONTEXT_ATTRIBUTE ctx, uint8_t* base);" in header and

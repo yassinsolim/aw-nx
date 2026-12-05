@@ -254,6 +254,13 @@ if(UNIX AND NOT APPLE)
         target_include_directories(guest-form-${name} PRIVATE "${folder}" "${GUEST_FORM}/tree" "${GUEST_FORM}")
         target_compile_options(guest-form-${name} PRIVATE -include "${MW2_RUNTIME}/mmio_hook.h")
         target_compile_definitions(guest-form-${name} PRIVATE ${ARGN})
+        # As the library's build does for this form (switch/ppc/CMakeLists.txt):
+        # clang follows every use of the context, not the first 100, so that
+        # the large functions are compiled as the game's are.
+        if("MW2_PLAIN_MEMORY" IN_LIST ARGN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            target_compile_options(guest-form-${name} PRIVATE
+                "SHELL:-mllvm -capture-tracking-max-uses-to-explore=1000000")
+        endif()
         target_link_libraries(guest-form-test PRIVATE guest-form-${name})
     endfunction()
     guest_form(written)

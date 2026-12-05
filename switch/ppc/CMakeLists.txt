@@ -65,6 +65,16 @@ if(AW_NX_STACK_UNMARKED)
 endif()
 if(AW_NX_PLAIN_MEMORY)
     target_compile_definitions(ppc_recomp PRIVATE MW2_PLAIN_MEMORY=1)
+    # The form's barriers leave the guest's registers where they are only in a
+    # function in which clang sees that nothing keeps the context's address
+    # (runtime/mmio_hook.h), and clang stops looking after 100 uses of it: in a
+    # larger function every label then writes the registers out and reads them
+    # back, and the function is slower than with volatile loads (the title's
+    # stream decoder: 142 accesses of the context where the volatile form has
+    # 65, and 7% more time on a PC). With the limit out of the way it is 65. A
+    # compiler that does not know the option stops the build.
+    target_compile_options(ppc_recomp PRIVATE
+        "SHELL:-mllvm -capture-tracking-max-uses-to-explore=1000000")
     math(EXPR AW_NX_FORM_ASKED "${AW_NX_FORM_ASKED} + 4")
 endif()
 if(NOT AW_NX_FORM_ASKED EQUAL 1)

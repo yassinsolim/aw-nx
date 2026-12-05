@@ -22,7 +22,14 @@
 //   * A spin on a flag another thread sets ends, in every form.
 //   * The library says which form it was built in (mw2_ppc_stores_marked).
 //   * With MW2_PLAIN_MEMORY, in each of those builds, all of the above holds:
-//     what a function leaves, the watch's bytes, the spin's end.
+//     what a function leaves, the watch's bytes, the spin's end. Two of the
+//     functions are large on purpose: clang keeps the context's registers
+//     over a barrier only where it can follow every use of the context, it
+//     stops after 100 unless the build raises that
+//     (switch/ppc/CMakeLists.txt, and tests/CMakeLists.txt for these forms),
+//     and the checks' other functions are all under it. One loops, calls and
+//     reads back what the call left in the context; the other comes back
+//     from a longjmp with sixteen registers to be what they were at setjmp.
 #include "ppc_context.h"
 
 #include <atomic>
@@ -65,7 +72,7 @@ namespace
 #define GUEST_FUNCTIONS(F, form) \
     F(form, 82000000) F(form, 82000200) F(form, 82000300) F(form, 82000400) F(form, 82000500) \
     F(form, 82000600) F(form, 82000700) F(form, 82000800) F(form, 82000900) F(form, 82000B00) \
-    F(form, 82000C00) F(form, 82000D00) F(form, 82000E00)
+    F(form, 82000C00) F(form, 82000D00) F(form, 82000E00) F(form, 82000F00) F(form, 82001100)
 
 extern "C" {
 #define DECLARE_FUNCTION(form, address) PPC_FUNC(form##_sub_##address);
@@ -241,6 +248,13 @@ namespace
         { "r1's value into the bank, r1 as an index", f82000E00, [](PPCContext& ctx, uint32_t data, uint32_t turn) {
               ctx.r3.u64 = data + 0xE00; ctx.r4.u64 = Mix(turn + 11); ctx.r6.u64 = 32 + 4 * turn;
               ctx.r7.u64 = data + 0xE40 - kStackTop;
+          }, true, false },
+        { "a large function: a loop, a call and what it leaves in the context", f82000F00,
+          [](PPCContext& ctx, uint32_t data, uint32_t turn) {
+              ctx.r3.u64 = data + 0x1100; ctx.r4.u64 = 5 + turn; ctx.r5.u64 = Mix(turn + 12); ctx.lr = 0x82006789;
+          }, true, false },
+        { "setjmp and longjmp in a large function", f82001100, [](PPCContext& ctx, uint32_t data, uint32_t turn) {
+              ctx.r3.u64 = kHeap + 0x400; ctx.r4.u64 = data + 0x1400; ctx.r5.u64 = Mix(turn + 13); ctx.lr = 0x82007654;
           }, true, false },
     };
     constexpr uint32_t kTurns = 6;
