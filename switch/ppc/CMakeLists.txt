@@ -6,12 +6,15 @@
 #     -DCMAKE_TOOLCHAIN_FILE=switch/cmake/switch-clang.cmake -DAW_NX_TITLE=aw
 #
 # How it is optimised, each off unless asked (switch/build_ppc.sh: DIRECT=1,
-# LTO=1, PGO=generate|use), so the library a release links is the one it was:
+# LTO=1, PGO=generate|use):
 #   -DAW_NX_DIRECT_CALLS=ON   a call of a function nothing hooks goes to the
 #                             function itself, so it may be inlined
 #   -DAW_NX_LTO=ON            and across the generated files (ThinLTO)
 #   -DAW_NX_PGO=generate      a library that counts what runs, for a console
 #   -DAW_NX_PGO=use           optimised with what a console counted
+# And one thing on unless asked otherwise (FP_EXACT=0):
+#   -DAW_NX_FP_EXACT=OFF      the negated multiply-adds as the recompiler
+#                             wrote them: the build before 5 December 2026
 cmake_minimum_required(VERSION 3.20)
 project(aw_nx_ppc C CXX)
 set(CMAKE_CXX_STANDARD 20)
@@ -50,42 +53,66 @@ if(NOT EXISTS "${PPC_DIR}/ppc_guest_folded.cpp")
     message(FATAL_ERROR "${PPC_DIR}'s addresses are not marked -- run switch/mark_stores.sh ${PPC_DIR}")
 endif()
 
-# ---- direct calls ------------------------------------------------------------
-# Every function of the title is called by a weak alias, which is how the
-# runtime's hooks take a function's place, and which no compiler inlines:
-# another definition may come. tools/direct_calls.py writes a copy of the
-# generated files into this build folder in which the functions the runtime
-# does not name are called by their own name and their alias is a strong one
-# (97% of a title's calls). The tree is not changed. The copies are made again
-# when the tree, the tool or one of the runtime's sources changes, and only
-# those that came out different are compiled again. What keeps a hook reached
-# is in the tool's notes: a hook of a function called directly does not link.
+# ---- the generated code as the Switch compiles it -----------------------------
+# tools/direct_calls.py writes a copy of the generated files into this build
+# folder, the tree itself unchanged, with what the two options below ask for.
+# The copies are made again when the tree, the tool or (for direct calls) one
+# of the runtime's sources changes, and only those that came out different are
+# compiled again.
+#
+# Direct calls. Every function of the title is called by a weak alias, which
+# is how the runtime's hooks take a function's place, and which no compiler
+# inlines: another definition may come. In the copies the functions the
+# runtime does not name are called by their own name and their alias is a
+# strong one (97% of a title's calls). What keeps a hook reached is in the
+# tool's notes: a hook of a function called directly does not link.
 option(AW_NX_DIRECT_CALLS "Calls between the recompiled functions nothing hooks are direct, so they may be inlined" OFF)
-if(AW_NX_DIRECT_CALLS)
+# The negated multiply-adds as the console computes them. vnmsubfp, fnmsub
+# and fnmadd do not negate a NaN result on the PowerPC ("a QNaN result is not
+# negated"); the recompiler's form flips the sign whatever the value, and the
+# compiler folds that flip into the operations beside it (an add of a negated
+# value is a subtraction: the same number for every number, and another NaN)
+# in other places from one build to the next: a ThinLTO library and a plain
+# one left other bytes for the same input (sub_8229CE78 and sub_8229D3F8 of
+# awmp17, given a NaN), and neither left the console's. The copies have those
+# instructions with guest_fp.h's two helpers (tools/direct_calls.py
+# --fp-exact). OFF is the code as it was built before, for a console to
+# compare.
+option(AW_NX_FP_EXACT "The negated multiply-adds leave a NaN as the console does" ON)
+if(AW_NX_DIRECT_CALLS OR AW_NX_FP_EXACT)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    set(DIRECT_DIR "${CMAKE_BINARY_DIR}/direct")
-    set(DIRECT_SOURCES "")
+    set(GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
+    set(GENERATED_SOURCES "")
     foreach(source ${PPC_SOURCES})
         get_filename_component(name "${source}" NAME)
-        list(APPEND DIRECT_SOURCES "${DIRECT_DIR}/${name}")
+        list(APPEND GENERATED_SOURCES "${GENERATED_DIR}/${name}")
     endforeach()
-    # What the tool reads to know which functions the runtime names.
-    set(NAMING_GLOBS "")
-    foreach(folder runtime launcher switch)
-        foreach(pattern *.c *.cc *.cpp *.cxx *.h *.hh *.hpp *.inc *.inl *.S *.s *.cmake CMakeLists.txt)
-            list(APPEND NAMING_GLOBS "${AW_ROOT}/${folder}/${pattern}")
-        endforeach()
-    endforeach()
-    file(GLOB_RECURSE NAMING_SOURCES CONFIGURE_DEPENDS ${NAMING_GLOBS})
     file(GLOB TREE_SOURCES CONFIGURE_DEPENDS "${PPC_DIR}/*.cpp" "${PPC_DIR}/*.h")
+    set(PASS_OPTIONS "")
+    set(NAMING_SOURCES "")
+    if(AW_NX_DIRECT_CALLS)
+        # What the tool reads to know which functions the runtime names.
+        set(NAMING_GLOBS "")
+        foreach(folder runtime launcher switch)
+            foreach(pattern *.c *.cc *.cpp *.cxx *.h *.hh *.hpp *.inc *.inl *.S *.s *.cmake CMakeLists.txt)
+                list(APPEND NAMING_GLOBS "${AW_ROOT}/${folder}/${pattern}")
+            endforeach()
+        endforeach()
+        file(GLOB_RECURSE NAMING_SOURCES CONFIGURE_DEPENDS ${NAMING_GLOBS})
+    else()
+        list(APPEND PASS_OPTIONS --no-direct)
+    endif()
+    if(AW_NX_FP_EXACT)
+        list(APPEND PASS_OPTIONS --fp-exact)
+    endif()
     add_custom_command(
-        OUTPUT ${DIRECT_SOURCES} "${DIRECT_DIR}/direct_calls.txt"
+        OUTPUT ${GENERATED_SOURCES} "${GENERATED_DIR}/direct_calls.txt"
         COMMAND "${Python3_EXECUTABLE}" -B "${AW_ROOT}/tools/direct_calls.py"
-                --tree "${PPC_DIR}" --out "${DIRECT_DIR}" --root "${AW_ROOT}"
+                --tree "${PPC_DIR}" --out "${GENERATED_DIR}" --root "${AW_ROOT}" ${PASS_OPTIONS}
         DEPENDS "${AW_ROOT}/tools/direct_calls.py" ${TREE_SOURCES} ${NAMING_SOURCES}
-        COMMENT "Direct calls between the recompiled functions nothing hooks"
+        COMMENT "The generated code as the Switch compiles it (tools/direct_calls.py ${PASS_OPTIONS})"
         VERBATIM)
-    set(PPC_SOURCES ${DIRECT_SOURCES})
+    set(PPC_SOURCES ${GENERATED_SOURCES})
 endif()
 
 list(APPEND PPC_SOURCES
@@ -97,7 +124,7 @@ list(APPEND PPC_SOURCES
 set(SIMDE "${AW_ROOT}/XenonRecomp/thirdparty/simde")
 # The recompiled code's settings, on whichever target compiles it.
 function(aw_nx_ppc_settings target)
-    target_include_directories(${target} PRIVATE "${PPC_DIR}" "${SIMDE}" "${SIMDE}/simde")
+    target_include_directories(${target} PRIVATE "${PPC_DIR}" "${SIMDE}" "${SIMDE}/simde" "${AW_ROOT}/switch/ppc")
     target_compile_definitions(${target} PRIVATE ${TITLE_DEFINITIONS})
     # As the top-level build: machine output, guest arithmetic wraps, and the
     # hardware-register stores go through the XMA hook.

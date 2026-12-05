@@ -20,6 +20,11 @@ function table (ppc_func_mapping.cpp) and the runtime's own calls of it reach it
 names keeps its weak alias and every call of it still goes through that: a hook is reached exactly as it was.
 The tree itself is not changed (the desktop and Android builds read it too, and have hooks of their own).
 
+With --fp-exact the copies also have the PowerPC's negated multiply-adds (vnmsubfp, fnmsub, fnmadd) as the console
+computes them: the recompiler writes the multiply-add with its sign flipped whatever it is, and the console does
+not negate a NaN (switch/ppc/guest_fp.h has the two helpers and what was seen without them). --no-direct leaves
+the calls and the aliases as generated, for a build that asks for that alone.
+
 Which functions the runtime names: every recompiled function whose name is an identifier in the runtime's
 sources, or whose address (sub_82450EF8: 82450EF8) stands there as a hexadecimal number, with or without 0x, in
 any case. That is how the runtime writes them (runtime/title.h: "#define T_Com_Error 82450EF8", pasted onto sub_
@@ -39,7 +44,7 @@ What keeps a hook from being missed:
     linker's).
   - tests/direct_calls_test.py: every way the runtime's sources define a guest function is one this reads.
 
-    tools/direct_calls.py --tree ppc_aw_mp_tu17 --out out/switch-ppc-awmp17-direct/direct
+    tools/direct_calls.py --tree ppc_aw_mp_tu17 --out out/switch-ppc-awmp17-direct/generated --fp-exact
     tools/direct_calls.py --tree ppc_aw_mp_tu17 --named
     tools/direct_calls.py --library out/switch-ppc-awmp17-direct/libppc_awmp17.a --objects out/switch-awmp17-direct
 
@@ -159,9 +164,54 @@ def functions_of(path):
     return [name for _, name in found]
 
 
-def rewrite(text, functions, kept, where="the tree"):
-    """One generated file with its direct calls. Returns the text and (aliases, direct calls, calls left)."""
-    counts = [0, 0, 0]
+# The negated multiply-adds (switch/ppc/guest_fp.h): the recompiler's comment that names the instruction, a line
+# that sets the floating point's mode where it writes one, and the statement, in the two forms it has.
+NEGATED = re.compile(r"^(?P<comment>[ \t]*// (?P<what>vnmsubfp(?:128)?|fnmsubs?|fnmadds?)\.? [^\n]*\n)"
+                     r"(?P<mode>[ \t]*ctx\.fpscr\.\w+\(\);\n)?(?P<statement>[^\n]*)$", re.M)
+NEGATED_COMMENT = re.compile(r"^[ \t]*// (?:vnmsubfp(?:128)?|fnmsubs?|fnmadds?)\.? ", re.M)
+SIGN_FLIP = ", simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000))))"
+VECTOR = re.compile(r"^(?P<store>[ \t]*simde_mm_store_ps\([\w.]+, )simde_mm_xor_ps\("
+                    r"(?P<sum>simde_mm_sub_ps\(simde_mm_mul_ps\(.+\), .+\))" + re.escape(SIGN_FLIP) + r"\);$")
+SCALAR = re.compile(r"^(?P<set>[ \t]*[\w.]+\.f64 = )(?P<single>double\(float\()?"
+                    r"-\((?P<sum>[\w.]+\.f64 \* [\w.]+\.f64 [-+] [\w.]+\.f64)\)(?(single)\)\));$")
+INCLUDE = '#include "ppc_recomp_shared.h"\n'
+
+
+def exact_fp(text, where="the tree"):
+    """One generated file with its negated multiply-adds as the console computes them, and how many it has."""
+    count = [0]
+
+    def statement(match):
+        vector = match.group("what").startswith("v")
+        found = (VECTOR if vector else SCALAR).match(match.group("statement"))
+        if not found:
+            raise Unknown(f"{where}: {match.group('comment').strip()[3:]} is written in a form this does not know: "
+                          f"{match.group('statement').strip()[:200]}")
+        count[0] += 1
+        if vector:
+            new = f"{found.group('store')}PPC_NEGATE_UNLESS_NAN_PS({found.group('sum')}));"
+        else:
+            single = found.group("single")
+            new = f"{found.group('set')}{single or ''}PPC_NEGATE_UNLESS_NAN({found.group('sum')}){'))' if single else ''};"
+        return match.group("comment") + (match.group("mode") or "") + new
+
+    new = NEGATED.sub(statement, text)
+    if count[0] != len(NEGATED_COMMENT.findall(text)):
+        raise Unknown(f"{where}: {len(NEGATED_COMMENT.findall(text))} negated multiply-adds, {count[0]} of them with "
+                      "their statement where this looks for it")
+    if "simde_mm_xor_ps(" in new:
+        raise Unknown(f"{where}: a sign flipped by simde_mm_xor_ps that is not a vnmsubfp's: a form this does not know")
+    if count[0]:
+        if not new.startswith(INCLUDE):
+            raise Unknown(f"{where} does not begin with {INCLUDE.strip()}")
+        new = INCLUDE + '#include "guest_fp.h"\n' + new[len(INCLUDE):]
+    return new, count[0]
+
+
+def rewrite(text, functions, kept, where="the tree", fp_exact=False):
+    """One generated file with its direct calls and, asked, its negated multiply-adds as the console computes
+    them. Returns the text and (aliases, direct calls, calls left, negated multiply-adds written)."""
+    counts = [0, 0, 0, 0]
 
     def line(match):
         name = match.group("name")
@@ -194,12 +244,14 @@ def rewrite(text, functions, kept, where="the tree"):
     if mentions != expected:
         raise Unknown(f"{where}: {mentions} mentions of recompiled functions, {expected} of them the alias, the "
                       "definition or a call statement: a form this does not know")
+    if fp_exact:
+        new, counts[3] = exact_fp(new, where)
     return new, counts
 
 
 def _one(job):
-    source, target, functions, kept = job
-    new, counts = rewrite(read(source), functions, kept, source)
+    source, target, functions, kept, fp_exact = job
+    new, counts = rewrite(read(source), functions, kept, source, fp_exact)
     try:
         same = read(target) == new
     except OSError:
@@ -210,19 +262,22 @@ def _one(job):
     return counts, not same
 
 
-def generate(tree, out, root=ROOT, jobs=None, quiet=False):
+def generate(tree, out, root=ROOT, jobs=None, quiet=False, direct=True, fp_exact=False):
     """Writes out/ppc_recomp.*.cpp and out/direct_calls.txt; only what changed is written."""
     files = recomp_files(tree)
     functions = set()
     for name in files:
         defined = functions_of(os.path.join(tree, name))
         functions.update(defined)
-    identifiers, addresses = named_tokens(root, tree)
-    kept = frozenset(name for name in functions if is_named(name, identifiers, addresses))
+    if direct:
+        identifiers, addresses = named_tokens(root, tree)
+        kept = frozenset(name for name in functions if is_named(name, identifiers, addresses))
+    else:
+        kept = frozenset(functions)
     functions = frozenset(functions)
 
     os.makedirs(out, exist_ok=True)
-    work = [(os.path.join(tree, name), os.path.join(out, name), functions, kept) for name in files]
+    work = [(os.path.join(tree, name), os.path.join(out, name), functions, kept, fp_exact) for name in files]
     jobs = max(1, min(jobs or 6, len(work), os.cpu_count() or 1))
     if jobs == 1:
         results = [_one(job) for job in work]
@@ -230,8 +285,9 @@ def generate(tree, out, root=ROOT, jobs=None, quiet=False):
         with concurrent.futures.ProcessPoolExecutor(jobs) as pool:
             results = list(pool.map(_one, work))
     aliases = sum(counts[0] for counts, _ in results)
-    direct = sum(counts[1] for counts, _ in results)
+    made_direct = sum(counts[1] for counts, _ in results)
     left = sum(counts[2] for counts, _ in results)
+    negated = sum(counts[3] for counts, _ in results)
     written = sum(1 for _, changed in results if changed)
     if aliases != len(functions):
         raise Unknown(f"{tree}: {aliases} alias lines for {len(functions)} functions: one is defined twice")
@@ -239,9 +295,14 @@ def generate(tree, out, root=ROOT, jobs=None, quiet=False):
         if re.fullmatch(r"ppc_recomp\.\d+\.cpp", name) and name not in files:
             os.remove(os.path.join(out, name))
 
-    listing = "".join(name + "\n" for name in sorted(kept))
-    header = ("# Written by tools/direct_calls.py: the recompiled functions the runtime names. These keep their weak\n"
-              "# alias and are called through it; every other call in this folder's copies is direct.\n")
+    if direct:
+        listing = "".join(name + "\n" for name in sorted(kept))
+        header = ("# Written by tools/direct_calls.py: the recompiled functions the runtime names. These keep their weak\n"
+                  "# alias and are called through it; every other call in this folder's copies is direct.\n")
+    else:
+        listing = ""
+        header = ("# Written by tools/direct_calls.py --no-direct: every call in this folder's copies goes through the\n"
+                  "# function's weak alias, as generated.\n")
     list_path = os.path.join(out, "direct_calls.txt")
     try:
         same = read(list_path) == header + listing
@@ -251,11 +312,15 @@ def generate(tree, out, root=ROOT, jobs=None, quiet=False):
         with open(list_path, "w", encoding="utf-8", newline="") as target:
             target.write(header + listing)
     if not quiet:
-        calls = direct + left
-        share = 100.0 * direct / calls if calls else 0.0
-        print(f"direct_calls: {tree}: {len(functions)} functions, {len(kept)} kept weak for the runtime; "
-              f"{direct} of {calls} calls direct ({share:.1f} %); {written} of {len(files)} files written")
-    return {"functions": len(functions), "kept": sorted(kept), "direct": direct, "left": left, "written": written}
+        calls = made_direct + left
+        share = 100.0 * made_direct / calls if calls else 0.0
+        print(f"direct_calls: {tree}: {len(functions)} functions, "
+              + (f"{len(kept)} kept weak for the runtime; {made_direct} of {calls} calls direct ({share:.1f} %); "
+                 if direct else "the calls as generated; ")
+              + (f"{negated} negated multiply-adds as the console computes them; " if fp_exact else "")
+              + f"{written} of {len(files)} files written")
+    return {"functions": len(functions), "kept": sorted(kept) if direct else [], "direct": made_direct, "left": left,
+            "written": written, "negated": negated}
 
 
 def symbols(nm, paths):
@@ -292,7 +357,7 @@ def check_objects(library, objects, nm):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--tree", help="the recompiled tree (ppc_aw, ppc_aw_mp, ppc_aw_mp_tu17)")
-    parser.add_argument("--out", help="the folder the copies with direct calls are written to")
+    parser.add_argument("--out", help="the folder the copies are written to")
     parser.add_argument("--root", default=ROOT, help="the repository whose runtime/, launcher/ and switch/ are read")
     parser.add_argument("--named", action="store_true", help="print the functions that keep their weak alias")
     parser.add_argument("--jobs", type=int, help="processes (6 at most by default)")
@@ -300,6 +365,9 @@ def main():
     parser.add_argument("--objects", help="the runtime's build folder, whose objects are checked against --library")
     parser.add_argument("--nm", default="aarch64-none-elf-nm")
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument("--no-direct", action="store_true", help="leave the calls and the aliases as generated")
+    parser.add_argument("--fp-exact", action="store_true",
+                        help="write the negated multiply-adds as the console computes them (switch/ppc/guest_fp.h)")
     args = parser.parse_args()
     try:
         if args.objects or args.library:
@@ -330,7 +398,7 @@ def main():
             return 0
         if not args.out:
             parser.error("--out, or --named")
-        generate(args.tree, args.out, args.root, args.jobs, args.quiet)
+        generate(args.tree, args.out, args.root, args.jobs, args.quiet, not args.no_direct, args.fp_exact)
         return 0
     except Unknown as problem:
         print(f"direct_calls: {problem}", file=sys.stderr)

@@ -13,6 +13,9 @@
 #   PGO=use           optimised with PGO_PROFILE, by default
 #                     switch/pgo/<title>.profdata                   -pgo
 # A profile is of one combination: count and use with the same DIRECT and LTO.
+#   FP_EXACT=0        the negated multiply-adds as the recompiler wrote
+#                     them, a NaN's sign flipped (the build before
+#                     5 December 2026), for a console to compare    -fpgen
 #   PRINT=folder      only says which folder that is (switch/build.sh asks)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,9 +25,10 @@ DIRECT="${DIRECT:-0}"
 LTO="${LTO:-0}"
 PGO="${PGO:-}"
 SUFFIX=""
-OPTIONS=(-DAW_NX_DIRECT_CALLS=OFF -DAW_NX_LTO=OFF "-DAW_NX_PGO=$PGO")
+OPTIONS=(-DAW_NX_DIRECT_CALLS=OFF -DAW_NX_LTO=OFF "-DAW_NX_PGO=$PGO" -DAW_NX_FP_EXACT=ON)
 if [ "$DIRECT" = 1 ]; then SUFFIX="$SUFFIX-direct"; OPTIONS[0]=-DAW_NX_DIRECT_CALLS=ON; fi
 if [ "$LTO" = 1 ]; then SUFFIX="$SUFFIX-lto"; OPTIONS[1]=-DAW_NX_LTO=ON; OPTIONS+=("-DAW_NX_LTO_JOBS=$JOBS"); fi
+if [ "${FP_EXACT:-1}" = 0 ]; then SUFFIX="$SUFFIX-fpgen"; OPTIONS[3]=-DAW_NX_FP_EXACT=OFF; fi
 case "$PGO" in
     "") ;;
     generate) SUFFIX="$SUFFIX-pgogen" ;;

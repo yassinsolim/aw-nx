@@ -3,7 +3,7 @@
 
     python3 tests/direct_calls_test.py
 
-Four things, the first three on any machine and without a line of the game:
+Five things, the first three and the fifth's rewrite on any machine and without a line of the game:
   1. The rewrite, on a made tree: a function nothing names is called by its own name and its alias is a strong
      one, a function the runtime names keeps both, a comment that cites an address names nothing, a second
      run writes nothing, a use the tool does not know stops it, a file gone from the tree goes from the copy.
@@ -16,6 +16,9 @@ Four things, the first three on any machine and without a line of the game:
   4. With a C++ compiler for ELF (Linux): the copies compile and link, a hooked function is reached by the hook
      from its direct callers' side and through the table, and a hook the tool was not told of DOES NOT LINK
      (the strong alias is a second definition), which --library/--objects reports by name.
+  5. --fp-exact: the negated multiply-adds (vnmsubfp, fnmsub, fnmadd) are written with switch/ppc/guest_fp.h's
+     helpers in each form the recompiler has, nothing else moves, a form the tool does not know stops it; and
+     (x86-64 Linux with a C++ compiler) the helpers negate every number and leave every NaN as it is.
 """
 import os
 import re
@@ -461,17 +464,143 @@ def compiled(folder):
     return True
 
 
+# The negated multiply-adds as the recompiler writes them, a mode line before two of them; and a sign flipped by
+# the instruction that does flip a NaN's.
+NEGATED_BODY = ("\t// vnmsubfp v29,v9,v8,v6\n"
+                "\tsimde_mm_store_ps(ctx.v29.f32, simde_mm_xor_ps(simde_mm_sub_ps(simde_mm_mul_ps(simde_mm_load_ps(ctx.v9.f32), "
+                "simde_mm_load_ps(ctx.v8.f32)), simde_mm_load_ps(ctx.v6.f32)), "
+                "simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000)))));\n"
+                "\t// vnmsubfp128 v58,v18,v19,v58\n\tctx.fpscr.enableFlushMode();\n"
+                "\tsimde_mm_store_ps(ctx.v58.f32, simde_mm_xor_ps(simde_mm_sub_ps(simde_mm_mul_ps(simde_mm_load_ps(ctx.v18.f32), "
+                "simde_mm_load_ps(ctx.v19.f32)), simde_mm_load_ps(ctx.v58.f32)), "
+                "simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000)))));\n"
+                "\t// fnmsubs f0,f0,f31,f30\n\tctx.fpscr.disableFlushMode();\n"
+                "\tf0.f64 = double(float(-(f0.f64 * f31.f64 - f30.f64)));\n"
+                "\t// fnmsub f13,f13,f4,f1\n\tctx.f13.f64 = -(ctx.f13.f64 * ctx.f4.f64 - ctx.f1.f64);\n"
+                "\t// fnmadds f1,f9,f31,f13\n\tctx.f1.f64 = double(float(-(ctx.f9.f64 * f31.f64 + ctx.f13.f64)));\n"
+                "\t// fneg f11,f11\n\tctx.f11.u64 = ctx.f11.u64 ^ 0x8000000000000000;\n")
+HELPERS_CPP = r"""#include <emmintrin.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+// SIMDe's names for what the header uses, on this machine's own.
+#define simde__m128 __m128
+#define simde__m128i __m128i
+#define simde_mm_castps_si128 _mm_castps_si128
+#define simde_mm_castsi128_ps _mm_castsi128_ps
+#define simde_mm_cmpgt_epi32 _mm_cmpgt_epi32
+#define simde_mm_and_si128 _mm_and_si128
+#define simde_mm_andnot_si128 _mm_andnot_si128
+#define simde_mm_xor_si128 _mm_xor_si128
+#define simde_mm_set1_epi32 _mm_set1_epi32
+#include "guest_fp.h"
+int main()
+{
+    // 1.5, -0, infinity, the smallest denormal; then four NaNs: quiet and signalling, of both signs.
+    static const uint32_t in[] = { 0x3FC00000, 0x80000000, 0x7F800000, 0x00000001, 0x7FC00000, 0xFFC00000, 0x7F800001, 0xFFA55555 };
+    static const uint32_t out[] = { 0xBFC00000, 0x00000000, 0xFF800000, 0x80000001, 0x7FC00000, 0xFFC00000, 0x7F800001, 0xFFA55555 };
+    int bad = 0;
+    for (int i = 0; i < 8; i += 4) {
+        uint32_t got[4];
+        const __m128 value = _mm_castsi128_ps(_mm_loadu_si128((const __m128i*)(in + i)));
+        _mm_storeu_si128((__m128i*)got, _mm_castps_si128(PPC_NEGATE_UNLESS_NAN_PS(value)));
+        for (int j = 0; j < 4; j++)
+            if (got[j] != out[i + j]) { printf("four: %08X gave %08X, not %08X\n", in[i + j], got[j], out[i + j]); bad++; }
+    }
+    static const uint64_t din[] = { 0x3FF8000000000000ull, 0x8000000000000000ull, 0xFFF0000000000000ull, 0x0000000000000001ull,
+                                    0x7FF8000000000000ull, 0xFFF8000000000000ull, 0x7FF0000000000001ull, 0xFFF5555555555555ull };
+    static const uint64_t dout[] = { 0xBFF8000000000000ull, 0x0000000000000000ull, 0x7FF0000000000000ull, 0x8000000000000001ull,
+                                     0x7FF8000000000000ull, 0xFFF8000000000000ull, 0x7FF0000000000001ull, 0xFFF5555555555555ull };
+    for (int i = 0; i < 8; i++) {
+        double value;
+        uint64_t got;
+        memcpy(&value, din + i, 8);
+        value = PPC_NEGATE_UNLESS_NAN(value);
+        memcpy(&got, &value, 8);
+        if (got != dout[i]) { printf("one: %016llX gave %016llX\n", (unsigned long long)din[i], (unsigned long long)got); bad++; }
+    }
+    puts(bad ? "FAILED" : "ok");
+    return bad != 0;
+}
+"""
+
+
+def the_negated(folder):
+    text = '#include "ppc_recomp_shared.h"\n\n' + function("sub_82000050", NEGATED_BODY)
+    new, count = direct_calls.exact_fp(text)
+    check(count == 5, f"the five negated multiply-adds are found, not {count}")
+    check("\tsimde_mm_store_ps(ctx.v29.f32, PPC_NEGATE_UNLESS_NAN_PS(simde_mm_sub_ps(simde_mm_mul_ps(simde_mm_load_ps(ctx.v9.f32), "
+          "simde_mm_load_ps(ctx.v8.f32)), simde_mm_load_ps(ctx.v6.f32))));\n" in new, "vnmsubfp: the product less the addend, negated unless a NaN")
+    check("\tctx.fpscr.enableFlushMode();\n\tsimde_mm_store_ps(ctx.v58.f32, PPC_NEGATE_UNLESS_NAN_PS(simde_mm_sub_ps(" in new,
+          "vnmsubfp128, behind its mode line")
+    check("\tctx.fpscr.disableFlushMode();\n\tf0.f64 = double(float(PPC_NEGATE_UNLESS_NAN(f0.f64 * f31.f64 - f30.f64)));\n" in new,
+          "fnmsubs, a register that is a local")
+    check("\tctx.f13.f64 = PPC_NEGATE_UNLESS_NAN(ctx.f13.f64 * ctx.f4.f64 - ctx.f1.f64);\n" in new, "fnmsub")
+    check("\tctx.f1.f64 = double(float(PPC_NEGATE_UNLESS_NAN(ctx.f9.f64 * f31.f64 + ctx.f13.f64)));\n" in new, "fnmadds")
+    check("\tctx.f11.u64 = ctx.f11.u64 ^ 0x8000000000000000;\n" in new and "simde_mm_xor_ps" not in new and "-(" not in new,
+          "fneg, which flips a NaN's sign on the console too, is left; no other flip is")
+    check(new.startswith('#include "ppc_recomp_shared.h"\n#include "guest_fp.h"\n') and new.count("\n") == text.count("\n") + 1,
+          "the helpers' header is included and nothing else moves")
+    same, none = direct_calls.exact_fp(FILE0)
+    check(same == FILE0 and none == 0, "a file without one is left as it is")
+    for why, bad in (("a negated multiply-add in another form",
+                      text.replace("-(ctx.f13.f64 * ctx.f4.f64 - ctx.f1.f64)", "-(ctx.f13.f64 * ctx.f4.f64) + ctx.f1.f64")),
+                     ("a statement that is not right behind its comment",
+                      text.replace("\t// fnmsub f13,f13,f4,f1\n", "\t// fnmsub f13,f13,f4,f1\n\tctx.r3.u64 = 1;\n")),
+                     ("a sign flipped by simde_mm_xor_ps that is not a vnmsubfp's",
+                      text.replace("\t// fneg f11,f11\n", "\t// vxor v1,v2,v3\n\tsimde_mm_store_ps(ctx.v1.f32, "
+                                   "simde_mm_xor_ps(simde_mm_load_ps(ctx.v2.f32), simde_mm_load_ps(ctx.v3.f32)));\n\t// fneg f11,f11\n"))):
+        try:
+            direct_calls.exact_fp(bad)
+            check(False, f"{why} must stop the tool")
+        except direct_calls.Unknown:
+            check(True, why)
+    # Through the tool's whole run: alone (the calls as generated), and with the direct calls.
+    tree, root, out = make_tree(folder), make_root(folder), os.path.join(folder, "generated")
+    write(os.path.join(tree, "ppc_recomp.2.cpp"), text)
+    alone = direct_calls.generate(tree, out, root, jobs=1, quiet=True, direct=False, fp_exact=True)
+    check(alone["direct"] == 0 and alone["negated"] == 5 and alone["kept"] == []
+          and direct_calls.read(os.path.join(out, "ppc_recomp.0.cpp")) == FILE0
+          and direct_calls.read(os.path.join(out, "ppc_recomp.2.cpp")) == new,
+          f"--no-direct --fp-exact: the calls as generated, the five written: {alone}")
+    both = direct_calls.generate(tree, out, root, jobs=1, quiet=True, fp_exact=True)
+    check(both["direct"] == 3 and both["negated"] == 5 and both["kept"] == ["sub_82000030"],
+          f"with direct calls the two are done together: {both}")
+    neither = direct_calls.generate(tree, out, root, jobs=1, quiet=True)
+    check(neither["negated"] == 0 and "-(ctx.f13.f64 * ctx.f4.f64 - ctx.f1.f64)" in direct_calls.read(os.path.join(out, "ppc_recomp.2.cpp")),
+          "and without --fp-exact they are left as generated")
+
+
+def the_helpers(folder):
+    compiler = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
+    if not sys.platform.startswith("linux") or not compiler or os.uname().machine != "x86_64":
+        return False
+    source, program = os.path.join(folder, "helpers.cpp"), os.path.join(folder, "helpers")
+    write(source, HELPERS_CPP)
+    for level in ("-O0", "-O2"):
+        done = subprocess.run([compiler, "-std=c++17", level, "-I", os.path.join(ROOT, "switch", "ppc"), source, "-o", program],
+                              capture_output=True, text=True)
+        check(done.returncode == 0, f"switch/ppc/guest_fp.h compiles ({level}): {done.stderr[-600:]}")
+        ran = subprocess.run([program], capture_output=True, text=True)
+        check(ran.returncode == 0 and ran.stdout.strip() == "ok",
+              f"the helpers negate every number and leave every NaN as it is ({level}): {ran.stdout[-400:]}")
+    return True
+
+
 def main():
     folder = tempfile.mkdtemp(prefix="direct_calls_test_")
     try:
         the_rewrite(os.path.join(folder, "rewrite"))
+        the_negated(os.path.join(folder, "negated"))
         entries = the_repository()
         the_check_bites(os.path.join(folder, "bites"))
         linked = compiled(os.path.join(folder, "compiled"))
+        helpers = the_helpers(os.path.join(folder, "helpers"))
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     print(f"direct_calls_test: {CHECKS} checks passed; {entries} function entries of runtime/title.h read"
-          + ("" if linked else "; the link checks were not run"))
+          + ("" if linked else "; the link checks were not run")
+          + ("" if helpers else "; guest_fp.h's helpers were not run (x86-64 Linux with a C++ compiler runs them)"))
 
 
 if __name__ == "__main__":

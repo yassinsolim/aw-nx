@@ -97,8 +97,8 @@ port's changes, which this fork shares its runtime with, are in
   53,000 functions were compiled a file at a time, and every call between
   them goes through a weak name, which a hook may replace and which no
   compiler inlines. `switch/build.sh` and `switch/build_ppc.sh` take, each
-  combination in a build folder of its own (the build without them is the
-  one it was, where it was):
+  combination in a build folder of its own (without them the calls and the
+  link are as they were):
   - `DIRECT=1`: a call of a function nothing hooks goes to the function
     itself, so it may be inlined (`tools/direct_calls.py`, on a copy of the
     generated files): 104,092 of the 106,981 calls of title update 17's
@@ -125,6 +125,20 @@ port's changes, which this fork shares its runtime with, are in
   asked of a profile and the profile written as the game goes are
   [bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx)'s
   ([THIRD_PARTY.md](THIRD_PARTY.md)).
+- **A NaN from a negated multiply-add has the sign the console gives it.**
+  `vnmsubfp`, `fnmsub` and `fnmadd` negate their result unless it is a NaN
+  ("a QNaN result is not negated": AltiVec Technology Programming
+  Environments Manual, `vnmsubfp`). The recompiler's code flipped the sign
+  whatever the value, and the compiler folded that flip into the operations
+  beside it in other places from one build to the next, so two builds of
+  one function left other bytes when a NaN came in, and neither left the
+  console's: found by running title update 17's functions on made-up inputs
+  in a plain and a ThinLTO library (`sub_8229CE78`, `sub_8229D3F8`). The
+  Switch build now compiles those instructions (1,006 in title update 17's
+  multiplayer, 1,060 in the campaign, 1,049 in the disc's multiplayer) with
+  a helper that leaves a NaN as it is (`switch/ppc/guest_fp.h`, written in
+  by `tools/direct_calls.py --fp-exact`; `FP_EXACT=0` builds the code as it
+  was). Every port built with this recompiler has the same code.
 
 ## 0.3.1
 
