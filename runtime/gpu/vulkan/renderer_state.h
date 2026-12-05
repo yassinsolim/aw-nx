@@ -885,6 +885,13 @@ namespace vk::renderer::detail
     // The frame whose picture carries this renderer frame number is done.
     void EndFrameDraws(uint64_t frame, bool worldDrawn);
 
+    // ---- MW2_DUMP_DRAWS (renderer_drawdump.cpp) ----
+    // Whether a frame's draws are being written, each with what it read.
+    bool DumpingDraws();
+    void DumpDraw(const gpu::RegisterFile& r, const DrawCall& call, const shader::Translation& program,
+                  uint32_t lowestVertex, uint32_t highestVertex, bool depthOnly, uint32_t rectangles, bool joins);
+    void DumpDrawsFrame(uint64_t frame, bool worldDrawn);
+
     inline void Skip(const char* why)
     {
         g.skipped[why]++;

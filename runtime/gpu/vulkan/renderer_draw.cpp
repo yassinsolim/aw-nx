@@ -1435,6 +1435,10 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         static uint64_t made = 0;
         if (every && ++made % every == 0) throw std::bad_alloc();
     }
+    if constexpr (diag::kOn)
+        if (DumpingDraws())
+            DumpDraw(r, call, vertex->translation, lowestVertex, highestVertex,
+                     depthOnly || !key.colourMask, rectangles, op.joins);
     gpu::detail::SetCurrentDrawStage("Draw_Record");
     vk::record::Joining(op);
     colourTarget->draws++;
