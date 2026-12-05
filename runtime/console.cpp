@@ -21,6 +21,7 @@
 #include "console_queue.h"
 #include "bots.h"
 #include "diagnostics.h"
+#include "dvar_log.h"
 #include "match_options.h"
 
 #include <cstring>
@@ -84,7 +85,9 @@ void console::Pump(PPCContext& ctx, uint8_t* base)
     return;
 #endif
 
-    if (!placing) LOGI("console: queued \"%.*s\" at %.2f s", int(text.size()) - 1, text.c_str(), Elapsed());
+    if (placing) return;
+    LOGI("console: queued \"%.*s\" at %.2f s", int(text.size()) - 1, text.c_str(), Elapsed());
+    dvar_log::ConsoleRan();
 }
 
 // Cbuf_AddText(localClientNum, text): what the menus and the title's own code

@@ -7,6 +7,19 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **A dvar's value in the log (`MW2_DVAR_LOG=<name>,<name>...`, nothing when
+  unset)**. Advanced Warfare's executables have no `Com_Printf`: a dvar's name
+  at the console answers nothing, and `MW2_ENGINE_LOG` has nothing to show
+  ([docs/switches.md](docs/switches.md)). The named dvars are read out of the
+  dvars themselves instead, found as the title registers them (the routine
+  the graphics levels already hook, in all three executables), and said as
+  `dvar: <name> = <value> (default <default>)` or `dvar: <name> not found`:
+  all of them 15 s after a level runs and 30 presents after each console
+  line, and one alone whenever its value is not the one its last line said.
+  Shown on Windows, in the campaign (Seoul) and in a match of title update
+  17's multiplayer: `r_dlightLimit` and `fx_draw_omniLight` before and after
+  the console lines that set them; without the key the log has no such line.
+  The rules are in `tests/dvar_log_test.cpp` (32 checks). Not yet on a console.
 - **Decoded XMA frames kept (`MW2_XMA_CACHE`, off by default)**. The XMA decoder
   runs on the thread that kicks it, the title's sound thread, at about 5 to 6 %
   of a core named in the console's profile (the study's figure: a ninth of a

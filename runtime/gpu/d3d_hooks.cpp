@@ -13,6 +13,7 @@
 #include "../frame_rate.h"
 #include "../live_options.h"
 #include "../graphics_preset.h"
+#include "../dvar_log.h"
 #include "../weapon_timing.h"
 #include "../guest.h"
 #include "../log.h"
@@ -334,6 +335,7 @@ GUEST_HOOK(T_D3D_Present)
     Shadows();
     PostEffects();
     graphics_preset::Present();
+    dvar_log::Present();
     weapon_timing::Frame();
     WaitSleepFrame();
     GUEST_ORIG(T_D3D_Present)(ctx, base);

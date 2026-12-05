@@ -377,6 +377,17 @@ target_compile_definitions(graphics-preset-test PRIVATE
     PRESET_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data/aw_preset_dvars.tsv")
 add_test(NAME graphics-preset COMMAND graphics-preset-test)
 
+# ---- MW2_DVAR_LOG: a dvar's value in the log ---------------------------------
+# Advanced Warfare has no Com_Printf, so a dvar's name at the console answers
+# nothing; runtime/dvar_log.h reads the named dvars out of guest memory
+# instead. Against a fake guest: the line of each type, the default, a name
+# that is not registered, once per level after the settle, once after a
+# console line and not before the title has had its presents.
+add_executable(dvar-log-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/dvar_log_test.cpp")
+target_include_directories(dvar-log-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME dvar-log COMMAND dvar-log-test)
+
 # ---- Worker2's walk of the job queues ----------------------------------------
 # The native walk (runtime/worker_walk.h) against the title's own, instruction
 # for instruction: on 40,000 states of the queues with a script that plays the
@@ -417,6 +428,7 @@ if(WIN32)
     target_link_options(pass-split-test PRIVATE -static)
     target_link_options(read-pace-test PRIVATE -static)
     target_link_options(graphics-preset-test PRIVATE -static)
+    target_link_options(dvar-log-test PRIVATE -static)
     target_link_options(worker-walk-test PRIVATE -static)
 endif()
 

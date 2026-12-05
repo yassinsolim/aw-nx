@@ -31,6 +31,7 @@
 // engine leaves them to what the code does without a level, and says so.
 #include "graphics_preset.h"
 #include "console.h"
+#include "dvar_log.h"
 #include "env.h"
 #include "guest.h"
 #include "live_options.h"
@@ -657,6 +658,7 @@ GUEST_HOOK(PRESET_Dvar_Register)
     const uint32_t name = ctx.r3.u32;
     GUEST_ORIG(PRESET_Dvar_Register)(ctx, base);
     graphics_preset::Registered(name, ctx.r3.u32);
+    dvar_log::Registered(name, ctx.r3.u32);
 }
 
 void graphics_preset::Registered(uint32_t name, uint32_t dvar)
