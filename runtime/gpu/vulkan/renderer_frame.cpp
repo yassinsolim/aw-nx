@@ -611,6 +611,7 @@ namespace vk::renderer::detail
         SceneFrame(worldDrawn);
         ZcullFrame(worldDrawn);
         EarlyZFrame(worldDrawn);
+        ViewCullFrame(worldDrawn);
         gpu::cuts::Frame(worldDrawn);
         gpu::chip_cuts::Frame(worldDrawn);
         NvkSwitchFrame(worldDrawn);
