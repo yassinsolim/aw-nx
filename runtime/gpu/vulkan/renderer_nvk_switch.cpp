@@ -137,7 +137,10 @@ namespace
     }
 
     // Every 10 s, with MW2_REPORT, what the three did since the last line.
-    void Report()
+    // Not named Report: the frame's hook below is inside vk::renderer::detail,
+    // where that name is vk::renderer::Report, the whole report of a run's
+    // end, and the call took it once a frame (tests/nvk_frame_test.cpp).
+    void NvkTenSecondLine()
     {
         static auto last = std::chrono::steady_clock::time_point{};
         static uint64_t before[7 + 6 + 6] = {};
@@ -226,7 +229,7 @@ namespace vk::renderer::detail
             vk::record::Host([i, on = s.now] { Apply(i, on); });
             report::Variant(s.now ? s.labelOn : s.labelOff);
         }
-        if (report::On()) Report();
+        if (report::On()) NvkTenSecondLine();
         GuardCheck();
     }
 }
