@@ -92,6 +92,23 @@ port's changes, which this fork shares its runtime with, are in
     copy and the display's colour table) as a row of its own, and
     `MW2_TRACE_PACING` fits the Switch (24 MB) and names its threads;
     `tools/pacing_table.py` reads it.
+- **What the title reads, counted, and the image packs' re-reads paced like a
+  disc** (`runtime/kernel/read_pace.*`). The log now says every ten seconds
+  and at the end what the title read, by kind of file (the image packs, the
+  other packs, the fastfiles, the movies) and by thread: reads, MB, how much of
+  it was read before in the run, the time in the reads (`io:` lines), with the
+  image pool's moves of the same ten seconds beside them (`image pool:`). That
+  settles what the 4 December runs could not tell: whether the streaming is
+  bound by its reads or by the pool's own work (on one map the pool moved
+  85,005 blocks in 292 s, and the Database thread's top three functions were
+  the pool's allocator search, the fastfile decoder and a memmove).
+  `MW2_READ_PACE=<MB/s>` holds the image packs' re-reads to a rate, as Black
+  Ops II's port for the Switch does for its `.ipak` files (4 MB a second in a
+  match, where its game read 6.4: 4.3 % more frames in its own A/B on a
+  console; the design is AlvaroEPena/bo2-360-nx's, GPL-3.0): a first read, a
+  level's load and every other file go at the card's speed. Off unless set, and
+  no console has run it; `MW2_READ_PACE_TURN=<frames>` has paced and not paced
+  take turns inside one match ([docs/switches.md](docs/switches.md)).
 
 ## 0.3.1
 

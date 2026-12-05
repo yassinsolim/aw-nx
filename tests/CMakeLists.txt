@@ -214,6 +214,23 @@ add_executable(stale-disconnect-test
 target_include_directories(stale-disconnect-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME stale-disconnect COMMAND stale-disconnect-test)
 
+# ---- the title's reads, and the image packs' re-reads paced ----------------
+# What the reads of a run come to by kind of file and by thread, how much of
+# them was read before (the ranges of a file are checked against a bit a
+# byte), the disc that takes paced reads in turn, the rules that say which
+# read waits (an image pack's re-read, in play, in a paced turn) and the calls
+# the title's read goes through (runtime/kernel/read_pace.h). A console is not
+# needed to say so; what it shows is run 1 and 3 of CONSOLE-AB.md.
+find_package(Threads)
+add_executable(read-pace-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/read_pace_test.cpp"
+    "${MW2_RUNTIME}/kernel/read_pace.cpp")
+target_include_directories(read-pace-test PRIVATE "${MW2_RUNTIME}")
+if(Threads_FOUND)
+    target_link_libraries(read-pace-test PRIVATE Threads::Threads)
+endif()
+add_test(NAME read-pace COMMAND read-pace-test)
+
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
@@ -234,4 +251,5 @@ if(WIN32)
     target_link_options(clock-choice-test PRIVATE -static)
     target_link_options(heap-zone-test PRIVATE -static)
     target_link_options(stale-disconnect-test PRIVATE -static)
+    target_link_options(read-pace-test PRIVATE -static)
 endif()
