@@ -194,6 +194,18 @@ namespace clocks
         return true;
     }
 
+    // The file names one mode, the one its system rates are for, and Undo
+    // puts a run back only in that mode. So the file is written again when a
+    // mode's own rate is news to the game, and when the console is in
+    // another mode than the file names: docked and taken out again, neither
+    // mode's rate is news, and a file that went on naming the dock left a run
+    // the system then ended with the game's clocks at its next start in the
+    // hand. hoc-clk's override is of no mode.
+    inline bool Stale(const Left& written, bool dockedNow, bool rateIsNews)
+    {
+        return !written.hoc && (rateIsNews || written.docked != dockedNow);
+    }
+
     // What an earlier run left set through clkrst is put back -- to the
     // system's own rate -- only where nothing has moved it since: the clock is
     // still at that run's rate, in the mode its system rate is for. 0: leave it.

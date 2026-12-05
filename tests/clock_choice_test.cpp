@@ -11,6 +11,9 @@
 //   * clocks.txt reads back what it was written as, and a run that ended
 //     without giving the clocks back has them put back only where they still
 //     sit at its rates, in the same mode.
+//   * clocks.txt names the mode the console is in: docked and taken out again
+//     (or the other way round) and then ended by the system, a run has the
+//     console's own clocks put back at the next start.
 //   * With Horizon-OC's hoc-clk, the override in place before the game's --
 //     the player's own, or none -- is the one in place after it, a run the
 //     system ended included; one the player changed during play stays his.
@@ -268,6 +271,185 @@ namespace
         Check(clocks::Undo(hoc, clocks::kCpu, false, 1785000000u) == 0, "hoc-clk's: given back through it, not clkrst");
     }
 
+    // ---- clocks.txt and the console's mode -------------------------------
+
+    // The game with its clocks.txt, as system_switch.cpp keeps it: written at
+    // the start (SetClocks), and by the check (KeepClocks) where
+    // clock_choice.h's Stale says so -- after the system's rates are seen and
+    // before the game's are set again. endedAtTheFile: the system ended the
+    // run between the two.
+    struct Filed
+    {
+        Console& console;
+        Game game;
+        clocks::Left file;
+        int writes = 1;
+
+        Filed(Console& c, const char* setting) : console(c), game(c, setting), file(game.Left()) {}
+        void Keep(bool endedAtTheFile = false)
+        {
+            if (!game.set) return;
+            bool again[clocks::kModules], news = false;
+            for (int m = 0; m < clocks::kModules; m++)
+            {
+                const uint32_t was = game.held[m].system[console.docked];
+                again[m] = clocks::Observe(game.held[m], console.docked, console.rate[m]);
+                news |= game.held[m].system[console.docked] != was;
+            }
+            if (clocks::Stale(file, console.docked, news))
+            {
+                file = game.Left();
+                writes++;
+            }
+            if (endedAtTheFile) return;
+            for (int m = 0; m < clocks::kModules; m++)
+                if (again[m]) console.Set(m, game.held[m].wanted);
+        }
+    };
+
+    // system_switch.cpp's PutBackLeft, at the start after a run the system
+    // ended: the file as it reads back, on the console as it stands.
+    void NextStart(Console& console, const clocks::Left& file)
+    {
+        clocks::Left left;
+        if (!clocks::Read(clocks::Write(file).c_str(), left)) return;
+        for (int m = 0; m < clocks::kModules; m++)
+            if (const uint32_t hz = clocks::Undo(left, clocks::Module(m), console.docked, console.rate[m]))
+                console.Set(m, hz);
+    }
+
+    void TheFilesMode(const char* setting, const char* expected, bool docked, bool overclockTable = false)
+    {
+        const std::string name = std::string("clocks.txt, ") + setting + (docked ? ", started docked" : ", started in the hand");
+        const std::string there = docked ? "taken out" : "docked";
+        const auto begin = [&](Console& console) {
+            console.docked = docked;
+            console.SystemApplies();
+        };
+        const auto change = [](Console& console) {
+            console.docked = !console.docked;
+            console.SystemApplies();
+        };
+
+        // There and back, then ended by the system: neither mode's own rate
+        // is news on the way back, and the file named the mode left behind.
+        {
+            Console console(overclockTable);
+            begin(console);
+            Filed run(console, setting);
+            change(console);
+            run.Keep();
+            change(console);
+            run.Keep();
+            Check(Rates(console) == expected, name + ", " + there + " and back: the game's rates again, " + Rates(console));
+            Check(run.file.docked == docked, name + ", " + there + " and back: the file names the mode the console is in");
+            NextStart(console, run.file);
+            Check(console.Own(), name + ", " + there + " and back, then ended by the system: the console's own at the"
+                                        " next start, " + Rates(console));
+        }
+        // One change of mode, which a new rate had written before as well.
+        {
+            Console console(overclockTable);
+            begin(console);
+            Filed run(console, setting);
+            change(console);
+            run.Keep();
+            NextStart(console, run.file);
+            Check(console.Own(), name + ", " + there + ", then ended: the console's own at the next start");
+        }
+        // Three changes: ended in the other mode.
+        {
+            Console console(overclockTable);
+            begin(console);
+            Filed run(console, setting);
+            for (int i = 0; i < 3; i++)
+            {
+                change(console);
+                run.Keep();
+            }
+            Check(run.file.docked != docked, name + ", three changes of mode: the file names the last");
+            NextStart(console, run.file);
+            Check(console.Own(), name + ", three changes of mode, then ended: the console's own at the next start");
+        }
+        // Ended after a change of mode and before the check that follows it:
+        // the system's own rates are in place and the file names the mode
+        // before. Nothing is to be put back, and nothing is set.
+        {
+            Console console(overclockTable);
+            begin(console);
+            Filed run(console, setting);
+            change(console);
+            run.Keep();
+            change(console);
+            const uint32_t sets = console.sets;
+            NextStart(console, run.file);
+            Check(console.Own() && console.sets == sets,
+                  name + ": ended before the check that follows a change of mode: the system's own, nothing set");
+        }
+        // Ended between the file and the rates, back in the mode the run
+        // started in: the file names that mode, the system's own rates are
+        // in place, and nothing is set.
+        {
+            Console console(overclockTable);
+            begin(console);
+            Filed run(console, setting);
+            change(console);
+            run.Keep();
+            change(console);
+            run.Keep(true);
+            const uint32_t sets = console.sets;
+            Check(run.file.docked == docked,
+                  name + ": ended between the file and the rates: the file names the console's mode");
+            NextStart(console, run.file);
+            Check(console.Own() && console.sets == sets,
+                  name + ": ended between the file and the rates: the system's own, nothing set");
+        }
+        // Ended holding the clocks, and the mode changed before the next
+        // start: the system put its own there, and the file's mode is not
+        // the console's.
+        {
+            Console console(overclockTable);
+            begin(console);
+            Filed run(console, setting);
+            change(console);
+            run.Keep();
+            change(console);
+            run.Keep();
+            change(console);
+            const uint32_t sets = console.sets;
+            NextStart(console, run.file);
+            Check(console.Own() && console.sets == sets,
+                  name + ": the mode changed after the run ended: the system's own, nothing set");
+        }
+        // After sleep in the same mode the rates are set again and the file
+        // stands as it was written.
+        {
+            Console console(overclockTable);
+            begin(console);
+            Filed run(console, setting);
+            console.SystemApplies();
+            run.Keep();
+            Check(run.writes == 1 && Rates(console) == expected, name + ": after sleep the file is not written again");
+            NextStart(console, run.file);
+            Check(console.Own(), name + ": after sleep, then ended: the console's own at the next start");
+        }
+    }
+
+    void TheFilesRule()
+    {
+        clocks::Left hand, dock, hoc;
+        dock.docked = true;
+        hoc.hoc = true;
+        Check(!clocks::Stale(hand, false, false) && !clocks::Stale(dock, true, false),
+              "a file that names the console's mode, no rate news: it stands");
+        Check(clocks::Stale(hand, true, false) && clocks::Stale(dock, false, false),
+              "a file that names the other mode is written again");
+        Check(clocks::Stale(hand, false, true) && clocks::Stale(dock, true, true),
+              "a mode's own rate that is news is written, as before");
+        Check(!clocks::Stale(hoc, true, false) && !clocks::Stale(hoc, false, true),
+              "hoc-clk's file is of no mode and is not written again");
+    }
+
     // ---- Horizon-OC's hoc-clk --------------------------------------------
 
     // Where the override lies in GetCurrentContext's answer, against the
@@ -407,6 +589,12 @@ int main()
         AChoice("oc", "1963.5/1075.2/1600.0", docked, true);
     }
     TheLeftFile();
+    TheFilesRule();
+    for (const bool docked : { false, true })
+    {
+        TheFilesMode("max", "1785.0/921.6/1600.0", docked);
+        TheFilesMode("oc", "1963.5/1075.2/1600.0", docked, true);
+    }
     TheContext();
     TheOverride();
     std::printf("clock choice: %d checks, %d failed\n", g_checks, g_failures);

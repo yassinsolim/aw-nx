@@ -5,6 +5,23 @@ port's changes, which this fork shares its runtime with, are in
 [docs/CHANGELOG-android.md](docs/CHANGELOG-android.md) and in
 [aw-recomp](https://github.com/yassinsolim/aw-recomp/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+- **The console's own clocks come back after a game the system ended, also
+  when the console had been docked and taken out again** (consoles without
+  Horizon-OC, with **Clocks** at Nintendo's highest or Overclock). While the
+  game holds the clocks it keeps `sdmc:/aw-nx/clocks.txt`, and a start that
+  finds the file puts back what a run the system ended had left. The file
+  names the mode its rates are for, docked or in the hand, and was written
+  again only when a mode's own rate was new to the game: docked and taken
+  out again, it went on naming the dock, and the next start in the hand left
+  the clocks where the ended run had them, until the console was next
+  docked, taken out or put to sleep. The file now names the mode the console
+  is in, and is written before the game's rates are set again in that mode
+  (`runtime/switch/clock_choice.h`'s `Stale`; the sequence is in
+  `tests/clock_choice_test.cpp`). Shown by that test on a PC; no console has
+  run it.
+
 ## 0.3.1
 
 Steadier: no "Lost connection to host" as the next match loads, no closing at a

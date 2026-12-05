@@ -80,6 +80,7 @@ namespace
 
     // clock_choice.h's Left: there while the game holds changed clocks.
     const char* LeftFile() { return home::At("clocks.txt"); }
+    clocks::Left g_left;   // as the file was last written
 
     void WriteLeft(const clocks::Left& left)
     {
@@ -88,6 +89,7 @@ namespace
             const std::string text = clocks::Write(left);
             std::fwrite(text.data(), 1, text.size(), file);
             std::fclose(file);
+            g_left = left;
         }
     }
 
@@ -278,6 +280,7 @@ namespace
         g_clockCheck = now;
         const bool holding = g_clocksSet.load() && !g_hocOpen;
         bool moved = false;
+        u32 had[clocks::kModules]{};   // what the system had put back, by clock; 0, nothing to set again
         for (Clock& clock : g_clocks)
         {
             u32 hz = 0;
@@ -294,15 +297,25 @@ namespace
             }
             const bool docked = horizon::Docked();
             const clocks::Held was = clock.held;
-            const bool again = clocks::Observe(clock.held, docked, hz);
+            if (clocks::Observe(clock.held, docked, hz)) had[&clock - g_clocks] = hz;
             moved |= clock.held.system[docked] != was.system[docked];
+        }
+        // clocks.txt first, the game's rates after it. The file names the mode
+        // a run the system ends is put back in, so it is written for the mode
+        // the console is in -- one whose own rate is news, or one the file
+        // does not name (clock_choice.h's Stale) -- before the game's rates
+        // are set again there: a run the system ends in between still has
+        // the system's own on those clocks. hoc-clk's file is of no mode.
+        if (!g_hocOpen && g_clocksSet.load() && clocks::Stale(g_left, horizon::Docked(), moved)) WriteLeft(Holding());
+        for (Clock& clock : g_clocks)
+        {
+            const u32 hz = had[&clock - g_clocks];
             // Given back meanwhile (RestoreClocks, on the way out): nothing more.
-            if (!again || !g_clocksSet.load()) continue;
+            if (!hz || !g_clocksSet.load()) continue;
             clkrstSetClockRate(&clock.session, clock.held.wanted);
             LOGI("clocks: the system had the %s at %.1f MHz; %.1f again", ClockName(clock), hz / 1e6,
                  clock.held.wanted / 1e6);
         }
-        if (moved && g_clocksSet.load()) WriteLeft(Holding());
     }
 }
 
