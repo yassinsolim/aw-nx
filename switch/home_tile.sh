@@ -134,7 +134,9 @@ else
 
 Done: $NSP
 Copy it to the SD card and install it with your NSP installer, then start the tile from the HOME menu
-(not with R held). The README's "A tile on the HOME menu" has the console's side: what must be in place
-for it to run, how to remove it, and what happens at a firmware update.
+(not with R held). Installing it is installing a homebrew NSP, which has got consoles banned when they
+reached Nintendo's servers: only on a console that never does (offline, or with them blocked). The README's
+"A tile on the HOME menu" has the risk, what the console needs, how to remove it, and what a firmware
+update does.
 EOF
 fi

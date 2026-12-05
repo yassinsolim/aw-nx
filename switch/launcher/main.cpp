@@ -708,8 +708,9 @@ namespace
                                     ? "You started aw-nx from a tile on the HOME menu: the console's full memory, "
                                       "no R held. Quit here goes back to HOME."
                                     : "A tile on the HOME menu starts this launcher as a game, with full memory and "
-                                      "no R held. You make it once: the README's 'A tile on the HOME menu' "
-                                      "(switch/home_tile.sh on a PC, title id " + TileId() +
+                                      "no R held. It is an installed homebrew title, which has got consoles banned "
+                                      "when they reached Nintendo's servers: read the README's 'A tile on the HOME "
+                                      "menu' and its risk first (switch/home_tile.sh on a PC, title id " + TileId() +
                                           "; or sphaira's Install Forwarder on the console)." });
             entries.push_back({ Action::Back, "BACK", "", "" });
             return entries;

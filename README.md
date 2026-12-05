@@ -91,7 +91,9 @@ Holding **R** works with nothing installed. If you would rather start the game
 from an Advanced Warfare icon on the HOME menu, you can make one. It is
 optional, it is **not part of the release**, and it is made on your PC from
 **your own console's keys**: no key, no file of Nintendo's and nothing of the
-game's goes into this repository or a release.
+game's goes into this repository or a release. **Installing it carries a ban
+risk that holding R does not: read "The risk, plainly" at the end of this
+section before you make one.**
 
 > **Experimental.** The package builds and reads back correctly on a PC, and
 > the steps follow the tools' own documentation, but the first console report
@@ -160,18 +162,20 @@ the newest `setup.sh`. The key file does not have to be dumped again: the
 package uses the first key generation's key, which firmware updates do not
 change.
 
-**The risk, plainly.** Running homebrew at all is outside Nintendo's terms,
-and a console that goes online to Nintendo's services can be banned for it.
-The usual precautions (emuMMC, Nintendo's servers blocked, for example with
-90DNS, and never going online from the custom firmware's own system memory)
-are yours to keep, with the tile or without it. The tile adds two things to
-that: an installed title whose content Nintendo did not sign, which is in the
-console's list of installed software, and the signature patches that starting
-it needs. [PRIVACY.md](PRIVACY.md) lists what aw-nx sends and where. Whether
-Nintendo could see an unsigned title when a console goes online is not
-something we can check, and we know of no report that a forwarder alone got a
-console banned, which is not a promise that none will. If that is a risk you do
-not want, do not install the tile: holding R needs none of this.
+**The risk, plainly.** Holding R starts homebrew from an NRO and installs
+nothing. A tile is different: it is an installed title that Nintendo did not
+sign, and the [Nintendo Homebrew guide](https://switch.hacks.guide/faq) lists
+"people installing homebrew NSP files, which Nintendo can pick up on with
+their telemetry" among the things consoles have been banned for. The console
+keeps that telemetry while it is offline and sends it when it next reaches
+Nintendo's servers, and an emuMMC has the same identity as its sysMMC: a ban of
+one is a ban of both. So install the tile only on a console that never
+reaches Nintendo's servers: kept offline, or with them blocked (90DNS or
+Atmosphère's dns-mitm), and never used for online play or the eShop. That is
+the one protection known, and it is yours to keep; the tile, the signature
+patches and this project cannot make it safe. If you cannot promise that,
+do not install the tile: holding R needs none of this. [PRIVACY.md](PRIVACY.md)
+lists what aw-nx itself sends and where.
 
 ## Official downloads
 

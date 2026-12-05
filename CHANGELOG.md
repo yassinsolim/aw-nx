@@ -18,8 +18,11 @@ port's changes, which this fork shares its runtime with, are in
   repository and the release hold no key, no file of Nintendo's and nothing
   of the game's, and `tools/check_no_game_files.py` now refuses `.nsp`,
   `.nca` and key files. The console must accept an unsigned title (signature
-  patches, sys-patch), which is the player's decision and a risk the README's
-  "A tile on the HOME menu" states plainly; sphaira's Install Forwarder makes
+  patches, sys-patch), and installing it is installing a homebrew NSP, which
+  the Nintendo Homebrew guide lists among the things consoles have been banned
+  for: the README's "A tile on the HOME menu" says to make one only for a
+  console that never reaches Nintendo's servers, and holding R stays the way
+  that needs none of it. sphaira's Install Forwarder makes
   an equivalent tile on the console with no PC. The launcher knows it was
   started from the tile (its own program id): **Help and tools** says so, shows
   the memory it has, and Quit from the tile ends the program, where the
