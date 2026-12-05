@@ -746,24 +746,23 @@ a second ([android.md](android.md#the-campaigns-slow-places-24-november-2026)).
 
 ### The title's scene draws into its frame, at the scene's size
 
-**Design only (5 December 2026): none of it is in the code yet.** The key,
-`post_scene.h`, `renderer_postscene.cpp` and the turn named below do not
-exist on this branch. The table is what was traced; everything from "The
-design" on is what is to be built, and has run nowhere.
-
 `MW2_POST_SCENE=1` (`runtime/gpu/vulkan/post_scene.h`, the rule;
-`renderer_postscene.cpp`; off unless asked for). The scene drawn smaller
-leaves the frame's surface alone, and the title's last scene draws go into
-that surface: on the Switch in the hand, with the scene at 58% of its width
-(594x348), the post composite and the bloom's add still cover the display's
-1280x720 each, 6.6 and 4.5 ms of the chip a frame at Induction's first
-checkpoint (5 December 2026, the console's own clocks: 7.2 and 4.8 ns a
-pixel over 921,600 pixels). With the key they cover the scene's pixels and
-the result is stretched over the frame once, before the interface's first
-draw.
+`renderer_postscene.cpp`, the images and the hooks; off unless asked for).
+The scene drawn smaller leaves the frame's surface alone, and the title's
+last scene draws go into that surface: on the Switch in the hand, with the
+scene at 58% of its width (594x348), the post composite and the bloom's add
+still cover the display's 1280x720 each, 6.6 and 2.2 ms of the chip a frame
+at Induction's first checkpoint (the console's pass timer, 5 December 2026,
+its own clocks: the frame surface's second pass, and under the checkpoint's
+dialog its third, where the bloom's add is alone; in play that third pass
+holds the interface's first draw as well and is 4.5 ms. 7.2 and 2.3 ns a
+pixel over 921,600 pixels). With the key they cover the scene's pixels,
+206,712 at 58%, and the result is stretched over the frame once, before the
+interface's first draw. What a PC can show of it is below; the chip's time
+is a console's to show, and no console has run it.
 
 **The frame's end as the title draws it** (Advanced Warfare's campaign,
-traced on Windows from a recorded command stream of that checkpoint, with
+traced on Windows from recorded command streams of that checkpoint, with
 the Switch's renderer switches: `MW2_TRACE_FRAME`, `MW2_TRACE_PASSES`,
 `MW2_FLASH_DRAWS`' draw lists, `MW2_TRACE_SHADER_VERTS`). A surface is named
 by its EDRAM tile and pitch; a copy by the address its resolve goes to.
@@ -772,108 +771,200 @@ by its EDRAM tile and pitch; a copy by the address its resolve goes to.
 |---|---|---|
 | 24 one-point draws, no colour written | the frame's surface, tile 608, pitch 1280, 1x, a 16x16 scissor | nothing |
 | the scene: depth alone, then colour, then the effects | tile 98, pitch 1040, the title's 2x drawn 1x: 1024x600, of which the part drawn (594x348 at 58%) | its own copies below |
-| resolves of the scene: its depth, its colour twice (before the effects that read it, and after them) | the copies at `1A2D0000` (depth) and `1A530000` (colour), 1024x600: the part stretched over the rectangle, unfiltered for depth and linearly for colour | the part |
+| resolves of the scene: its depth, its colour twice (before the effects that read it, and after them; once where the post effects are `light` or `off`) | the copies at `1A2D0000` (depth) and `1A530000` (colour), 1024x600: the part stretched over the rectangle, unfiltered for depth and linearly for colour | the part |
 | the luminance | tile 2046, pitch 80, one float, 16x16; resolved to `192CF000` / `192BF000` in turn, which the processor reads for the exposure | the scene's colour copy |
 | four passes into small buffers, the composite's two small inputs (what they are for was not established; the first reads the depth, as a depth of field's would) | tile 0, pitch 320: 256x150, each resolved (256x152) to `192D8000` or `19308000` | the scene's colour and depth copies, then each other |
-| **the composite**, one quad, pixel shader `04FC97AECEF5E82C`, no blend | the frame's surface, 1280x720 | the scene's colour copy, both small buffers, the depth copy, a 256x1 colour table |
-| the bloom's own three passes | tile 0, pitch 320: 256x150, resolved to `19308000` | the scene's colour copy, then `19308000` |
-| **the bloom's add**, one quad, pixel shader `F7A2A0B29B2A2B7E`, blend source x (1 - destination) + destination | the frame's surface, 1280x720 | `19308000`, 256x150 |
-| under a menu or a dialog: three blur passes more, then **the scene blurred behind the menu**, one quad, pixel shader `A028A95164007D47`, blended by alpha | 256x150 to `19308000`; then the frame's surface, 1280x720 | the scene's colour copy; then `19308000` and the colour table |
-| the interface: 2 draws in play, 27 under the checkpoint's dialog (vertex shader `DDDDA4131334846D`, pixel shader `B6821E5A1D3F6D33`), blended | the frame's surface, 1280x720 | the title's own textures |
+| **the composite**, one quad, no blend, a scissor of the whole frame: pixel shader `04FC97AECEF5E82C` with the title's post effects whole (`MW2_POST=full`), `42B35C3A910F0D92` with `light` (the Switch's default), and with `off` the title's plain stretch of the scene, `41FA1E5AA30AE433` | the frame's surface, 1280x720 | the scene's colour copy; with the effects whole also both small buffers, the depth copy and a 256x1 colour table (what the other two read beside the scene was not traced) |
+| the bloom's own three passes (`full` and `light`) | tile 0, pitch 320: 256x150, resolved to `19308000` | the scene's colour copy, then `19308000` |
+| **the bloom's add** (`full` and `light`), one quad, pixel shader `F7A2A0B29B2A2B7E`, blend source x (1 - destination) + destination | the frame's surface, 1280x720 | `19308000`, 256x150 |
+| under a menu or a dialog: three blur passes more, then **the scene blurred behind the menu**, one quad, pixel shader `A028A95164007D47`, blended by alpha; under the checkpoint's dialog nothing of what was under it is left | 256x150 to `19308000`; then the frame's surface, 1280x720 | the scene's colour copy; then `19308000` and the colour table |
+| the interface: 2 draws in play, 27 under the checkpoint's dialog (vertex shader `DDDDA4131334846D`, pixel shader `B6821E5A1D3F6D33`), blended; in play they change four fifths of the frame's pixels, most of them darker | the frame's surface, 1280x720 | the title's own textures |
 | the frame's resolve, then the swap | the front buffer's copy (`18A78000` / `18E18000` in turn), 1280x720; the port copies that into the presented image through the display's colour table | the frame's surface |
 
 `F7A2A0B29B2A2B7E` is the bloom's add: it samples the 256x150 buffer the
 three passes before it made out of the scene's colour, scales it by one
 constant and screens it over the frame; with the shader skipped
 (`MW2_SKIP_SHADER`) the frame is darker in 70% of its pixels and brighter in
-none. The interface's draws come in the same pass, with no change of target
-and the same depth state (off): what tells them from the scene's is what they
-sample.
+none. `MW2_POST=light` leaves it and its three passes in the frame (it is
+not what `r_glow_allowed` takes); `off` takes them. The interface's draws
+come in the same pass in play, with no change of target and the same depth
+state (off): what tells them from the scene's is what they sample. In the
+pod's fall with its two flashes (520 frames) nothing else is drawn into the
+frame's surface: the flashes are the scene's own light, and the distortion
+is the effects' models reading the scene's copy inside the scene's pass.
 
-**The design.** The least that makes those draws cover the scene's pixels:
+**How it is done.**
 
 - **Which draws.** A draw into the surface the last frame was presented
-  from, writing colour, with no depth or stencil test, that samples a
-  resolve's copy. The first of a frame must also replace what is there (no
-  blend, every channel, no alpha test) and sample the copy of a scene
-  surface drawn smaller in this frame: the composite, or the title's plain
-  stretch of the scene where its post effects are off. The bloom's add and
-  the menu's blurred scene follow as draws that sample a copy.
+  from, writing colour, with neither a depth nor a stencil test. The first
+  of a frame must replace what is there (no blend, every channel, no alpha
+  test) under a scissor of the whole frame, and sample the copy of a scene
+  surface drawn smaller whose part was kept at that copy's last resolve:
+  the composite, whichever the post effects, the title's plain stretch
+  among them. Those after it go on while every texture they sample is a
+  resolve's copy: the bloom's add. The first draw that samples anything
+  else ends it for the frame: the interface's, and under a menu the scene
+  blurred behind it, which reads a colour table beside its copy. (The
+  design's first text took every draw that samples a copy; the backdrop
+  stays at the frame's size, as the interface does.)
 - **Where they go.** Into an image aside, of the frame's format and exactly
   the size the scene was drawn at, in place of the frame's surface; the
-  frame's depth surface stays bound (nothing tests it). The viewport and the
-  scissor are the title's, taken from the frame's pixels to the part's by
-  the part's size over the frame's (`post_scene::ToPart`, the scissor
-  outwards in whole pixels as `ToDrawnScene`'s), so a quad over the frame is
-  a quad over the part and a draw over half the frame covers half the part.
-  The pipelines are the ones the frame's surface has: the format is its.
+  frame's depth surface stays bound (nothing tests it), so the pipelines
+  are the ones the frame's surface has and none is compiled for it. The
+  viewport and the scissor are the title's, taken from the frame's pixels
+  to the part's by the part's size over the frame's (`post_scene::ToPart`,
+  the scissor outwards in whole pixels as `ToDrawnScene`'s), so a quad over
+  the frame is a quad over the part.
 - **What they sample.** The scene's colour through an image of the part
   itself, one texel a pixel, in place of the 1024x600 copy the part was
   stretched into: at each colour resolve of the whole scene out of a surface
   drawn smaller, the part is also copied as it is into an image of its own
-  size (one for each of the destination's three frame copies), and a draw in
-  the frame's part binds that where the title's fetch names the copy. The
-  title's coordinates are normalised, so they need no rewrite: the same 0
-  to 1 over an image of the part's size is what "the scene pass's
-  coordinates" are. Every other texture is the one the title names (the
-  256x150 buffers, the depth's copy, the colour table).
-- **The stretch.** One linear blit of the whole part over the whole frame
-  (594x348 to 1280x720), before the first draw into the frame's surface that
-  is not one of these, and before anything reads that surface (its resolve)
-  if no such draw came. The image is exactly the part's size, so the blit's
-  filter clamps at the picture's own edge: no pixel past the part is read
-  and the picture is not scaled by a pixel short, as a part of a larger
-  image would need.
+  size (one for each of the destination's three frame copies, as the copies
+  themselves are), and a draw in the part binds that where the title's
+  fetch names the copy. The title's coordinates are normalised, so they
+  need no rewrite, and no translated shader reads a pixel's position. Every
+  other texture is the one the title names (the 256x150 buffers, the
+  depth's copy, the colour table).
+- **The stretch.** One linear blit of the whole image aside over the whole
+  frame (594x348 to 1280x720), before the first draw into the frame's
+  surface that is not one of these, before anything reads that surface (its
+  resolve) if no such draw came, and at the swap at the latest. The image
+  is exactly the part's size, so the blit's filter clamps at the picture's
+  own edge: no pixel past the part is read, and the picture is not scaled
+  by a pixel short as a part of a larger image has to be.
 - **The interface's first draw** is the first draw into the frame's surface
   that writes colour and is not a scene draw by the rule above: in every
-  frame traced it samples the title's own textures and nothing else. It and
-  everything after it in the frame go into the frame's surface at its own
-  size, as before. The other signs were looked at in the traces: there is no
-  change of render target between the bloom's add and the interface (one
-  pass on the console's timer), the depth state is the same (off, `F0`), and
-  the shaders are the materials' and so are not a rule. A hook on the
-  title's 2D begin would be the sure way; it runs on the title's thread, a
-  frame or more ahead of the command stream's consumer, so it would have to
-  put a marker into the stream, and the function has not been looked for.
-  The rule fails to the old picture: a draw taken for the interface's too
-  early ends the run early and what follows is drawn at the frame's size;
-  the one way a draw of the interface's is drawn at the scene's size is to
-  sample a copy and come before every draw of the title's own textures, and
-  it is then in its place and as soft as the scene.
-- **Effects after the composite.** A full-frame draw that samples a copy
-  (a blur, a distortion) joins the run and is drawn at the scene's size. One
-  that samples the title's textures (a flash, a fade, blood on the screen)
-  is the interface's to the rule: the stretch comes first and it is drawn at
-  the frame's size, as before. A resolve of the frame's surface in mid-frame
-  (a title that keeps the screen for the next frame's blur) gets the stretch
-  first and reads the frame as it would have been; a scene draw after it
-  goes on in the part, which still holds the picture, and is stretched
-  again. A clear of the frame's surface ends the run with nothing stretched.
+  frame traced it samples the title's own textures. It and everything after
+  it in the frame go into the frame's surface at its own size, as before.
+  The other signs were looked at in the traces: there is no change of
+  render target between the bloom's add and the interface, the depth state
+  is the same (off, `F0`), and the shaders are the materials' and so are no
+  rule. A hook on the title's 2D begin would be the sure way; it runs on
+  the title's thread, a frame or more ahead of the command stream's
+  consumer, so it would have to put a marker into the stream, and the
+  function has not been looked for. The rule fails to the old picture: a
+  draw taken for the interface's too early ends the run early and what
+  follows is drawn at the frame's size.
+- **Effects after the composite.** A full-frame draw that samples copies
+  alone (a blur, a distortion) joins the run and is drawn at the scene's
+  size. One that samples the title's textures (a fade, blood on the screen)
+  is the interface's to the rule: the stretch comes first and it is drawn
+  at the frame's size, as before. A resolve of the frame's surface in
+  mid-frame gets the stretch first and reads the frame as it would have
+  been; a scene draw after it goes on in the image, which still holds the
+  picture, and is stretched again. A clear of the frame's surface ends the
+  run with nothing stretched. A draw left out after it was given the image
+  (its pipeline still compiling) opens no run.
 - **The scene's size from frame to frame.** The share is stepped at a
-  frame's end, so a frame has one size. The part's images are found by
-  size and made at first use; those of two sizes are kept (the part's
-  copies and the image aside: at 58% 0.8 MB each, four of them), and a
-  third size takes the place of the one longer unused, after a wait for the
-  chip as for any image replaced. A frame whose scene is whole
-  (`MW2_SCENE_SHARE=58,600`'s other turn, a chip with time in hand) has no
-  part and is drawn as before; so is a frame that draws no scene (a menu, a
-  loading screen, a film).
+  frame's end, so a frame has one size. The images of a size are found by
+  size and made at first use; nothing waits for the graphics chip when the
+  size steps. A new image aside is cleared in the frame's own commands
+  (the set-up buffer a new surface of the title's is cleared in is waited
+  for). There are three places for the images of a size and two sizes are
+  kept: a third size has its place at once, and the one longest unused is
+  let go when the chip is done with the last commands that named it (on a
+  driver of Vulkan 1.1, whose framebuffers go all at once, after a wait).
+  A size is four images, 0.8 MB each at 58% and 2.1 MB at 92%;
+  `MW2_POST_SCENE_SIZES=1` keeps one size. A frame whose scene is whole has
+  no part and is drawn as before; so is a frame that draws no scene (a
+  menu, a loading screen, a film), and the first frame after the surface
+  the frame is presented from has changed.
 - **What stretched the scene before, and what does now.** Before: the
   resolve's linear blit, 594x348 to 1024x600, and then the composite's own
   sampling of that copy at 1280x720, through the sampler the title's fetch
-  constant asks for: two stretches. Now: the composite reads the part's
-  texels one for one and the port's linear blit takes its result to
-  1280x720: one stretch, of the finished picture. The bloom and the blurred
-  backdrop were 256x150 stretched to 1280x720 by their own sampling and are
-  stretched to the part and then with it.
-- **Occlusion counts** of a pass in the part are divided by the part's
-  share of the frame's pixels, as a scene pass's are.
+  constant asks for (linear: no two neighbouring columns of the frame are
+  the same): two stretches. Now: the composite reads the part's texels one
+  for one and the port's linear blit takes its result to 1280x720: one
+  stretch, of the finished picture. The bloom was 256x150 stretched to
+  1280x720 by its own sampling and is stretched to the part and then with
+  it.
+- **Occlusion counts** of a pass in the image are divided by its share of
+  the frame's pixels, as a scene pass's are.
+
+**What a PC showed** (5 December 2026; recorded command streams replayed
+with the Switch's renderer switches and the scene at 58%. Induction: the
+play view held at the first checkpoint with the post effects whole,
+`light` and `off`, 40 frames each; the checkpoint's dialog over the game,
+200; the pod's fall with its two flashes into that dialog, 520. Recovery,
+the second level: its opening, 60 frames).
+
+- *Unset, nothing is as it was not.* Every frame of the six streams signs
+  the same (`MW2_FRAME_HASHES`) in the program built before the change and
+  in the one after it.
+- *The two draws.* 921,600 pixels each before (`drawn into 1280x720 through
+  viewport 0.0,720.0 1280.0x-720.0 and scissor 0,0 1280x720`), 206,712 with
+  the key (`into 594x348 through viewport 0.0,348.0 594.0x-348.0 and scissor
+  0,0 594x348`), two a frame in every frame that draws the world (one with
+  the post effects off); the interface's draws 1280x720 as before
+  (`MW2_TRACE_SHADER_VERTS`).
+- *The interface is the same to the bit.* It blends, so its pixels differ
+  wherever the scene under it does; where the frame's surface without it
+  (its shader skipped) is the same with the key as without, the surface
+  with it is the same too: 0 pixels of 442 to 921,295 a frame differ, in 37
+  frames of the six streams (in Recovery's opening the interface is a few
+  thousand pixels, and the pixel shader it has at Induction also draws
+  inside the scene's pass: there it is told by its vertex shader,
+  `DDDDA4131334846D`). Under the dialog the whole frame is the
+  same to the bit, 200 frames of 200: the blurred scene behind it covers
+  what the composite and the bloom's add drew.
+- *The scene is the same picture, where the whole scene's lies.* Laid over
+  the picture of the scene drawn whole (the shift that fits each of twelve
+  blocks of the frame best, in the three held views), the picture with the
+  key lies within 0.45 of a frame's pixel in every block but the top left
+  corner's, which reads up to a pixel down in the old picture and the new
+  alike, and within 0.13 in the far corner's. The old picture does not: the
+  resolve's stretch stops a pixel short of the part (593 of 594 columns,
+  347 of 348 rows: `SceneBlit`), so it is larger by 594/593 and 348/347
+  about its first pixel, and the far corner's block lies 1.8 to 1.9 pixels
+  to the right and 1.6 to 1.8 down. That is what the two differ by: with it
+  taken out (the new picture enlarged by as much) their mean difference is
+  0.5 to 0.9 of 255 and 0.4 to 1.5% of the pixels differ by more than 8 in
+  play, 1.4 and 5% in the second flash's hardest frame. With the key the
+  picture is a little sharper: the mean step between neighbouring pixels is
+  1.07 times the old picture's, and 0.85 of the whole scene's. No border: the
+  outermost row or column differs from the third one in by 0.9 to 3.7 of
+  255 with the key and 0.8 to 4.2 without, where two that far apart inside
+  the picture differ by 3.3.
+  In Recovery's opening the picture with the key lies within 0.18 of a
+  pixel of the whole scene's in every block, and the old one's far corner
+  2.0 to 2.2 to the right and 1.5 to 1.6 down; enlarged alike the two
+  differ by 1.4 of 255 in the mean and by more than 8 in 1.9% of the
+  pixels, and the step between neighbours is 1.13 times the old picture's.
+- *The size stepping.* 58% and 40% in turn every 7 frames and every frame,
+  with two sizes kept and with one: the images of a size made up to 40
+  times and let go 39 in 40 frames, none after a wait for the chip, no
+  resolve without a place for its size, and the frames the same to the bit
+  whether one size is kept or two.
+- *The validation layer* (the Khronos layer, errors and warnings) says
+  nothing of 11 replays with the key, the size stepping at every frame
+  among them, three of them with its synchronization validation; a build
+  whose image aside is never taken out of `UNDEFINED` (one line changed for
+  the check, not kept) is reported at its first submission.
+- *The chip's time* is not a PC's to show: an RTX 5080 draws the whole
+  frame in 1.2 ms, the two draws in 0.01 ms each at either size.
+
+**What the key should give on the Switch, by the console's own table** (the
+draws' pixels are 22.4% of what they were at 58%): the composite 6.6 ms to
+about 1.5 (3.5 to about 0.8 with the post effects `light`, the plain
+stretch 4.4 to about 1.0 with them `off`), the bloom's add 2.2 to about
+0.5; against that one stretch of about 0.5 ms (a linear blit onto 921,600
+pixels; the resolve's onto 614,400 is 0.33) and the part's copies, two a
+frame with the post effects whole and one otherwise, about 0.1 each (a
+copy of 921,600 pixels is 0.52). About 6 ms of a 51 ms frame in play with
+the post effects whole, about 3.5 with them `light`. **None of it is
+measured**, and one thing has not run on the Switch's driver at all: a
+rendering instance whose colour image (594x348) is smaller than its depth
+image (1280x720).
 
 `MW2_POST_SCENE_TURN=<frames>` draws so many world frames with it and so
 many without in turn, each second's report line saying which
-(`report::Variant`). The log says at start-up that it is on, the first time
-a part's size is used what is drawn into it, and at exit in how many frames
-and draws it was.
+(`report::Variant`). The log says at start-up that it is on, the first four
+times a size's image is made what it is, and at exit in how many frames and
+draws it was, by pixel shader, and how often a size's images were made and
+let go. `MW2_TIME_PASSES` has a row for the part's copies (`the scene's
+part kept for the frame's scene draws`), one for the stretch (`the frame's
+scene draws stretched over the frame`), and the two draws' passes under the
+image's size (`594x348 1x 8_8_8_8, its pass 1 of the frame`, `its pass 2`).
 
 ## Detail at distance
 

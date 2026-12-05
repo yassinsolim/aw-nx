@@ -7,6 +7,29 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **The title's scene draws into its frame, at the scene's size (`MW2_POST_SCENE`,
+  off by default)**. The scene drawn smaller under load left the frame's
+  surface alone, and Advanced Warfare's last scene draws go into that surface:
+  with the scene at 58% of its width (594x348) the post composite and the
+  bloom's add still covered the display's 1280x720 each, 6.6 and 2.2 ms of the
+  Switch's chip a frame in the hand at Induction's first checkpoint by the
+  console's pass timer, 921,600 pixels each for the scene's 206,712. With the
+  key those draws go into an image of exactly the scene's size, read the
+  scene's pixels one for one, and one linear stretch takes the result over the
+  frame before the interface's first draw; the interface, the menus and the
+  scene blurred behind a menu keep the frame's pixels. Which draws they are is
+  told by the title's own state: the first draw into the frame's surface that
+  replaces what is there and samples the scene, and those after it that sample
+  nothing but resolves' copies (`runtime/gpu/vulkan/post_scene.h`). Nothing
+  waits for the chip when the scene's size steps. On a PC, on 840 recorded
+  frames of Induction: unset, every frame is the same to the bit as before;
+  set, the interface is the same to the bit, a menu's frame is the same to the
+  bit, and the scene is the same picture a little sharper, lying where the
+  whole scene's lies (the picture without the key is larger by a pixel in 593
+  and in 347). The validation layer says nothing of it. Nothing yet on a
+  console; by its table the key should give about 6 ms of a 51 ms frame with
+  the post effects whole ([rendering.md](docs/rendering.md#the-titles-scene-draws-into-its-frame-at-the-scenes-size)).
+
 - **Decoded XMA frames kept (`MW2_XMA_CACHE`, off by default)**. The XMA decoder
   runs on the thread that kicks it, the title's sound thread, at about 5 to 6 %
   of a core named in the console's profile (the study's figure: a ninth of a
