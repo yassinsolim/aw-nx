@@ -192,6 +192,12 @@ out/
 *.nro
 *.nso
 *.nsp
+# A Switch key file or package made with one (switch/home_tile.sh): never committed
+*.nca
+*.nsz
+*.xci
+*.keys
+keys.dat
 *.nacp
 *.npdm
 *.map

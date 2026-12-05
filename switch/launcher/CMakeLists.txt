@@ -16,9 +16,20 @@ file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION" AW_NX_VERSION LIMIT_COUNT 
 # Not cached, and a change to the file configures again: a build folder kept
 # from an earlier release takes the new version with the update.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../VERSION")
+# The HOME tile's title id (switch/TILE_ID; the Switch 2 has no tile): the launcher
+# knows it was started from the tile by its own program id.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../TILE_ID" AW_NX_TILE_ID LIMIT_COUNT 1)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../TILE_ID")
 
 add_executable(launcher main.cpp content.cpp disc.cpp report.cpp third_party/qrcodegen/qrcodegen.c)
 target_compile_definitions(launcher PRIVATE AW_NX_VERSION="${AW_NX_VERSION}")
+if(NOT NINTENDO_SWITCH2)
+    string(LENGTH "${AW_NX_TILE_ID}" tile_id_length)
+    if(NOT tile_id_length EQUAL 16 OR NOT AW_NX_TILE_ID MATCHES "^[0-9A-Fa-f]+$")
+        message(FATAL_ERROR "switch/TILE_ID must hold sixteen hexadecimal digits, not '${AW_NX_TILE_ID}'")
+    endif()
+    target_compile_definitions(launcher PRIVATE AW_NX_TILE_ID=0x${AW_NX_TILE_ID}ULL)
+endif()
 target_compile_options(launcher PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 target_link_options(launcher PRIVATE "LINKER:--gc-sections")
 

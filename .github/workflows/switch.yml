@@ -60,6 +60,12 @@ jobs:
           if cmake -S switch/launcher -B out/no-icon -G Ninja -DCMAKE_TOOLCHAIN_FILE="${DEVKITPRO}/cmake/Switch.cmake"; then
             echo "::error::the launcher configured without switch/icon.jpg"; exit 1
           fi
+      - name: The HOME tile's package builds and reads back (throw-away keys)
+        run: |
+          # No key is needed or used: the script invents some and packs a package no console takes, to
+          # check its own steps, the two tools it builds from pinned commits, and the format.
+          apt-get install -y -q --no-install-recommends git make gcc python3-cryptography
+          bash switch/home_tile.sh --self-test --jobs 2
       - uses: actions/upload-artifact@v4
         with:
           name: aw-nx-launcher

@@ -26,6 +26,10 @@ FORBIDDEN_DIRS = {"mw2", "mw3", "cod4", "ppc", "ppc_mw3", "ppc_mw3_mp", "ppc_mp"
 LFS_MAGIC = b"version https://git-lfs.github.com/spec/"
 # What is built is not committed, whatever it is called.
 BUILT_SUFFIXES = {".apk", ".aab"}
+# Nor anything of the console's: a package made with a player's own keys (the HOME tile's NSP, switch/home_tile.sh)
+# holds nothing of ours that is worth keeping and is not ours to hand out, and a key file is never committed.
+CONSOLE_SUFFIXES = {".nsp", ".nca", ".nsz", ".xci", ".keys"}
+CONSOLE_NAMES = {"keys.dat", "prod.keys", "title.keys"}
 # The largest tracked source is a quarter of a megabyte; nothing of twenty is one.
 LARGEST_FILE = 20 * 1024 * 1024
 # Directories where a name like "mw3" is a legitimate source directory.
@@ -38,6 +42,9 @@ def violations(paths, read_head, size_of):
         pp = PurePosixPath(p)
         if pp.suffix.lower() in BUILT_SUFFIXES:
             bad.append((p, "a built package"))
+            continue
+        if pp.suffix.lower() in CONSOLE_SUFFIXES or pp.name.lower() in CONSOLE_NAMES:
+            bad.append((p, "a Switch package or key file (made from, or holding, a player's console keys)"))
             continue
         if size_of(p) > LARGEST_FILE:
             bad.append((p, f"{size_of(p) // (1024 * 1024)} MB: build output, not a source"))
@@ -120,6 +127,10 @@ def self_test():
     assert violations(["ppc_bo3_zm/ppc_recomp.0.cpp"], rh, sz)
     assert violations(["android/toolchain/build/out/lib/arm64-v8a/libllvm.so"], rh, sz)
     assert violations(["out/toolchain/recomp-toolchain.apk"], rh, sz)
+    assert violations(["out/home-tile/aw-nx-home-tile [0541574E58000000].nsp"], rh, sz)
+    assert violations(["x/prod.keys"], rh, sz)
+    assert violations(["x/keys.dat"], rh, sz)
+    assert violations(["x/0123.nca"], rh, sz)
     assert not violations(["docs/MW3-BUILD.md", "tools/title.py", "runtime/main.cpp",
                            "tests/xex_header_test.cpp", "config/MW3.toml.in"], rh, sz)
     assert lfs_attributes(lambda f: "*.ff filter=lfs diff=lfs merge=lfs -text\n")

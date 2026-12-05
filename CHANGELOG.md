@@ -5,6 +5,29 @@ port's changes, which this fork shares its runtime with, are in
 [docs/CHANGELOG-android.md](docs/CHANGELOG-android.md) and in
 [aw-recomp](https://github.com/yassinsolim/aw-recomp/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+- **An Advanced Warfare tile on the HOME menu (optional, made by the player).**
+  Holding R on a game still works and needs nothing. `switch/home_tile.sh`
+  (or `switch/setup.sh --home-tile <prod.keys>`) now makes a small NSP, "Call
+  of Duty: Advanced Warfare" with the project's icon, title id
+  `0541574E58000000`, that starts `sdmc:/switch/aw-nx/aw-nx.nro` as a game
+  with the console's full memory and no R held. It is built on the player's
+  PC from the player's own `prod.keys` (hacBrewPack, and nx-hbloader's
+  forwarder from NTON, both fetched at pinned commits and built there): the
+  repository and the release hold no key, no file of Nintendo's and nothing
+  of the game's, and `tools/check_no_game_files.py` now refuses `.nsp`,
+  `.nca` and key files. The console must accept an unsigned title (signature
+  patches, sys-patch), which is the player's decision and a risk the README's
+  "A tile on the HOME menu" states plainly; sphaira's Install Forwarder makes
+  an equivalent tile on the console with no PC. The launcher knows it was
+  started from the tile (its own program id): **Help and tools** says so, shows
+  the memory it has, and Quit from the tile ends the program, where the
+  forwarder's loader would otherwise start the launcher again. Checked on a PC
+  (`tests/home_tile_test.py`: the package's files, its control data and
+  program NPDM, an NSP packed with throw-away keys and read back); not yet
+  on a console.
+
 ## 0.3.1
 
 Steadier: no "Lost connection to host" as the next match loads, no closing at a

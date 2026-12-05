@@ -12,9 +12,31 @@
 #define AW_NX_VERSION "0"
 #endif
 
+// libnx keeps the arguments the loader gave: argv[0] is the NRO's path.
+extern "C" int __system_argc;
+extern "C" char** __system_argv;
+
 namespace
 {
     const char* ReportFile() { return home::At("report.txt"); }
+
+    // Whether `program` is the id sphaira's Install Forwarder gives a forwarder of this NRO (sphaira's
+    // owo.cpp: 05 and bits 12 to 51 of the SHA-256 of the NRO's path written twice, with "sdmc:" or without).
+    // A game taken over by holding R has its own id, which never matches.
+    bool SphairaTileOfThisNro(u64 program)
+    {
+        if (__system_argc <= 0 || !__system_argv || !__system_argv[0] || !__system_argv[0][0]) return false;
+        std::string path = __system_argv[0];
+        if (path.rfind("sdmc:", 0) == 0) path.erase(0, 5);
+        for (const std::string& named : { "sdmc:" + path, path })
+        {
+            const std::string hashed = named + named;
+            u64 digest[4] = {};
+            sha256CalculateHash(digest, hashed.data(), hashed.size());
+            if (program == (0x0500000000000000ull | (digest[0] & 0x00FFFFFFFFFFF000ull))) return true;
+        }
+        return false;
+    }
 
     // The last `bytes` of a file from the start of a line; empty without it.
     std::string Tail(const char* path, long bytes)
@@ -75,6 +97,13 @@ report::Console report::Read()
     console.application = type == AppletType_Application || type == AppletType_SystemApplication;
     u64 total = 0;
     if (R_SUCCEEDED(svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0))) console.memory = total;
+    console.heap = envGetHeapOverrideSize();
+    // Under hbloader the process's program id is the game taken over when R was held, and the forwarder's
+    // own when the HOME tile started it (switch/home_tile.py gives the tile its id).
+    u64 program = 0;
+    console.tile = report::kTileId != 0 && R_SUCCEEDED(svcGetInfo(&program, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0)) &&
+                   program == report::kTileId;
+    console.forwarder = console.tile || (program != 0 && SphairaTileOfThisNro(program));
     return console;
 }
 
@@ -91,9 +120,11 @@ std::string report::Write(const Console& console, const content::Found& found, c
     std::fprintf(file, "Console:        %s, firmware %s, %s\n", console.model.empty() ? "?" : console.model.c_str(),
                  console.firmware.empty() ? "?" : console.firmware.c_str(),
                  console.atmosphere.empty() ? "no Atmosphere" : ("Atmosphere " + console.atmosphere).c_str());
-    std::fprintf(file, "Started:        %s, %.2f GB of memory\n",
-                 console.application ? "as a game (holding R)" : "from the album or an applet",
-                 double(console.memory) / (1024.0 * 1024.0 * 1024.0));
+    std::fprintf(file, "Started:        %s, %.2f GB of memory, %.2f GB left for the program by the loader\n",
+                 console.tile ? "from the HOME tile"
+                 : console.forwarder ? "from a HOME tile made with sphaira"
+                 : console.application ? "as a game (holding R)" : "from the album or an applet",
+                 double(console.memory) / (1024.0 * 1024.0 * 1024.0), double(console.heap) / (1024.0 * 1024.0 * 1024.0));
     std::fprintf(file, "Game files:     campaign %s, multiplayer %s\n", found.campaign ? "yes" : "MISSING",
                  found.multiplayer ? "yes" : "MISSING");
     std::fprintf(file, "Title update:   %s\n", found.titleUpdate.empty() ? "none" : found.titleUpdate.c_str());

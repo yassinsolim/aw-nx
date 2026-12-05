@@ -30,6 +30,8 @@ time and are not stored here.
 | [QR Code generator library](https://github.com/nayuki/QR-Code-generator) (C) by Project Nayuki, at 9a217d4 | `switch/launcher/third_party/qrcodegen/` | MIT (in the files) |
 | [Horizon-OC](https://github.com/Horizon-OC/Horizon-OC) | not included: the game asks its `hoc-clk` sysmodule, when installed, for a clock override (`runtime/switch/`) | GPL-2.0 |
 | Atmosphère's `hbl.nsp` | not included: `switch/dev/hbl_core3.py` patches the player's own copy | GPL-2.0 |
+| [nx-hbloader](https://github.com/switchbrew/nx-hbloader)'s forwarder build, from [NTON](https://github.com/rlaphoenix/NTON)'s `rom/` (with [Forwarder-Mod](https://github.com/Skywalker25/Forwarder-Mod) and natinusala's retroarch change) | not included: `switch/home_tile.sh` fetches it at commit `8e764dc` and builds it on the player's PC; it is the program of the optional HOME tile | ISC (`rom/LICENSE.md`) |
+| [hacBrewPack](https://github.com/rlaphoenix/hacBrewPack) (a mirror of The-4n's, now deleted), with its mbedTLS | not included: `switch/home_tile.sh` fetches it at commit `745b16e`, builds it on the player's PC and runs it as a separate program that packs the HOME tile's NSP with the player's own `prod.keys` | GPL-2.0 (mbedTLS: Apache-2.0) |
 
 ## Mesa Turnip (Vulkan driver for Qualcomm Adreno)
 

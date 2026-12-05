@@ -69,7 +69,8 @@ Homebrew Menu opens in that game's place; choose **Call of Duty: Advanced
 Warfare**. (The Homebrew Menu from the album does not have enough memory for
 the game, and the launcher says so. Starting the game's programs, `aw.nro`,
 `awmp.nro` or `awmp17.nro`, straight from the album is not supported: they
-stop at their start.)
+stop at their start.) Or start it from a tile of its own on the HOME menu,
+which you can make once ([A tile on the HOME menu](#a-tile-on-the-home-menu)).
 
 The launcher's main screen has **Campaign**, **Multiplayer** (it shows which
 version it starts), **Exo Zombies** (with title update 17), **Bots** (left and
@@ -83,6 +84,94 @@ its fixes are in the programs you built, so they are built again. With a PC,
 the card again, over what is there. Without a PC, run your builder's workflow
 again (it builds the latest release) and copy its new `aw-nx-sd.zip` over what
 is on the card. The launcher's main screen shows its version.
+
+## A tile on the HOME menu
+
+Holding **R** works with nothing installed. If you would rather start the game
+from an Advanced Warfare icon on the HOME menu, you can make one. It is
+optional, it is **not part of the release**, and it is made on your PC from
+**your own console's keys**: no key, no file of Nintendo's and nothing of the
+game's goes into this repository or a release.
+
+> **Experimental.** The package builds and reads back correctly on a PC, and
+> the steps follow the tools' own documentation, but the first console report
+> is still to come: say how it went in the Discord or an issue.
+
+**What the tile is.** A small installed title (title id `0541574E58000000`)
+named "Call of Duty: Advanced Warfare", with this project's icon and the
+launcher's version. Started from HOME it loads `sdmc:/switch/aw-nx/aw-nx.nro`,
+the launcher, as a game: the console's full memory, no R held. It holds none
+of the game and no copy of the launcher, so an update of `aw-nx.nro` is all
+an update needs. In the launcher, **Help and tools** then says "Started: from
+the HOME tile".
+
+**What the console needs.** The tile is an installed title Nintendo did not
+sign, so the console has to accept one:
+
+- Atmosphère with signature patches for the file system and the loader:
+  sys-patch, or patch files that match your firmware. Atmosphère does not
+  include them, and this project neither provides nor links them; using them
+  is your decision. Without them the tile installs, then shows a "?" or
+  closes at once with "The software was closed because an error occurred".
+- An NSP installer on the console: Goldleaf, DBI, Awoo Installer, Tinfoil or
+  sphaira.
+
+**What you need on the PC.** Your console's `prod.keys`: Lockpick_RCM writes
+it to `sdmc:/switch/prod.keys`. It is made from your console, so never share
+or upload it. `setup.sh` reads it on your PC only, hands its path to
+hacBrewPack and copies, prints and keeps nothing from it; the package holds no
+key.
+
+**Make it** (Ubuntu 24.04 or WSL2, as in Quick start):
+
+```sh
+bash switch/setup.sh --home-tile /path/to/prod.keys    # with your usual setup options
+bash switch/home_tile.sh --keys /path/to/prod.keys     # or by itself, after a setup
+```
+
+It builds two small open-source tools at pinned versions on your PC
+(nx-hbloader's forwarder, from [NTON](https://github.com/rlaphoenix/NTON), and
+[hacBrewPack](https://github.com/rlaphoenix/hacBrewPack)), then writes
+`out/home-tile/aw-nx-home-tile [0541574E58000000].nsp` (half a megabyte) and
+`home-tile.txt`, which says what is in it. The tile's name, icon and version
+are the launcher's, built beside it.
+
+**Install it.** Copy the NSP to the SD card and install it with your
+installer, then start the tile from HOME. Do not hold R while starting it:
+Atmosphère would open the Homebrew Menu in its place.
+
+**Without a PC**, sphaira makes a tile on the console: in its homebrew list
+choose Advanced Warfare, X (Options), **Install Forwarder**, then **Create
+Forwarder** (turn installing on in its settings first). It needs the same
+patches, takes the key it needs from the console itself, and gives the tile
+an id of its own, which the launcher does not recognise: it then says it was
+started "as a game", and works the same.
+
+**Remove it.** On HOME select the tile, press +, **Manage Software**, **Delete
+Software** (or delete title `0541574E58000000` in your installer's list). That
+deletes the tile alone: aw-nx, its settings, caches and saves stay on the SD
+card. To change the tile (another icon, a newer loader) make the NSP again and
+install it over the old one: the same id replaces it.
+
+**A firmware update** changes nothing in aw-nx. It may need new signature
+patches before the tile starts again (holding R does not need them), and a
+tile whose loader is older than the firmware may have to be made again with
+the newest `setup.sh`. The key file does not have to be dumped again: the
+package uses the first key generation's key, which firmware updates do not
+change.
+
+**The risk, plainly.** Running homebrew at all is outside Nintendo's terms,
+and a console that goes online to Nintendo's services can be banned for it.
+The usual precautions (emuMMC, Nintendo's servers blocked, for example with
+90DNS, and never going online from the custom firmware's own system memory)
+are yours to keep, with the tile or without it. The tile adds two things to
+that: an installed title whose content Nintendo did not sign, which is in the
+console's list of installed software, and the signature patches that starting
+it needs. [PRIVACY.md](PRIVACY.md) lists what aw-nx sends and where. Whether
+Nintendo could see an unsigned title when a console goes online is not
+something we can check, and we know of no report that a forwarder alone got a
+console banned, which is not a promise that none will. If that is a risk you do
+not want, do not install the tile: holding R needs none of this.
 
 ## Official downloads
 
@@ -176,8 +265,9 @@ The original 2017 console tops out at Nintendo's highest.
   averages about 39 frames a second, Exo Zombies 29 to 37 and the campaign's
   first level about 20 ([Performance](#performance)); the table's 54 to 58 is
   at raised clocks, which you choose. This is being worked on.
-- **Start it by holding R on a game.** The album's Homebrew Menu has too little
-  memory (the game needs about 3.2 GB).
+- **Start it by holding R on a game, or from the HOME tile you make**
+  ([A tile on the HOME menu](#a-tile-on-the-home-menu)). The album's Homebrew
+  Menu has too little memory (the game needs about 3.2 GB).
 - **A new player's first visit to a place** draws some surfaces a moment late
   while their shaders compile (they are compiled during the level's load
   where there is time); later visits are quick.
@@ -257,6 +347,10 @@ Anything else the runtime takes can go in `sdmc:/aw-nx/.env`, one
 - **Files for the online builder** writes the executables
   [aw-nx-builder](https://github.com/yassinsolim/aw-nx-builder) needs into
   `sdmc:/aw-nx/upload/`, named as it takes them.
+- **Home tile** says whether this run was started from the HOME tile, and
+  how to make one ([A tile on the HOME menu](#a-tile-on-the-home-menu)).
+  **This console** at the bottom of the screen shows the memory the launcher
+  has and whether it was started as a game.
 
 ## Reporting a problem
 
@@ -273,7 +367,9 @@ default), make it happen, then make the report.
 
 | What you see | What to do |
 | --- | --- |
-| "Too little memory" | Start it by holding **R** on a game, not from the album. |
+| "Too little memory" | Start it by holding **R** on a game (or from the HOME tile), not from the album. |
+| The HOME tile shows a "?" or closes at once | The console does not accept the unsigned title: the signature patches for your firmware are missing, or the tile was made for an older firmware ([A tile on the HOME menu](#a-tile-on-the-home-menu)). Delete it and hold **R** instead. |
+| The HOME tile opens the Homebrew Menu | R was held as it started. |
 | "... default.xex is missing" | The game's files are not in `sdmc:/aw-nx/game/`: copy `out/sd/` again, or **Install from disc images**. |
 | "sdmc:/aw-nx/bin/aw.nro is missing" | The programs are not built or not copied: `setup.sh`, or the online builder's `aw-nx-sd.zip`. |
 | Multiplayer says DISC, and there is no Exo Zombies | Title update 17 needs the update, all six Compatibility Packs (in `sdmc:/aw-nx/dlc/`) and `awmp17.nro`: **Report a problem** lists what is there. |

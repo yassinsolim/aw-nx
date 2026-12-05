@@ -62,5 +62,8 @@ jobs:
           python3 -B tests/nro_icon_test.py
           python3 tools/nro_icon.py --check
 
+      - name: Test the HOME tile's package
+        run: python3 -B tests/home_tile_test.py
+
       - name: Test the release's 'fixed in' replies
         run: python3 -B tests/release_discord_test.py

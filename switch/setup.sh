@@ -25,6 +25,9 @@
 #                         (multiplayer with title update 17); default all that can be built
 #   --jobs <n>            parallel compiles (default: by the memory there is, 2 GB each)
 #   --build-mesa          build the NVK driver from source instead of downloading it
+#   --home-tile <file>    also make the HOME menu tile's package, out/home-tile/*.nsp, from YOUR
+#                         console's keys (Lockpick_RCM's prod.keys); see switch/home_tile.sh and the
+#                         README's "A tile on the HOME menu". Your keys stay on your PC
 #   --no-deps             do not install packages (they are there already)
 #   --yes                 do not ask before starting
 #
@@ -46,7 +49,7 @@ say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;31msetup: %s\033[0m\n' "$*" >&2; exit 1; }
 
 GAME_ISO="" INSTALL_ISO="" DLC="" XEX_DIR="" XEXP="" SD="$ROOT/out/sd" TITLES="" JOBS=""
-BUILD_MESA=0 DEPS=1 YES=0
+BUILD_MESA=0 DEPS=1 YES=0 HOME_TILE=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --game-iso)    GAME_ISO="$2"; shift 2 ;;
@@ -59,6 +62,7 @@ while [ $# -gt 0 ]; do
         --titles)      TITLES="$2"; shift 2 ;;
         --jobs)        JOBS="$2"; shift 2 ;;
         --build-mesa)  BUILD_MESA=1; shift ;;
+        --home-tile)   HOME_TILE="$2"; shift 2 ;;
         --no-deps)     DEPS=0; shift ;;
         --yes|-y)      YES=1; shift ;;
         -h|--help)     usage ;;
@@ -87,6 +91,7 @@ fi
 for t in $TITLES; do
     case "$t" in aw|awmp|awmp17) ;; *) die "--titles: aw, awmp or awmp17, not $t" ;; esac
 done
+[ -z "$HOME_TILE" ] || [ -f "$HOME_TILE" ] || die "$HOME_TILE is not there: --home-tile takes your console's prod.keys (the README's 'A tile on the HOME menu')"
 if [[ " $TITLES " == *" awmp17 "* ]] && [ -z "$XEXP" ] && [ -z "$DLC" ] && [ ! -f aw/tu17/default_mp.xexp ]; then
     die "awmp17 needs your title update: --dlc <folder> or --xexp <file>"
 fi
@@ -123,7 +128,7 @@ if [ "$DEPS" = 1 ]; then
     $SUDO apt-get update -q
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
         clang-18 lld-18 llvm-18 cmake ninja-build python3 git curl wget ca-certificates xz-utils \
-        dos2unix pkg-config
+        dos2unix pkg-config ${HOME_TILE:+make gcc}
 fi
 # devkitPro installed some other way (its Docker image, by hand) is used as it is.
 devkitpro_complete() {
@@ -188,6 +193,12 @@ cmake -S switch/launcher -B out/switch-launcher -G Ninja -DCMAKE_TOOLCHAIN_FILE=
 ninja -C out/switch-launcher
 python3 tools/nro_icon.py --nro out/switch-launcher/aw-nx.nro
 
+# ---- the HOME tile's package -------------------------------------------------
+if [ -n "$HOME_TILE" ]; then
+    say "the HOME tile's package (your keys are read here and go nowhere)"
+    bash switch/home_tile.sh --keys "$HOME_TILE" --jobs "$JOBS"
+fi
+
 # ---- the SD card -----------------------------------------------------------
 if [ -n "$SD" ]; then
     say "the SD card's files, in $SD"
@@ -228,4 +239,11 @@ switch/aw-nx and aw-nx). On the Switch, hold R while starting any game to open
 the Homebrew Menu with the game's memory, and choose Call of Duty: Advanced
 Warfare. The Homebrew Menu from the album has too little memory for it.
 EOF
+    if [ -n "$HOME_TILE" ]; then
+        cat <<EOF
+
+The HOME tile: out/home-tile/*.nsp, to install on the console with your NSP
+installer; the README's "A tile on the HOME menu" says what it needs.
+EOF
+    fi
 fi

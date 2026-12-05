@@ -214,6 +214,28 @@ namespace
         return out;
     }
 
+    // The tile's title id (switch/TILE_ID), as the README and the HOME tile's package say it.
+    std::string TileId()
+    {
+        char text[17];
+        std::snprintf(text, sizeof text, "%016llX", static_cast<unsigned long long>(report::kTileId));
+        return text;
+    }
+
+#if !defined(__SWITCH2__)
+    // From the HOME tile the launcher has nowhere to go back to: nx-hbloader's forwarder, the program this
+    // process is, loads the NRO in its RomFS again whenever one returns. The process ends the way the
+    // game's programs end it (horizon::EndProcess): ISelfController's Exit, then the process.
+    [[noreturn]] void EndApplication()
+    {
+        appletUnlockExit();
+        if (R_SUCCEEDED(serviceDispatch(appletGetServiceSession_SelfController(), 0)))
+            svcSleepThread(20'000'000'000ll);
+        svcExitProcess();
+        __builtin_unreachable();
+    }
+#endif
+
     // The name the Android app would take from the device: the console's
     // user who started the game, else the console's own nickname.
     std::string Nickname()
@@ -348,9 +370,14 @@ namespace
             return leaving;
         }
 
+        // Started from the HOME tile (report.cpp says how that is known).
+        bool Tile() const { return console.tile; }
+        // A program is set for hbloader to load next, as opposed to quitting.
+        bool HandedOver() const { return handedOver; }
+
     private:
         enum class Screen { Home, Settings, Tools, Report };
-        enum class Action { Campaign, Multiplayer, Zombies, Bots, Settings, Tools, Quit, Install, Upload, Report, Back };
+        enum class Action { Campaign, Multiplayer, Zombies, Bots, Settings, Tools, Quit, Install, Upload, Report, Tile, Back };
         struct Entry
         {
             Action action;
@@ -374,6 +401,7 @@ namespace
         const char* statusStyle = kWarn;
         bool dirty = true;
         bool leaving = false;
+        bool handedOver = false;
 
         void MakeSettings()
         {
@@ -572,7 +600,8 @@ namespace
             if (!console.application || console.memory < kLeastMemory)
             {
                 Say(kBad, "Too little memory: the Homebrew Menu was opened from the album. Quit, then hold R while "
-                          "starting any game and choose Advanced Warfare in the Homebrew Menu it opens.");
+                          "starting any game and choose Advanced Warfare in the Homebrew Menu it opens, or start "
+                          "the HOME tile if you made one (the README's 'A tile on the HOME menu').");
                 return false;
             }
             for (const Setting& s : settings)
@@ -615,7 +644,7 @@ namespace
                 Say(kBad, "hbloader would not take the next program.");
                 return false;
             }
-            leaving = true;
+            handedOver = leaving = true;
             return true;
         }
 
@@ -652,7 +681,8 @@ namespace
             entries.push_back({ Action::Tools, "HELP AND TOOLS", "",
                                 "Report a problem; copy the game's files out of disc images (.iso) on the SD card; "
                                 "the files the online builder needs." });
-            entries.push_back({ Action::Quit, "QUIT", "", "Back to the Homebrew Menu." });
+            entries.push_back({ Action::Quit, "QUIT", "",
+                                console.forwarder ? "Back to the HOME menu." : "Back to the Homebrew Menu." });
             return entries;
         }
 
@@ -673,6 +703,14 @@ namespace
                                 "Copies the disc's two executables and the title update's patch to "
                                 "sdmc:/aw-nx/upload, named as the online builder takes them: upload them to your "
                                 "private copy of aw-nx-builder (the README's Build without a PC)." });
+            entries.push_back({ Action::Tile, "HOME TILE", console.forwarder ? "THIS RUN" : "",
+                                console.forwarder
+                                    ? "You started aw-nx from a tile on the HOME menu: the console's full memory, "
+                                      "no R held. Quit here goes back to HOME."
+                                    : "A tile on the HOME menu starts this launcher as a game, with full memory and "
+                                      "no R held. You make it once: the README's 'A tile on the HOME menu' "
+                                      "(switch/home_tile.sh on a PC, title id " + TileId() +
+                                          "; or sphaira's Install Forwarder on the console)." });
             entries.push_back({ Action::Back, "BACK", "", "" });
             return entries;
         }
@@ -940,7 +978,7 @@ namespace
             item("Title update", found.titleUpdate.empty() ? kWarn : kGood,
                  found.titleUpdate.empty() ? "none" : found.titleUpdate);
             if (!console.application || console.memory < kLeastMemory)
-                item("Memory", kBad, "too little: quit, then hold R while starting any game");
+                item("Memory", kBad, "too little: quit, then hold R while starting any game, or start the HOME tile");
             const std::string network = env.Get("MW2_NETWORK", "server");
             const std::string name = env.Get("MW2_NAME", nickname);
             item("Network", kNormal,
@@ -1001,12 +1039,19 @@ namespace
             item("Atmosphere", console.atmosphere.empty() ? kWarn : kNormal,
                  console.atmosphere.empty() ? "not found" : console.atmosphere);
 #endif
-            char memory[96];
-            std::snprintf(memory, sizeof memory, "%.1f GB, %s", double(console.memory) / (1024.0 * 1024.0 * 1024.0),
+            char memory[128];
+            std::snprintf(memory, sizeof memory, "%.1f GB, %s (the loader's heap %.1f GB)",
+                          double(console.memory) / (1024.0 * 1024.0 * 1024.0),
                           console.application && console.memory >= kLeastMemory
                               ? "started as a game: enough"
-                              : "too little: hold R while starting any game");
+                              : "too little: hold R while starting any game",
+                          double(console.heap) / (1024.0 * 1024.0 * 1024.0));
             item("Memory", console.application && console.memory >= kLeastMemory ? kGood : kBad, memory);
+            item("Started", console.forwarder ? kGood : kNormal,
+                 console.tile ? "from the HOME tile"
+                 : console.forwarder ? "from a HOME tile made with sphaira"
+                 : console.application ? "as a game, in the Homebrew Menu opened by holding R"
+                                       : "from the album or an applet");
             item("Version", kNormal, "aw-nx " AW_NX_VERSION);
             DrawFooter("A Choose    Up/Down Move    B Back");
         }
@@ -1089,5 +1134,10 @@ int main(int, char**)
         consoleUpdate(nullptr);
     }
     consoleExit(nullptr);
+    // From the HOME tile there is no Homebrew Menu to go back to: hbloader's forwarder would load this
+    // launcher again from its RomFS. The program ends instead, as the game's do (horizon::EndProcess).
+#if !defined(__SWITCH2__)
+    if (launcher.Tile() && !launcher.HandedOver()) EndApplication();
+#endif
     return 0;
 }
