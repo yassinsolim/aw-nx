@@ -145,8 +145,8 @@ walking to it.
 | `MW2_FLY_PATH=<file>` | replays a recorded flight by placing the camera with `setviewpos`, at the same moments counted from the first frame with a player; campaign only, and `MW2_QUIT_AFTER_ARRIVAL` counts from its end |
 | `MW2_RECORD_PATH=<file>` | writes where the player goes as a route for `MW2_WALK_PATH`, a point every `MW2_RECORD_SPACING` units (110), with d-pad left and right-trigger presses and their aim |
 | `MW2_F5=<command>` | with the window open, `F5` runs that console command: `MW2_F5=noclip` after `devmap`, to fly once a level's opening is behind |
-| `MW2_TRACE_VIEWPOS=1` | logs where the player stands once a second |
-| `F9` | with the window open and `MW2_ENGINE_LOG=1`: runs the title's `viewpos` and logs the position, whose five numbers `setviewpos x y z yaw pitch` takes in single player |
+| `MW2_TRACE_VIEWPOS=1` | logs where the player stands once a second (not in Advanced Warfare: the player's state is not derived for its three executables, `T_DATA_ClientStates` is 0) |
+| `F9` | with the window open and `MW2_ENGINE_LOG=1`: runs the title's `viewpos` and logs the position, whose five numbers `setviewpos x y z yaw pitch` takes in single player (not in Advanced Warfare, which has neither command) |
 
 ## The guest
 
@@ -154,7 +154,7 @@ walking to it.
 |---|---|
 | `MW2_LANGUAGE=<n>`, `MW2_LOCALE=<n>` | the dashboard's language (`XC_LANGUAGE_*`: 1 English, 3 German, 4 French, 5 Spanish, 6 Italian, 9 Portuguese, 11 Polish, 12 Russian) and locale (`XC_LOCALE_*`: 36 the United States, 31 Spain, 22 Mexico...) the title is told; English and the United States when unset. Only Black Ops III's disc has other languages; the Android app sets both from the phone's for it ([languages.md](languages.md)) |
 | `MW2_TRACE_INDIRECT` | CMake option, on by default: reports an indirect call with no recompiled target instead of jumping to null (one outside the code section is reported in every build) |
-| `MW2_ENGINE_LOG=1` | the title's own `Com_Printf` output in the log |
+| `MW2_ENGINE_LOG=1` | the title's own `Com_Printf` output in the log. **Nothing in Advanced Warfare**: none of its three executables has a `Com_Printf`. Each has 43 functions that take a variable argument list (the Lua library's errors, `Com_Error`, `va`, the fatal error, the C library's, Direct3D's and Demonware's), and none is a print with a channel; the texts a console line would answer with (`viewpos`'s, a dvar's `is: ... default:`) and the commands `viewpos`, `setviewpos`, `dvarlist` and `cmdlist` are not in the images either. The same search finds Modern Warfare 2's `sub_82280900` (857 callers). So `MW2_CONSOLE=...;viewpos` or a dvar's name alone prints nothing there, and no `T_Com_Printf` is defined for it |
 | `MW2_TRACE_ERRORS=1` | the guest call stack under every `Com_Error`; one wrapper raises every error, so the message alone does not say where it came from |
 | `MW2_TRACE_CBUF=1` | every command queued to the title's console, which shows what a menu runs (Modern Warfare 2, Modern Warfare 3's multiplayer, and both Black Ops III titles: its local lobby's Start Game is `lobbyLaunchGame`, which takes `ui_mapname` and `ui_gametype`) |
 | `MW2_TRACE_LUA=1` | Black Ops III: every module its menus `require`, with the caller, before the Lua library looks for it |
