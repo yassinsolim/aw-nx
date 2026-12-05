@@ -298,12 +298,12 @@ namespace
         std::printf("\x1b[%d;%dH%s%s\x1b[0m", row, column, style, text.c_str());
     }
 
-    // `text` wrapped at `width` from `column`; the rows it took.
-    int Wrapped(int row, int column, int width, const char* style, const std::string& written)
+    // `written` in lines of `width` at most, broken at its spaces.
+    std::vector<std::string> Lines(int width, const std::string& written)
     {
         // The texts name sdmc:/aw-nx; the folder in use is put in its place.
         const std::string text = home::Text(written);
-        int used = 0;
+        std::vector<std::string> lines;
         size_t at = 0;
         while (at < text.size())
         {
@@ -313,11 +313,19 @@ namespace
                 const size_t space = text.rfind(' ', end);
                 if (space != std::string::npos && space > at) end = space;
             }
-            Print(row + used++, column, style, text.substr(at, end - at));
+            lines.push_back(text.substr(at, end - at));
             at = end;
             while (at < text.size() && text[at] == ' ') at++;
         }
-        return used;
+        return lines;
+    }
+
+    // `text` wrapped at `width` from `column`; the rows it took.
+    int Wrapped(int row, int column, int width, const char* style, const std::string& written)
+    {
+        const std::vector<std::string> lines = Lines(width, written);
+        for (size_t i = 0; i < lines.size(); i++) Print(row + int(i), column, style, lines[i]);
+        return int(lines.size());
     }
 
     class Launcher
@@ -1020,9 +1028,23 @@ namespace
 
         void DrawSettings()
         {
-            DrawHeader("SETTINGS");
-            int row = 6;
-            for (size_t i = 0; i < settings.size(); i++, row++)
+            // The list, a blank row, the chosen setting's text, a blank row and
+            // the "Saved in" line end on row 39, above the status line. Where
+            // the whole list does not fit over the text (the Clocks row's
+            // fourteen lines under twenty-one settings), as many of its rows as
+            // do are shown, the chosen one among them, and the header says which.
+            constexpr int kFirstRow = 6, kLastRow = 39;
+            const std::vector<std::string> help = Lines(kWidth - 10, Help(settings[setting]));
+            const size_t room = size_t(std::max(1, kLastRow - kFirstRow + 1 - 3 - int(help.size())));
+            const size_t shown = std::min(settings.size(), room);
+            const size_t first = std::min(setting - std::min(setting, shown / 2), settings.size() - shown);
+            const std::string where = shown == settings.size()
+                ? std::string("SETTINGS")
+                : "SETTINGS " + std::to_string(first + 1) + " to " + std::to_string(first + shown) + " of "
+                      + std::to_string(settings.size());
+            DrawHeader(where.c_str());
+            int row = kFirstRow;
+            for (size_t i = first; i < first + shown; i++, row++)
             {
                 const Setting& s = settings[i];
                 std::string line = (i == setting ? "  > " : "    ") + std::string(s.label);
@@ -1031,8 +1053,9 @@ namespace
                 line.resize(kWidth - 6, ' ');
                 Print(row, 3, i == setting ? kSelected : kNormal, line);
             }
-            const int used = Wrapped(row + 1, 5, kWidth - 10, kNormal, Help(settings[setting]));
-            Wrapped(row + 2 + used, 5, kWidth - 10, kDim, "Saved in sdmc:/aw-nx/.env; the game reads them when it starts.");
+            row++;
+            for (const std::string& line : help) Print(row++, 5, kNormal, line);
+            Wrapped(row + 1, 5, kWidth - 10, kDim, "Saved in sdmc:/aw-nx/.env; the game reads them when it starts.");
             DrawFooter(settings[setting].choices.empty() ? "A Type    Up/Down Choose    B Back"
                                                          : "A/Right Next    Left Previous    Up/Down Choose    B Back");
         }
