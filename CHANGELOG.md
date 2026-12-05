@@ -275,6 +275,14 @@ port's changes, which this fork shares its runtime with, are in
   `tests/hbl_core3_test.py`); no console run yet, and what it is worth is for
   one to say. `switch/dev/hbl_core3.py` gained `--show` and `--like-forwarder`.
 
+- **The launcher's settings with the new rows.** Graphics level and CPU cores
+  are two rows more, and Clocks has Handheld boost: 21 settings, under which
+  the Clocks row's text (14 lines) no longer fitted above the status line.
+  The list now shows as many of its rows as leave the chosen setting's text
+  whole, the chosen row among them, and the header says which (`SETTINGS 5 to
+  21 of 21`); with any other row chosen the whole list is drawn, as before.
+  Built for the Switch; not yet seen on a console's screen.
+
 ## 0.3.1
 
 Steadier: no "Lost connection to host" as the next match loads, no closing at a
