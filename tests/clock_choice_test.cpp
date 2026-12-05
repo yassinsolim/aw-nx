@@ -5,6 +5,13 @@
 //     the console's own: no rate is asked for, whatever MW2_CPU_MHZ says.
 //   * "max" is Nintendo's highest, 1785 / 921.6 / 1600 MHz; "oc" is
 //     1963.5 / 1075.2 / 1600; MW2_*_MHZ replaces one clock's rate in either.
+//   * "gpu460", the handheld boost, is the console's own for clkrst and
+//     hoc-clk: no rate is asked for. The system is asked (apm) for its own
+//     configuration 0x92220008, the GPU at 460.8 MHz in the hand with the
+//     memory where it is; docked nothing changes; the configuration before
+//     it is back at exit, and at the next start after a run the system
+//     ended, in the hand or docked, whether or not apm takes a request for
+//     what a session already holds.
 //   * A clock the game holds is set again when the system puts its own back,
 //     and at exit gets the system's own rate for the mode the console is in
 //     then -- docked or in the hand -- even when that mode changed mid-game.
@@ -574,6 +581,295 @@ namespace
                   name + ": after a run the system ended, the player's back at the next start, " + Overrides(killed));
         }
     }
+
+    // ---- the handheld boost, asked of apm ---------------------------------
+
+    // The system's apm as far as the rule needs it. One configuration for the
+    // hand, which outlives the process that asked for it; the GPU and the
+    // memory run at its rates while the console is in the hand, at the dock's
+    // own docked, and the GPU at a clock tool's rate where one holds it (a
+    // tool that runs may hold none). A process's session begins with the
+    // default as its own. `strict`: a request for what the session already
+    // holds changes nothing. Which of the two the console's apm is, is not
+    // known: the rule holds in both.
+    struct Hand
+    {
+        static constexpr uint32_t kDefault = 0x00020003u;
+        bool docked = false;
+        bool strict = false;
+        bool refuses = false;          // a system without the boost's configuration
+        uint32_t inPlace = kDefault;   // the system's, for the hand
+        uint32_t tool = 0;             // a clock tool's own rate for the GPU; 0, none
+        bool idleTool = false;         // a clock tool runs and holds no rate
+        int requests = 0;
+        bool Tool() const { return tool != 0 || idleTool; }
+
+        struct Session
+        {
+            uint32_t own = kDefault;
+        };
+        bool Ask(Session& session, uint32_t configuration)
+        {
+            requests++;
+            if (!clocks::Find(configuration) || (refuses && configuration == clocks::kHandheldBoost)) return false;
+            if (strict && session.own == configuration) return true;
+            session.own = configuration;
+            inPlace = configuration;
+            return true;
+        }
+        uint32_t Gpu() const { return docked ? 768000000u : tool ? tool : clocks::Find(inPlace)->gpuHz; }
+        uint32_t Memory() const { return docked ? 1600000000u : clocks::Find(inPlace)->memoryHz; }
+        uint32_t Cpu() const { return clocks::Find(inPlace)->cpuHz; }
+        bool Own() const { return inPlace == kDefault; }
+    };
+
+    // system_switch.cpp's AskHandheld and GiveHandheldBack on it, with
+    // clocks.txt (an empty Left: no file).
+    struct Boosted
+    {
+        Hand& hand;
+        Hand::Session session;
+        clocks::Left file;
+        bool held = false;
+
+        explicit Boosted(Hand& h) : hand(h)
+        {
+            if (session.own == clocks::kHandheldBoost) return;
+            file.apm = true;
+            file.before = session.own;
+            file.asked = clocks::kHandheldBoost;
+            held = hand.Ask(session, clocks::kHandheldBoost);
+            if (!held) file = clocks::Left{};
+        }
+        void Exit()
+        {
+            if (!held) return;
+            held = false;
+            if (hand.Ask(session, file.before)) file = clocks::Left{};
+        }
+    };
+
+    // PutBackLeft's part at the next start, whatever that start's choice: a
+    // new process's session, and the file as it reads back.
+    void NextStartAfterBoost(Hand& hand, const clocks::Left& file)
+    {
+        Hand::Session session;
+        clocks::Left left;
+        uint32_t ask[2]{};
+        if (!file.apm || !clocks::Read(clocks::Write(file).c_str(), left) ||
+            !clocks::UndoApm(left, hand.docked, hand.Tool(), hand.Gpu(), ask))
+            return;
+        hand.Ask(session, ask[0]);
+        hand.Ask(session, ask[1]);
+    }
+
+    void TheHandheldBoost()
+    {
+        // The setting: for clkrst and hoc-clk, the console's own.
+        Check(clocks::AsksHandheldBoost("gpu460") && clocks::Known("gpu460"), "gpu460 is known, and asks for the boost");
+        for (const char* setting : { (const char*)nullptr, "", "0", "console", "max", "oc", "GPU460", "gpu460 ", "460" })
+            Check(!clocks::AsksHandheldBoost(setting),
+                  (setting ? std::string("\"") + setting + "\"" : std::string("unset")) + " does not ask for the boost");
+        Check(clocks::Parse("gpu460") == Choice::Console, "gpu460: nothing for clkrst or hoc-clk to set");
+        for (int m = 0; m < clocks::kModules; m++)
+            Check(clocks::WantedHz(clocks::Parse("gpu460"), clocks::Module(m), "1500") == 0,
+                  std::string("gpu460: no ") + clocks::kRows[m].name + " rate asked for, even with one of one's own");
+
+        // The configuration: the GPU alone moves.
+        const clocks::Configuration* boost = clocks::Find(clocks::kHandheldBoost);
+        const clocks::Configuration* own = clocks::Find(Hand::kDefault);
+        Check(boost && own, "the boost's configuration and the hand's own are in the table");
+        if (!boost || !own) return;
+        Check(boost->gpuHz == 460800000u && own->gpuHz == 307200000u, "the boost: the GPU at 460.8 MHz for 307.2");
+        Check(boost->cpuHz == own->cpuHz && boost->cpuHz == 1020000000u, "the boost: the CPU stays at 1020");
+        Check(boost->memoryHz == own->memoryHz && boost->memoryHz == 1331200000u, "the boost: the memory stays at 1331.2");
+        const clocks::Configuration* twin = clocks::Find(0x92220007u);
+        Check(twin && twin->gpuHz == boost->gpuHz && twin->memoryHz == 1600000000u && twin->id != clocks::kHandheldBoost,
+              "its twin, which takes the memory to 1600, is not the one asked");
+        Check(!clocks::Find(0) && !clocks::Find(0x92220006u), "a number that is no configuration is not found");
+
+        // clocks.txt.
+        clocks::Left held;
+        held.apm = true;
+        held.before = Hand::kDefault;
+        held.asked = clocks::kHandheldBoost;
+        const std::string text = clocks::Write(held);
+        Check(text == "apm handheld 131075 2451701768\n", "apm written as " + text);
+        clocks::Left read;
+        Check(clocks::Read(text.c_str(), read) && read.apm && !read.hoc && read.before == held.before &&
+                  read.asked == held.asked,
+              "apm reads back");
+        for (const char* bad : { "apm", "apm handheld", "apm handheld 131075", "apm docked 131075 2451701768",
+                                 "apm handheld 0 2451701768", "apm handheld 131075 0",
+                                 "apm handheld 131075 2451701768 1 2 3 4", "apmx handheld 131075 2451701768" })
+            Check(!clocks::Read(bad, read), std::string("\"") + bad + "\" is not read");
+        for (const bool docked : { false, true })
+            for (const bool news : { false, true })
+                Check(!clocks::Stale(held, docked, news), "what was asked of apm is of no mode: its file stands");
+        uint32_t value = 0, ask[2]{};
+        for (int m = 0; m < clocks::kModules; m++)
+            Check(clocks::Undo(held, clocks::Module(m), false, 460800000u) == 0 &&
+                      clocks::Undo(held, clocks::Module(m), true, 460800000u) == 0 &&
+                      !clocks::UndoHoc(held, clocks::Module(m), 460800000u, value),
+                  "apm's file: nothing for clkrst or hoc-clk to put back");
+        Check(clocks::UndoApm(held, false, false, 460800000u, ask) && ask[0] == clocks::kHandheldBoost &&
+                  ask[1] == Hand::kDefault,
+              "apm's file undone: the run's configuration asked once more, then the one before it");
+        Check(clocks::UndoApm(held, true, false, 768000000u, ask) && clocks::UndoApm(held, true, false, 307200000u, ask),
+              "apm's file, docked: undone whatever the chip reads");
+        Check(clocks::UndoApm(held, false, false, 614400000u, ask) && clocks::UndoApm(held, false, false, 0, ask),
+              "apm's file, a rate that is neither's on the chip, or none read: undone");
+        Check(clocks::UndoApm(held, false, true, 307200000u, ask) && clocks::UndoApm(held, false, true, 460800000u, ask),
+              "apm's file, a clock tool running: undone whatever the chip reads");
+        Check(!clocks::UndoApm(held, false, false, 307200000u, ask) && !clocks::UndoApm(held, false, false, 307900000u, ask),
+              "apm's file, in the hand with no clock tool and the chip at its own rate already: nothing to undo");
+        clocks::Left clkrst, same = held;
+        same.before = same.asked;
+        Check(!clocks::UndoApm(clkrst, false, false, 460800000u, ask) && !clocks::UndoApm(same, false, false, 460800000u, ask),
+              "nothing to undo in a clkrst file, or where the run found its own configuration");
+
+        for (const bool strict : { false, true })
+        {
+            const std::string name = std::string("boost (apm ") + (strict ? "strict" : "plain") + ")";
+            const auto console = [&](bool docked) {
+                Hand hand;
+                hand.strict = strict;
+                hand.docked = docked;
+                return hand;
+            };
+
+            // Started in the hand: docked, taken out, closed.
+            {
+                Hand hand = console(false);
+                Boosted run(hand);
+                Check(run.held && hand.Gpu() == 460800000u && hand.Memory() == 1331200000u && hand.Cpu() == 1020000000u,
+                      name + ", in the hand: the GPU at 460.8, the CPU and the memory where they were");
+                hand.docked = true;
+                Check(hand.Gpu() == 768000000u && hand.Memory() == 1600000000u, name + ", docked: the dock's own");
+                hand.docked = false;
+                Check(hand.Gpu() == 460800000u && hand.requests == 1,
+                      name + ", taken out again: 460.8 with nothing asked a second time");
+                run.Exit();
+                Check(hand.Own() && hand.Gpu() == 307200000u && !run.file.apm, name + ", closed: 307.2 again, no file");
+                run.Exit();
+                Check(hand.requests == 2, name + ": given back once");
+            }
+            // Started docked: nothing changes there; closed docked.
+            {
+                Hand hand = console(true);
+                Boosted run(hand);
+                Check(run.held && hand.Gpu() == 768000000u && hand.Memory() == 1600000000u,
+                      name + ", started docked: the dock's own");
+                hand.docked = false;
+                Check(hand.Gpu() == 460800000u, name + ", started docked, taken out: 460.8");
+                hand.docked = true;
+                run.Exit();
+                hand.docked = false;
+                Check(hand.Own() && hand.Gpu() == 307200000u, name + ", closed docked, taken out after: 307.2");
+            }
+            // Ended by the system in each state, the next start in each mode.
+            for (int state = 0; state < 4; state++)
+                for (const bool nextDocked : { false, true })
+                {
+                    static const char* const kStates[] = { "in the hand", "docked", "docked and taken out again",
+                                                           "started docked, taken out" };
+                    Hand hand = console(state == 3);
+                    Boosted run(hand);
+                    if (state == 1 || state == 2) hand.docked = true;
+                    if (state == 2 || state == 3) hand.docked = false;
+                    Check(!hand.Own(), name + ", ended " + kStates[state] + ": the boost is still in place");
+                    hand.docked = nextDocked;
+                    NextStartAfterBoost(hand, run.file);
+                    hand.docked = false;
+                    Check(hand.Own() && hand.Gpu() == 307200000u && hand.Memory() == 1331200000u,
+                          name + ", ended " + kStates[state] + ", next start " + (nextDocked ? "docked" : "in the hand") +
+                              ": the hand's own again");
+                }
+            // The console restarted since: the system's own is in place, and
+            // nothing is asked in the hand.
+            {
+                Hand hand = console(false);
+                Boosted ended(hand);
+                hand.inPlace = Hand::kDefault;
+                const int requests = hand.requests;
+                NextStartAfterBoost(hand, ended.file);
+                Check(hand.requests == requests && hand.Own(),
+                      name + ", ended, the console restarted since: nothing asked at the next start in the hand");
+            }
+            // The same under a clock tool that holds no rate: the chip's rate
+            // is not taken for the system's word, and both are asked.
+            {
+                Hand hand = console(false);
+                hand.idleTool = true;
+                Boosted ended(hand);
+                hand.inPlace = Hand::kDefault;
+                const int requests = hand.requests;
+                NextStartAfterBoost(hand, ended.file);
+                Check(hand.requests == requests + 2 && hand.Own(),
+                      name + ", ended, restarted since, a clock tool running: asked all the same, the hand's own after");
+            }
+            // Ended under a clock tool's rate: undone under it, also where
+            // that rate is the hand's own.
+            for (const uint32_t rate : { 614400000u, 307200000u })
+            {
+                Hand hand = console(false);
+                hand.tool = rate;
+                Boosted ended(hand);
+                NextStartAfterBoost(hand, ended.file);
+                hand.tool = 0;
+                Check(hand.Own() && hand.Gpu() == 307200000u,
+                      name + ", ended under a clock tool's " + std::to_string(rate / 100000u / 10.0).substr(0, 5) +
+                          " MHz: the hand's own under it at the next start");
+            }
+            // The boost again at the start after a run the system ended.
+            {
+                Hand hand = console(false);
+                Boosted ended(hand);
+                NextStartAfterBoost(hand, ended.file);
+                Boosted run(hand);
+                Check(run.held && run.file.before == Hand::kDefault && hand.Gpu() == 460800000u,
+                      name + ", chosen again after a run the system ended: 460.8, the hand's own to give back");
+                run.Exit();
+                Check(hand.Own(), name + ", and closed: the hand's own");
+            }
+            // A clock tool's own rate for the GPU goes over it, and the
+            // request shows when that is cleared.
+            {
+                Hand hand = console(false);
+                hand.tool = 614400000u;
+                Boosted run(hand);
+                Check(run.held && hand.Gpu() == 614400000u, name + ", a clock tool holds the GPU: the tool's rate");
+                hand.tool = 0;
+                Check(hand.Gpu() == 460800000u, name + ", the tool's rate cleared: 460.8");
+                hand.tool = 614400000u;
+                run.Exit();
+                hand.tool = 0;
+                Check(hand.Own() && hand.Gpu() == 307200000u, name + ", closed under a tool's rate, cleared after: 307.2");
+            }
+            // A system without the configuration: nothing held, no file.
+            {
+                Hand hand = console(false);
+                hand.refuses = true;
+                Boosted run(hand);
+                Check(!run.held && !run.file.apm && hand.Own() && hand.Gpu() == 307200000u,
+                      name + ", a system that does not take it: the hand's own, nothing to give back");
+                run.Exit();
+                Check(hand.requests == 1, name + ", a system that does not take it: nothing asked at exit");
+            }
+        }
+
+        // Why two requests: a new session's one request for the hand's own
+        // is, to an apm that changes nothing for what a session holds, no
+        // request at all.
+        Hand hand;
+        hand.strict = true;
+        Boosted ended(hand);
+        Hand::Session next;
+        hand.Ask(next, ended.file.before);
+        Check(!hand.Own(), "strict apm: one request for the hand's own from a new session leaves the boost in place");
+        NextStartAfterBoost(hand, ended.file);
+        Check(hand.Own(), "strict apm: the run's configuration asked once more, then the one before it, puts it back");
+    }
 }
 
 int main()
@@ -597,6 +893,7 @@ int main()
     }
     TheContext();
     TheOverride();
+    TheHandheldBoost();
     std::printf("clock choice: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

@@ -459,11 +459,16 @@ namespace
                 { "MW2_CLOCKS", "Clocks",
                   "Console's own (the default): the game changes no clock. The CPU stays at 1020 MHz, the graphics "
                   "chip and memory at the console's own rates in the hand or docked, and sys-clk or Horizon-OC keep "
-                  "what they set. Nintendo's highest: CPU 1785, graphics 921.6, memory 1600 MHz, more frames for "
+                  "what they set. Handheld boost: in the hand the graphics chip runs at 460.8 MHz instead of 307.2, "
+                  "a rate the system itself gives games that ask for it (no overclock; docked is unchanged); it "
+                  "uses more battery. Nintendo's highest: CPU 1785, graphics 921.6, memory 1600 MHz, more frames for "
                   "more heat and battery. Overclock: 1963.5 and 1075.2 MHz with Horizon-OC (V2, Lite, OLED; keep its "
                   "RAM overclock off, which crashed the game), Nintendo's highest without it. The console's own "
                   "come back when the game closes.",
-                  { { "", "Console's own" }, { "max", "Nintendo's highest" }, { "oc", "Overclock (Horizon-OC)" } },
+                  { { "", "Console's own" },
+                    { "gpu460", "Handheld boost" },
+                    { "max", "Nintendo's highest" },
+                    { "oc", "Overclock (Horizon-OC)" } },
                   "" },
 #else
                 // The Switch 2's fixed resolution and its edge smoothing
