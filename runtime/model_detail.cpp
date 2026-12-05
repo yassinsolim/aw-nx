@@ -1,6 +1,8 @@
 // MW2_LOD_BIAS=<1 to 8>: how many times nearer than on the console a model
 // changes to its coarser meshes. 1, and unset, is the console's. The Switch
-// sets 4 while the frame is adaptive (switch/system_switch.cpp).
+// sets 4 while the frame is adaptive (switch/system_switch.cpp), and a graphics
+// level (MW2_PRESET, graphics_preset.h) gives its own: High 1, Medium 1.5,
+// Low 2, Very low and Lowest 4.
 //
 // Advanced Warfare's three executables have the same function (title.h) and
 // the same dead settings: R_RegisterDvars (sub_825A3C08 in its campaign)
@@ -24,9 +26,23 @@
 // its last mesh's distance is drawn at all, is left alone, so nothing
 // disappears sooner than on the console and what a player can see of another
 // is the same on every device in a match.
+//
+// With a graphics level that sets a draw distance (graphics_preset.h), the
+// second distance has one more use, for the world's static models alone: a
+// model whose distance is well past the draw distance is not sent at all.
+// The title's own cull already has a far plane built from `r_zfar`, so what
+// lies wholly beyond is not collected; what this takes is the models that were
+// collected with a cell that reaches past it and which the graphics chip would
+// clip. The distance it is compared with is the model's own from the eye, not
+// its depth, and wider than the plane's at the view's corners, so the limit is
+// a multiple of the draw distance (graphics_preset.h's FarSlack). Which
+// callers are the world's static passes is each executable's own, kept in
+// graphics_preset.cpp with the dvars' routine. MW2_PRESET_FAR=0 sends them,
+// `count` counts them without leaving any out.
 #include <ppc_recomp_shared.h>
 #include "title.h"
 #include "env.h"
+#include "graphics_preset.h"
 #include "live_options.h"
 #include "log.h"
 
@@ -66,6 +82,11 @@ namespace
 // mesh is culled by) -> the mesh, or -1 for none
 GUEST_HOOK(T_XModelGetLodForDist)
 {
+    if (graphics_preset::SkipFarObject(uint32_t(ctx.lr), ctx.f2.f64))
+    {
+        ctx.r3.s64 = -1;
+        return;
+    }
     ctx.f1.f64 *= Bias();
     GUEST_ORIG(T_XModelGetLodForDist)(ctx, base);
 }

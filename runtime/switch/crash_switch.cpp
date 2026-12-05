@@ -3,6 +3,7 @@
 #include "../crash.h"
 #include "horizon.h"
 #include "home.h"
+#include "core3_switch.h"
 #if defined(__SWITCH2__)
 extern "C" {
 #include <switch2/memory/heap.h>
@@ -728,6 +729,7 @@ void crash::Install()
 void crash::RegisterThread(const char* name)
 {
     report::ThreadStarted(name);
+    core3::ThreadNamed(name);   // a rule of the fourth core's may name it (core3_switch.h)
     std::lock_guard g(g_threadsLock);
     t_name = g_names.emplace_back(name).c_str();
     g_handles.push_back({ t_name, threadGetCurHandle() });
@@ -752,6 +754,7 @@ void crash::UnregisterThread() { report::ThreadEnded(); }
 void horizon::ThreadNamed(const char* name)
 {
     if (!t_name || !name || !name[0]) return;
+    core3::ThreadNamed(name);
     std::lock_guard g(g_threadsLock);
     const Handle self = threadGetCurHandle();
     const char* both = g_names.emplace_back(std::string(name) + ", " + t_name).c_str();

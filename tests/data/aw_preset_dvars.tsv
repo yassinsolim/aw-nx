@@ -1,0 +1,38 @@
+# How Advanced Warfare registers each dvar graphics_preset.h names: tools/aw_dvar_atlas.py, read from the
+# recompiled sources and decrypted images of the three executables. absent: the name is not in the image;
+# unread: it is, and no registration was decoded; otherwise kind:flags:default:min:max, ? where the
+# registration does not give it as a literal.
+# dvar	campaign	disc	update
+r_zfar	float:0x4:?:0:?	float:0x4:0:0:3.40282e+38	float:0x4:0:0:3.40282e+38
+sm_spotEnable	bool:0x44:1:?:?	bool:0x44:1:?:?	bool:0x44:1:?:?
+r_dynamicSpotLightShadows	bool:0x44:1:?:?	bool:0x44:1:?:?	bool:0x44:1:?:?
+sm_maxLightsWithShadows	int:0x0:4:0:4	int:0x0:4:0:4	int:0x0:4:0:4
+r_dlightLimit	int:0x40:4:0:4	int:0x40:4:0:4	int:0x40:4:0:4
+r_dof_enable	bool:0x0:1:?:?	bool:0x0:1:?:?	bool:0x44:1:?:?
+r_dof_physical_enable	bool:?:1:?:?	bool:0x8C:1:?:?	bool:0x8C:1:?:?
+r_glow_allowed	bool:0x0:0:?:?	bool:0x0:0:?:?	bool:0x0:0:?:?
+r_veil	bool:?:0:?:?	bool:0x10:0:?:?	bool:0x10:0:?:?
+r_chromaticAberration	int:0x44:0:0:2	int:0x44:0:0:2	int:0x44:0:0:2
+r_distortion	bool:0x0:1:?:?	bool:0x0:1:?:?	bool:0x4:1:?:?
+r_postfx_enable	bool:0x4:1:?:?	bool:0x4:1:?:?	bool:0x4:1:?:?
+fx_drawClouds	bool:0x4:1:?:?	bool:0x4:1:?:?	bool:0x4:1:?:?
+fx_marks	bool:0x0:1:?:?	bool:0x0:1:?:?	bool:0x0:1:?:?
+fx_marks_ents	bool:0x0:1:?:?	bool:0x0:1:?:?	bool:0x0:1:?:?
+fx_marks_smodels	bool:0x0:1:?:?	bool:0x0:1:?:?	bool:0x0:1:?:?
+r_texFilterMipBias	float:0x4:0:?:15.99	float:0x4:0:-16:15.99	float:0x4:0:-16:15.99
+ragdoll_max_simulating	int:0x0:20:0:40	int:0x0:20:0:40	int:0x0:20:0:40
+ragdoll_mp_limit	absent	int:0x0:20:0:40	int:0x0:20:0:40
+cg_brass	bool:0x0:1:?:?	bool:0x0:1:?:?	bool:0x0:1:?:?
+ai_corpseCount	int:0xC0:16:0:16	absent	absent
+ai_corpseLimit	int:0x80:16:0:16	absent	absent
+sm_enable	bool:0x0:1:?:?	bool:0x0:1:?:?	bool:0x0:1:?:?
+sv_running	bool:0x2000:0:?:?	bool:0x2000:0:?:?	bool:0x2000:0:?:?
+r_flame_allowed	absent	absent	absent
+r_waterSheetingFX_allowed	absent	absent	absent
+fx_marks_draw	absent	absent	absent
+fx_marks_range	absent	absent	absent
+sm_maxLights	absent	absent	absent
+dynEnt_spawnedLimit	absent	absent	absent
+r_lodScaleRigid	absent	absent	absent
+r_lodScaleSkinned	absent	absent	absent
+sv_cheats	absent	absent	absent

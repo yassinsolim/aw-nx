@@ -22,6 +22,7 @@
 #include "guest.h"
 #include "diagnostics.h"
 #include "log.h"
+#include "log_line.h"
 #include "watchpoint.h"
 #include "gpu/gpu.h"
 #include "gpu/vulkan/texture_cache.h"
@@ -30,6 +31,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -85,6 +87,41 @@ namespace
     uint64_t g_atDraw = 0, g_atFrameEnd = 0, g_otherShader = 0;   // GPU thread only
     uint64_t g_laterPieces = 0, g_piecesBeforeAnother = 0;        // GPU thread only
     std::atomic<uint64_t> g_immediate{ 0 };
+
+    // The pool's moves in the last ten seconds, said from the moves themselves (a hundred a second and
+    // more in play), as the `io:` lines say what the title read in the same ten (kernel/read_pace.h):
+    // the two beside each other tell whether the streaming is bound by its reads or by the pool's own
+    // work. Report only.
+    [[maybe_unused]] void Interval()
+    {
+        if constexpr (!diag::kOn) return;
+        static std::atomic<uint64_t> calls{ 0 };
+        if ((calls.fetch_add(1, std::memory_order_relaxed) & 63) != 0) return;
+        const uint64_t now = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch()).count());
+        static std::mutex lock;
+        char text[320];
+        {
+            std::lock_guard held(lock);
+            static uint64_t last = now, lastAsked = 0, lastBytes = 0, lastImmediate = 0;
+            if (now - last < 10'000'000'000ull) return;
+            const uint64_t asked = g_asked.load(std::memory_order_relaxed), bytes = g_bytes.load(std::memory_order_relaxed),
+                           immediate = g_immediate.load(std::memory_order_relaxed);
+            const double seconds = double(now - last) / 1e9;
+            const uint64_t blocks = asked - lastAsked, moved = bytes - lastBytes;
+            std::snprintf(text, sizeof text,
+                          "image pool: %.1f s: %llu blocks moved (%.0f a second), %.1f MB (%.1f MB a second), %.0f KB a block;"
+                          " %llu with nothing consuming the stream",
+                          seconds, (unsigned long long)blocks, double(blocks) / seconds, double(moved) / 1048576.0,
+                          double(moved) / 1048576.0 / seconds, blocks ? double(moved) / 1024.0 / double(blocks) : 0.0,
+                          (unsigned long long)(immediate - lastImmediate));
+            last = now;
+            lastAsked = asked;
+            lastBytes = bytes;
+            lastImmediate = immediate;
+        }
+        mw2log::Periodic(text);
+    }
 
     // `inStream` when the copy is made where the command stream makes it, on
     // the thread that parses the stream: the renderer then orders it against
@@ -204,6 +241,7 @@ GUEST_HOOK(T_Image_FlushMove)
     if (!wanted) return;
     g_asked.fetch_add(1, std::memory_order_relaxed);
     g_bytes.fetch_add(size, std::memory_order_relaxed);
+    Interval();
     if (atItsDraw) return;
     // Nothing is consuming the command stream to order the copy against.
     g_immediate++;
