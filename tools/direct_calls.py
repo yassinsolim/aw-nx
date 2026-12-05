@@ -27,9 +27,10 @@ the calls and the aliases as generated, for a build that asks for that alone.
 
 Which functions the runtime names: every recompiled function whose name is an identifier in the runtime's
 sources, or whose address (sub_82450EF8: 82450EF8) stands there as a hexadecimal number, with or without 0x, in
-any case. That is how the runtime writes them (runtime/title.h: "#define T_Com_Error 82450EF8", pasted onto sub_
-by GUEST_HOOK, GUEST_FUNC and GUEST_ORIG), and it takes in the hooks built from pieces (a macro that passes its
-argument on to GUEST_HOOK) and the ones behind a build option or another title's block without reading the
+any case. That is how the runtime writes them (runtime/title.h: "#define T_Com_Error 82450EF8", or a file's own
+"#define WALK_AT 8227E5A0" in runtime/worker_walk.cpp, pasted onto sub_ by GUEST_HOOK, GUEST_FUNC and GUEST_ORIG),
+and it takes in the hooks built from pieces (a macro that passes its argument on to GUEST_HOOK) and the ones
+behind a build option or another title's block without reading the
 preprocessor's mind. It names too many (a function the runtime only calls, an address another title's block
 happens to share, a constant): those lose their inlining and nothing else. Comments do not count, since they
 cite addresses freely. The sources read are runtime/, launcher/ and switch/ (C, C++ and assembly with their

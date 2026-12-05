@@ -9,9 +9,10 @@ Five things, the first three and the fifth's rewrite on any machine and without 
      run writes nothing, a use the tool does not know stops it, a file gone from the tree goes from the copy.
   2. The repository's hooks are the kind the tool reads. A hook is missed only if its function's address never
      stands in the sources as a token, and these fail when that could be: every address runtime/title.h gives a
-     function is a bare eight-digit number the tool's reading keeps; whatever pastes a name onto sub_ takes a
-     T_ entry by name, in title.h's own macros or one passing its argument on; nothing defines a guest
-     function by another road; every folder switch/CMakeLists.txt compiles is one the tool reads.
+     function is a bare eight-digit number the tool's reading keeps; whatever pastes a name onto sub_ takes
+     such a number, or by name a macro that is one wherever it is defined (a T_ entry, or a file's own:
+     "#define WALK_AT 8227E5A0"), in title.h's own macros or one passing its argument on; nothing defines a
+     guest function by another road; every folder switch/CMakeLists.txt compiles is one the tool reads.
   3. That check bites: a made repository with a hook written each wrong way is refused.
   4. With a C++ compiler for ELF (Linux): the copies compile and link, a hooked function is reached by the hook
      from its direct callers' side and through the table, and a hook the tool was not told of DOES NOT LINK
@@ -227,6 +228,30 @@ def hook_grammar(root):
             elif value.upper() not in addresses:
                 problems.append(f"{title_h}:{number}: the tool's reading does not keep {name}'s address {value}")
 
+    # What every macro without parameters is defined as, wherever: a hook takes its function's address by the
+    # name of one (title.h's T_ entries; a file's own, as runtime/worker_walk.cpp's WALK_AT, one a title's block).
+    macros = {}
+    for path, lines in files.items():
+        for number, line in lines:
+            match = re.match(r"\s*#\s*define\s+(\w+)\s+(.*\S)?\s*$", line)
+            if match:
+                macros.setdefault(match.group(1), []).append((path, number, (match.group(2) or "").strip()))
+
+    def not_an_address(name):
+        """Why pasting this onto sub_ could name a function the tool's reading does not keep; None if it cannot."""
+        definitions = macros.get(name)
+        if not definitions and re.fullmatch(r"[0-9A-Fa-f]{8}", name):
+            definitions = [(None, 0, name)]          # the number itself
+        if not definitions:
+            return f"{name} is no macro of the sources the tool reads"
+        for path, number, value in definitions:
+            place = f" at {os.path.relpath(path, root)}:{number}" if path else ""
+            if not re.fullmatch(r"[0-9A-Fa-f]{8}", value):
+                return f"{name} is '{value}'{place}, not a function's bare eight-digit address"
+            if value.upper() not in addresses:
+                return f"the tool's reading does not keep {name}'s address {value}{place}"
+        return None
+
     # The macros that pass an argument on to one that pastes it, to a fixed point.
     pasters = {name: 0 for name in PASTERS}          # macro -> which argument is the entry's name
     grown = True
@@ -261,12 +286,9 @@ def hook_grammar(root):
                     argument = arguments[position] if position < len(arguments) else ""
                     if is_define and is_define.group(1) in pasters:
                         continue          # the macro's own parameter, checked where the macro is used
-                    if not re.fullmatch(r"T_\w+", argument):
-                        problems.append(f"{where}: {macro}({argument}) does not name a title.h entry")
-                    elif argument not in entries:
-                        problems.append(f"{where}: {macro}({argument}): title.h has no {argument}")
-                    elif argument not in function_entries:
-                        problems.append(f"{where}: {macro}({argument}): {argument} is not a function's address")
+                    reason = not_an_address(argument)
+                    if reason:
+                        problems.append(f"{where}: {macro}({argument}): {reason}")
             # A guest function defined any other way: an import (__imp__Name), or a name written out, which the
             # tool keeps as an identifier.
             for definer in DEFINERS:
@@ -327,6 +349,16 @@ def the_check_bites(folder):
         ("runtime/a.cpp", "PPC_FUNC(MakeName(1)) { }\n", 1),
         ("runtime/title.h", TITLE_H.replace("#define T_Doubler 82000030 ", "#define T_Doubler MW2_CAT(8200, 0030) "), 1),
         ("runtime/title.h", TITLE_H + "#if X\n#undef T_Doubler\n#define T_Doubler (0x82000030)\n#endif\n", 1),
+        # A file's own macro for the address (perf-0.4.0-parity's hooks of 5 December 2026 are written so), and
+        # the number itself: both stand in the sources as the token the tool reads.
+        ("runtime/a.cpp", "#define LOCAL_AT 82000040\nGUEST_HOOK(LOCAL_AT) { }\n", 0),
+        ("runtime/a.cpp", "#if X\n#define LOCAL_AT 82000040\n#else\n#define LOCAL_AT 82000020\n#endif\n"
+                          "GUEST_HOOK(LOCAL_AT) { }\nvoid f() { GUEST_ORIG(LOCAL_AT)(ctx, base); }\n", 0),
+        ("runtime/a.cpp", "GUEST_HOOK(82000040) { }\n", 0),
+        ("runtime/a.cpp", "#define LOCAL_AT 0x82000040\nGUEST_HOOK(LOCAL_AT) { }\n", 1),
+        ("runtime/a.cpp", "#if X\n#define LOCAL_AT 82000040\n#else\n#define LOCAL_AT MW2_CAT(8200, 0020)\n#endif\n"
+                          "GUEST_HOOK(LOCAL_AT) { }\n", 1),
+        ("runtime/a.cpp", "#define LOCAL_AT\nGUEST_HOOK(LOCAL_AT) { }\n", 1),
     )
     for index, (name, text, expected) in enumerate(cases):
         root = make_root(os.path.join(folder, f"bite{index}"))
@@ -338,6 +370,15 @@ def the_check_bites(folder):
     write(os.path.join(root, "switch", "CMakeLists.txt"),
           'file(GLOB S "${ROOT}/runtime/*.cpp")\nlist(APPEND S "${ROOT}/newcode/hooks.cpp")\n')
     check(compiled_folders(root) == {"runtime", "newcode"}, "a new source folder in the build file is seen")
+    # And the tool's own reading of such a hook: the function of each title's block keeps its weak name.
+    root = make_root(os.path.join(folder, "local"))
+    write(os.path.join(root, "runtime", "a.cpp"),
+          "#if X\n#define LOCAL_AT 82000040\n#else\n#define LOCAL_AT 82000020\n#endif\nGUEST_HOOK(LOCAL_AT) { }\n")
+    identifiers, addresses = direct_calls.named_tokens(root)
+    named = [name for name in ("sub_82000010", "sub_82000020", "sub_82000030", "sub_82000040")
+             if direct_calls.is_named(name, identifiers, addresses)]
+    check(named == ["sub_82000020", "sub_82000030", "sub_82000040"],
+          f"a hook by a file's own macro keeps its function weak in each title's block: {named}")
 
 
 # ---- 4. compiled and linked ----------------------------------------------------
