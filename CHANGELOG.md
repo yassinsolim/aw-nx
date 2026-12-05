@@ -7,6 +7,27 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **The fastfile stream decoder, written for the host and checked against the
+  title's own (`MW2_NATIVE_LZX`, off by default)**. The XDK's LZX decoder is
+  5.9 % of the Database thread's samples in a match with six bots on Ascend,
+  and most of a level's load. Advanced Warfare has the same function in
+  all three executables (`sub_82152CC8` in the update's multiplayer,
+  `sub_82147A48`, `sub_8264C168`), instruction for instruction, and
+  `runtime/native_lzx.h` is Black Ops II's port's decoder
+  (AlvaroEPena/bo2-360-nx, GPL-3.0, [THIRD_PARTY.md](THIRD_PARTY.md))
+  adapted to it, whose measurement there was 1.9 times the recompiled
+  function a call. `runtime/native_check.h` is the checked phase later
+  natives reuse: `verify` makes every call with the title's own and holds it
+  against the native one (every byte written, r3, the callee-saved registers,
+  the state) and says `N calls held against the title's own, 0 differed`;
+  `on` makes the calls natively, holds one in 1,024 and switches the native
+  one off at the first difference; `MW2_NATIVE_LZX_TURN=<frames>` takes turns
+  inside one run. An `lzx:` line every ten seconds says the calls and the
+  time a call and a MB take each way. Tested against the title's own
+  recompiled function in all three trees (4,000 random states and 60 made
+  streams each: 0 differed) and against streams made by an encoder in the
+  test; the console's runs are in `CONSOLE-AB.md`.
+
 - **Frame rate at the console's own clocks: what a frame waits for, and what
   was cut**. What a match with six bots waits for
   depends on its map. Retreat waits for the graphics chip in four of its

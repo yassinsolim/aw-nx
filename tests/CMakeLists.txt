@@ -231,6 +231,23 @@ if(Threads_FOUND)
 endif()
 add_test(NAME read-pace COMMAND read-pace-test)
 
+# ---- the checked phase of a native routine, and the stream decoder made with it ----
+# native_check's rules on a toy routine (verify, on, a turn, the switch's words, the
+# lines) and the decoder of runtime/native_lzx.h against streams made here -- an
+# encoder for a random complete prefix code, literals and matches by slot -- and
+# what a call of it may write. Where the recompiled tree is, the root's
+# native_lzx_oracle_* checks run the title's own function against it.
+add_executable(native-lzx-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/native_lzx_test.cpp")
+target_include_directories(native-lzx-test PRIVATE "${MW2_RUNTIME}")
+if(Threads_FOUND)
+    target_link_libraries(native-lzx-test PRIVATE Threads::Threads)
+endif()
+if(WIN32)
+    target_link_options(native-lzx-test PRIVATE -static)
+endif()
+add_test(NAME native-lzx COMMAND native-lzx-test)
+
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
