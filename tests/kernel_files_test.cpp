@@ -9,7 +9,9 @@
 #include "runtime/kernel/volume.h"
 #include "runtime/install/crypto.h"
 #include "runtime/movie_trace.h"
+#include "runtime/kernel/read_pace.h"
 
+#include <chrono>
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -48,6 +50,15 @@ bool movies::On() { return false; }
 double movies::Clock() { return 0.0; }
 void movies::Read(const char*, uint32_t, long long, double) {}
 #endif
+
+// What the file layer tells the renderer, the write watch and the report: none is here.
+namespace vk::renderer { void LevelLoading() {} }
+namespace gpu
+{
+    uint64_t FrameCount() { return 0; }
+    namespace watch { void Wrote(uint32_t, uint32_t) {} }
+}
+namespace report { void Variant(const char*) {} }
 
 using namespace kernel;
 
@@ -205,6 +216,7 @@ int main()
     const std::string data = Pattern(1000);
     { std::ofstream(g_discRoot / "Zone" / "Sub" / "Data.bin", std::ios::binary) << data; }
     { std::ofstream(g_discRoot / "empty.bin", std::ios::binary); }
+    { std::ofstream(g_discRoot / "imagefile9.pak", std::ios::binary) << Pattern(4096); }
     { std::ofstream(base / "outside.txt") << "outside the disc"; }
 
     // ---- paths: case, separators, devices ------------------------------------
@@ -296,6 +308,42 @@ int main()
         CloseHandle(e.handle);
 
         assert(Read(0xDEADBEEF, 4).status == X_STATUS_INVALID_PARAMETER);
+    }
+
+    // ---- the reads are counted, by kind and by range (kernel/read_pace.h) --------
+    {
+        Opened p = Create("D:\\imagefile9.pak", GENERIC_READ, FILE_OPEN);
+        assert(p.status == X_STATUS_SUCCESS);
+        const std::string pack = Pattern(4096);
+        assert(Read(p.handle, 1024, 0).information == 1024 && Bytes(1024) == pack.substr(0, 1024));
+        assert(Read(p.handle, 1024, 0).information == 1024);        // the same range again
+        assert(Read(p.handle, 1024).information == 1024 && Bytes(1024) == pack.substr(1024, 1024));   // no offset: from 1024, new
+        assert(Read(p.handle, 2048, 512).information == 2048);      // 512..2560: 1536 of it read before
+        CloseHandle(p.handle);
+        const readpace::Counts image = readpace::Totals().kind[size_t(readpace::Kind::kImage)];
+        assert(image.reads == 4 && image.bytes == 5120);
+        assert(image.again == 1024 + 1536 && image.readsAgain == 1 && image.sequential == 1);
+        assert(image.nanoseconds > 0);
+        const readpace::Window window = readpace::Totals();
+        assert(!window.threads.empty());
+
+        // Held to a rate: a level asked for, a re-read of the pack at 40 KB a second takes 100 ms of the disc.
+        readpace::Settings pace;
+        pace.megabytes = 0.04;
+        pace.afterSeconds = 0;
+        readpace::Configure(pace);
+        Open("D:\\mp_paced_load.ff");
+        p = Create("D:\\imagefile9.pak", GENERIC_READ, FILE_OPEN);
+        const auto began = std::chrono::steady_clock::now();
+        assert(Read(p.handle, 4096, 0).information == 4096);        // the first read of the level: new
+        assert(Read(p.handle, 4096, 0).information == 4096);        // a re-read finds the disc idle
+        assert(Read(p.handle, 4096, 0).information == 4096);        // the next waits for its share
+        assert(Read(p.handle, 4096, 0).information == 4096);
+        const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+        assert(took >= 150 && took < 2000);
+        assert(readpace::Totals().pacing.waits == 3);
+        CloseHandle(p.handle);
+        readpace::Configure(readpace::Settings{});
     }
 
     // ---- the disc is read-only --------------------------------------------------
@@ -692,6 +740,12 @@ int main()
         }
         close(held);
         assert(Slurp(imageFile) == image);
+    }
+
+    // The zones read out of the package and the disc image were counted by kind, with the host's other files.
+    {
+        const readpace::Window total = readpace::Totals();
+        assert(total.kind[size_t(readpace::Kind::kZone)].reads >= 2);
     }
 
     fs::remove_all(base);

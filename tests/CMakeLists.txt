@@ -262,6 +262,40 @@ target_compile_definitions(nvk-switch-test PRIVATE
     AW_NX_PATCH="${CMAKE_CURRENT_SOURCE_DIR}/../switch/patches/mesa-mw2nx.patch")
 add_test(NAME nvk-switch COMMAND nvk-switch-test)
 
+# ---- the title's reads, and the image packs' re-reads paced ----------------
+# What the reads of a run come to by kind of file and by thread, how much of
+# them was read before (the ranges of a file are checked against a bit a
+# byte), the disc that takes paced reads in turn, the rules that say which
+# read waits (an image pack's re-read, in play, in a paced turn) and the calls
+# the title's read goes through (runtime/kernel/read_pace.h). A console is not
+# needed to say so; what it shows is run 1 and 3 of CONSOLE-AB.md.
+find_package(Threads)
+add_executable(read-pace-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/read_pace_test.cpp"
+    "${MW2_RUNTIME}/kernel/read_pace.cpp")
+target_include_directories(read-pace-test PRIVATE "${MW2_RUNTIME}")
+if(Threads_FOUND)
+    target_link_libraries(read-pace-test PRIVATE Threads::Threads)
+endif()
+add_test(NAME read-pace COMMAND read-pace-test)
+
+# ---- the checked phase of a native routine, and the stream decoder made with it ----
+# native_check's rules on a toy routine (verify, on, a turn, the switch's words, the
+# lines) and the decoder of runtime/native_lzx.h against streams made here -- an
+# encoder for a random complete prefix code, literals and matches by slot -- and
+# what a call of it may write. Where the recompiled tree is, the root's
+# native_lzx_oracle_* checks run the title's own function against it.
+add_executable(native-lzx-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/native_lzx_test.cpp")
+target_include_directories(native-lzx-test PRIVATE "${MW2_RUNTIME}")
+if(Threads_FOUND)
+    target_link_libraries(native-lzx-test PRIVATE Threads::Threads)
+endif()
+if(WIN32)
+    target_link_options(native-lzx-test PRIVATE -static)
+endif()
+add_test(NAME native-lzx COMMAND native-lzx-test)
+
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
@@ -285,4 +319,5 @@ if(WIN32)
     target_link_options(warmup-floor-test PRIVATE -static)
     target_link_options(warmup-list-test PRIVATE -static)
     target_link_options(nvk-switch-test PRIVATE -static)
+    target_link_options(read-pace-test PRIVATE -static)
 endif()

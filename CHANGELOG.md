@@ -7,6 +7,27 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **The fastfile stream decoder, written for the host and checked against the
+  title's own (`MW2_NATIVE_LZX`, off by default)**. The XDK's LZX decoder is
+  5.9 % of the Database thread's samples in a match with six bots on Ascend,
+  and most of a level's load. Advanced Warfare has the same function in
+  all three executables (`sub_82152CC8` in the update's multiplayer,
+  `sub_82147A48`, `sub_8264C168`), instruction for instruction, and
+  `runtime/native_lzx.h` is Black Ops II's port's decoder
+  (AlvaroEPena/bo2-360-nx, GPL-3.0, [THIRD_PARTY.md](THIRD_PARTY.md))
+  adapted to it, whose measurement there was 1.9 times the recompiled
+  function a call. `runtime/native_check.h` is the checked phase later
+  natives reuse: `verify` makes every call with the title's own and holds it
+  against the native one (every byte written, r3, the callee-saved registers,
+  the state) and says `N calls held against the title's own, 0 differed`;
+  `on` makes the calls natively, holds one in 1,024 and switches the native
+  one off at the first difference; `MW2_NATIVE_LZX_TURN=<frames>` takes turns
+  inside one run. An `lzx:` line every ten seconds says the calls and the
+  time a call and a MB take each way. Tested against the title's own
+  recompiled function in all three trees (4,000 random states and 60 made
+  streams each: 0 differed) and against streams made by an encoder in the
+  test; the console's runs are in `CONSOLE-AB.md`.
+
 - **Frame rate at the console's own clocks: what a frame waits for, and what
   was cut**. What a match with six bots waits for
   depends on its map. Retreat waits for the graphics chip in four of its
@@ -163,6 +184,24 @@ port's changes, which this fork shares its runtime with, are in
   (`runtime/switch/clock_choice.h`'s `Stale`; the sequence is in
   `tests/clock_choice_test.cpp`). Shown by that test on a PC; no console has
   run it.
+
+- **What the title reads, counted, and the image packs' re-reads paced like a
+  disc** (`runtime/kernel/read_pace.*`). The log now says every ten seconds
+  and at the end what the title read, by kind of file (the image packs, the
+  other packs, the fastfiles, the movies) and by thread: reads, MB, how much of
+  it was read before in the run, the time in the reads (`io:` lines), with the
+  image pool's moves of the same ten seconds beside them (`image pool:`). That
+  settles what the 4 December runs could not tell: whether the streaming is
+  bound by its reads or by the pool's own work (on one map the pool moved
+  85,005 blocks in 292 s, and the Database thread's top three functions were
+  the pool's allocator search, the fastfile decoder and a memmove).
+  `MW2_READ_PACE=<MB/s>` holds the image packs' re-reads to a rate, as Black
+  Ops II's port for the Switch does for its `.ipak` files (4 MB a second in a
+  match, where its game read 6.4: 4.3 % more frames in its own A/B on a
+  console; the design is AlvaroEPena/bo2-360-nx's, GPL-3.0): a first read, a
+  level's load and every other file go at the card's speed. Off unless set, and
+  no console has run it; `MW2_READ_PACE_TURN=<frames>` has paced and not paced
+  take turns inside one match ([docs/switches.md](docs/switches.md)).
 
 ## 0.3.1
 
