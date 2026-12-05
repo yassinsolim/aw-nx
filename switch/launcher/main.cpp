@@ -10,6 +10,7 @@
 #include "disc.h"
 #include "report.h"
 #include "../../runtime/switch/home.h"
+#include "../../runtime/graphics_preset.h"
 #include "third_party/qrcodegen/qrcodegen.h"
 
 #include <dirent.h>
@@ -379,6 +380,11 @@ namespace
         {
             std::vector<Choice> bots{ { "0", "None" } };
             for (int n = 1; n <= 11; n++) bots.push_back({ std::to_string(n), std::to_string(n) });
+            // Best first; the words are MW2_PRESET's (runtime/graphics_preset.h has every level's table).
+            std::vector<Choice> levels{ { "", "Default: as before" } };
+            for (int l = graphics_preset::kLevels - 1; l >= 0; l--)
+                levels.push_back({ graphics_preset::Info(graphics_preset::Level(l)).key,
+                                   graphics_preset::Info(graphics_preset::Level(l)).label });
             settings = {
                 { "MW2_NAME", "Player name",
                   "The name other players see, and your profile's. Up to 15 letters; the console's user name until "
@@ -447,6 +453,10 @@ namespace
                   "The frames shown in the last second, the longest of them and a graph of the last hundred, at "
                   "the top left of the screen: what a performance report needs.",
                   { { "", "Off" }, { "1", "On" } }, "" },
+                // The graphics levels. The text under the list is the chosen
+                // level's own (Help): what a level costs the picture is what
+                // is being chosen, so it is said where it is chosen.
+                { "MW2_PRESET", "Graphics level", "", levels, "" },
 #if !defined(__SWITCH2__)
                 // The Switch 2 has a fixed resolution, no dynamic one, and keeps
                 // the system's clocks (runtime/switch/system_switch.cpp): neither
@@ -496,6 +506,27 @@ namespace
             for (Setting& s : settings)
                 if (std::strcmp(s.key, key) == 0) return &s;
             return nullptr;
+        }
+
+        // The text under the list: a setting's own, and for the graphics level
+        // what the chosen level takes out of the picture, from the table the
+        // game reads. In multiplayer with Online or LAN the cuts that change
+        // what a player sees of another are held back, which is said too.
+        std::string Help(const Setting& s) const
+        {
+            if (std::strcmp(s.key, "MW2_PRESET") != 0) return s.help;
+            graphics_preset::Level level = graphics_preset::Level::High;
+            bool named = false;
+            graphics_preset::Parse(Value(s).c_str(), level, named);
+            std::string text = named ? std::string(graphics_preset::Info(level).loses)
+                                     : "Default: the port as it has been. The Graphics row below sets the scene's size, "
+                                       "the sun's shadows and the distant models, and depth of field, glow, lens veil "
+                                       "and distortion are left out.";
+            if (env.Get("MW2_NETWORK", "server") != "none")
+                text += " In multiplayer, Online or on a LAN, what changes how another player is seen (draw distance, "
+                        "shadows, dynamic lights, screen effects) is held back; model and texture detail, marks, "
+                        "bodies and clouds still change.";
+            return text;
         }
 
         std::string Value(const Setting& s) const { return env.Get(s.key, s.fallback); }
@@ -970,7 +1001,7 @@ namespace
                 line.resize(kWidth - 6, ' ');
                 Print(row, 3, i == setting ? kSelected : kNormal, line);
             }
-            const int used = Wrapped(row + 1, 5, kWidth - 10, kNormal, settings[setting].help);
+            const int used = Wrapped(row + 1, 5, kWidth - 10, kNormal, Help(settings[setting]));
             Wrapped(row + 2 + used, 5, kWidth - 10, kDim, "Saved in sdmc:/aw-nx/.env; the game reads them when it starts.");
             DrawFooter(settings[setting].choices.empty() ? "A Type    Up/Down Choose    B Back"
                                                          : "A/Right Next    Left Previous    Up/Down Choose    B Back");

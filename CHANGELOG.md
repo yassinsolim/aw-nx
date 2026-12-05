@@ -7,6 +7,21 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **Graphics levels: `MW2_PRESET` (Advanced Warfare, all three executables)**.
+  High (the Xbox 360's own settings), Medium, Low, Very low and Lowest, each a
+  table in `runtime/graphics_preset.h` with what a player loses beside it, a
+  Graphics level row in the launcher, and `MW2_PRESET_TURN` to run the five in
+  turn inside one match for a measurement. The dvars are asked for through the
+  title's console, read back, and logged one line each (`asked 1200, reads
+  1200`, or `REFUSED`); the cheat flag is lifted only for the preset's own
+  write and put back. No level raises a setting above High, and a draw
+  distance is never set beyond the map's. In a multiplayer program on a
+  network the cuts that change what a player sees of another are held back
+  (`MW2_PRESET_ONLINE=1` lifts it). Unset, the port is as it was. Not yet run
+  on a console: the levels and their dvars are checked against the three
+  executables' registrations (`tools/aw_dvar_atlas.py`, `tests/graphics_preset_test.cpp`).
+  The levels and most of their numbers are bo2-360-nx's (AlvaroEPena/bo2-360-nx,
+  GPL-3.0; THIRD_PARTY.md).
 - **Frame rate at the console's own clocks: what a frame waits for, and what
   was cut**. What a match with six bots waits for
   depends on its map. Retreat waits for the graphics chip in four of its

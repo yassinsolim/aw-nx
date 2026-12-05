@@ -214,6 +214,24 @@ add_executable(stale-disconnect-test
 target_include_directories(stale-disconnect-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME stale-disconnect COMMAND stale-disconnect-test)
 
+# ---- the graphics levels ------------------------------------------------------
+# runtime/graphics_preset.h's tables against what Advanced Warfare's three
+# executables register (tests/data/aw_preset_dvars.tsv, made by
+# tools/aw_dvar_atlas.py): every dvar a level writes exists with the type and
+# the cheat flag the table says, no level raises a setting above High or asks
+# outside a domain. And the engine (graphics_preset.cpp) driven by a fake
+# title: each dvar asked and read back, the cheat flag lifted for the preset's
+# own write alone and put back, a dvar that will not take reported and none
+# skipped without a line, the fairness rule, the turn.
+add_executable(graphics-preset-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/graphics_preset_test.cpp"
+    "${MW2_RUNTIME}/graphics_preset.cpp")
+target_include_directories(graphics-preset-test PRIVATE "${MW2_RUNTIME}")
+target_compile_definitions(graphics-preset-test PRIVATE
+    GRAPHICS_PRESET_TEST=1
+    PRESET_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data/aw_preset_dvars.tsv")
+add_test(NAME graphics-preset COMMAND graphics-preset-test)
+
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
@@ -234,4 +252,5 @@ if(WIN32)
     target_link_options(clock-choice-test PRIVATE -static)
     target_link_options(heap-zone-test PRIVATE -static)
     target_link_options(stale-disconnect-test PRIVATE -static)
+    target_link_options(graphics-preset-test PRIVATE -static)
 endif()
