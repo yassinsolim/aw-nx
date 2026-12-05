@@ -88,8 +88,10 @@ if(BUILD_TESTING)
         add_test(NAME ppc_extra_instructions_test COMMAND ppc_extra_instructions_test)
         # The decoder of runtime/native_lzx.h against the title's own function, recompiled: cut from the shard of
         # each tree that is here (the trees are made from the disc and are in no repository) into a check of its
-        # own, with the title's addresses in its names. Nothing is built where no tree is.
-        function(mw2_lzx_oracle tree shard address constant)
+        # own, with the title's addresses in its names. Nothing is built where no tree is. MW2_AW_IMAGE_DIR names
+        # a folder with the three executables' images (tu0/default.pe, tu0/default_mp.pe, tu17/default_mp.pe).
+        set(MW2_AW_IMAGE_DIR "" CACHE PATH "Advanced Warfare's executables as images, for the native LZX check")
+        function(mw2_lzx_oracle tree shard address constant image)
             set(shard_file "${CMAKE_SOURCE_DIR}/${tree}/${shard}")
             if(NOT EXISTS "${shard_file}")
                 return()
@@ -108,10 +110,17 @@ if(BUILD_TESTING)
             string(SUBSTRING "${tail}" 0 ${length} slice)
             set(dir "${CMAKE_BINARY_DIR}/lzx_oracle_${address}")
             file(WRITE "${dir}/native_lzx_oracle.inc" "${slice}")
+            # With the executable's own image (memory layout, tools/xexdump.py's output) the test reads the function's
+            # constant from it and asserts it; without, it uses the bytes recorded in the test.
+            set(image_define "")
+            if(MW2_AW_IMAGE_DIR AND EXISTS "${MW2_AW_IMAGE_DIR}/${image}")
+                set(image_define "MW2_LZX_ORACLE_IMAGE=\"${MW2_AW_IMAGE_DIR}/${image}\"")
+            endif()
             set(name native_lzx_oracle_${address})
             add_executable(${name} tests/native_lzx_test.cpp)
             target_compile_definitions(${name} PRIVATE AW_TITLE=1 PPC_CONFIG_H_INCLUDED=1 MW2_LZX_ORACLE=1 PPC_GB=base
-                                       MW2_LZX_ORACLE_IMPL=__imp__sub_${address} MW2_LZX_ORACLE_CONSTANT=${constant})
+                                       MW2_LZX_ORACLE_IMPL=__imp__sub_${address} MW2_LZX_ORACLE_CONSTANT=${constant}
+                                       MW2_LZX_ORACLE_FUNCTION_AT=0x${address} ${image_define})
             target_include_directories(${name} PRIVATE "${dir}" "${CMAKE_SOURCE_DIR}/runtime"
                 "${CMAKE_SOURCE_DIR}/XenonRecomp/XenonUtils" "${CMAKE_SOURCE_DIR}/XenonRecomp/thirdparty/simde")
             if(Threads_FOUND)
@@ -123,9 +132,9 @@ if(BUILD_TESTING)
             add_test(NAME ${name} COMMAND ${name})
             set_tests_properties(${name} PROPERTIES TIMEOUT 300)
         endfunction()
-        mw2_lzx_oracle(ppc_aw_mp_tu17 ppc_recomp.9.cpp 82152CC8 0x82001F60)
-        mw2_lzx_oracle(ppc_aw_mp ppc_recomp.10.cpp 82147A48 0x82001F70)
-        mw2_lzx_oracle(ppc_aw ppc_recomp.177.cpp 8264C168 0x8204F550)
+        mw2_lzx_oracle(ppc_aw_mp_tu17 ppc_recomp.9.cpp 82152CC8 0x82001F60 tu17/default_mp.pe)
+        mw2_lzx_oracle(ppc_aw_mp ppc_recomp.10.cpp 82147A48 0x82001F70 tu0/default_mp.pe)
+        mw2_lzx_oracle(ppc_aw ppc_recomp.177.cpp 8264C168 0x8204F550 tu0/default.pe)
     endif()
 endif()
 # Stop before title selection, generated PPC sources and dependency downloads.

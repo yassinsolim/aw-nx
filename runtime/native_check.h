@@ -196,7 +196,7 @@ namespace native_check
         inline thread_local int g_inside = 0;
     }
 
-    // The end of the run, from the file layer's report (kernel/files.cpp): every routine's totals.
+    // The end of the run, from main.cpp's ReportAll beside the other reports: every routine's totals.
     inline void ReportAll()
     {
         std::vector<std::function<void()>> all;

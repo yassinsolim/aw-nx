@@ -16,7 +16,6 @@
 #include "volume.h"
 #include "read_pace.h"
 #include "../crash.h"
-#include "../native_check.h"
 #include "../guest.h"
 #include "../gpu/gpu.h"
 #include "../gpu/memory_watch.h"
@@ -618,10 +617,6 @@ void kernel::UnmountDevice(const std::string& name)
 void kernel::ReportMissingFiles()
 {
     if constexpr (!diag::kOn) return;
-    // The end-of-run lines for the title's reads (read_pace.h), written where the run's files are reported.
-    readpace::Report();
-    // The native routines' totals (native_check.h: the `lzx:` lines), the same place.
-    native_check::ReportAll();
     std::lock_guard g(g_missingLock);
     if (g_missing.empty()) return;
     LOGI("files the guest asked for and did not get (%zu distinct):", g_missing.size());

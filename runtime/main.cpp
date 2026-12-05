@@ -9,6 +9,8 @@
 #include "env.h"
 #include "kernel/kernel.h"
 #include "kernel/volume.h"
+#include "kernel/read_pace.h"
+#include "native_check.h"
 #include "gpu/gpu.h"
 #include "gpu/stream.h"
 #include "gpu/vulkan/pipeline.h"
@@ -58,6 +60,8 @@ static void ReportAll()
     if constexpr (!diag::kOn) return;
     kernel::ReportUnimplemented();
     kernel::ReportMissingFiles();
+    readpace::Report();
+    native_check::ReportAll();
     kernel::ReportMemory();
     gpu::Report();
     player::Report();

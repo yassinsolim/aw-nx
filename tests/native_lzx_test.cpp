@@ -756,9 +756,66 @@ namespace
         HighArena(const HighArena&) = delete;
         HighArena& operator=(const HighArena&) = delete;
     };
+
+    // The 16 bytes the title's function loads into v11 at its start (the lis/addi pair at its head gives the address), read from the
+    // executables' images -- tools/xexdump.py's output of default_mp.xex of title update 17, of the disc's default_mp.xex and of its
+    // default.xex, in memory layout (file offset = guest address - 0x82000000, which the first words of the function in each image
+    // confirm) -- at 0x82001F60, 0x82001F70 and 0x8204F550: 0x11 in every byte of all three. The last store of a copy uses it to turn
+    // the `lvsr` of the bytes left less one into the mask of the first of them (17 > 16 - s + i); any other value makes the title's own
+    // function mis-store, which is how the test first found it. With an image given the test reads them again and asserts them.
+    constexpr uint8_t kRealConstant[16] = { 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11 };
+
+#if defined(MW2_LZX_ORACLE_IMAGE)
+    // 16 bytes at guest `address` of a memory-layout image, after checking that `function` begins as the recompiled function does.
+    bool ReadImage(const char* path, uint32_t function, uint32_t address, uint8_t* out, std::string& why)
+    {
+        std::FILE* file = std::fopen(path, "rb");
+        if (!file)
+        {
+            why = std::string("cannot open ") + path;
+            return false;
+        }
+        auto read = [&](uint32_t guest, void* into, size_t bytes) {
+            return std::fseek(file, long(guest - 0x82000000u), SEEK_SET) == 0 && std::fread(into, 1, bytes, file) == bytes;
+        };
+        // mflr r12; bl (the helper that saves the registers); add r28,r4,r5; lwz r14,11016(r3); lwz r29,0(r3); mr r11,r3
+        static const uint8_t expected[24] = { 0x7D, 0x88, 0x02, 0xA6, 0, 0, 0, 0, 0x7F, 0x84, 0x2A, 0x14,
+                                              0x81, 0xC3, 0x2B, 0x08, 0x83, 0xA3, 0x00, 0x00, 0x7C, 0x6B, 0x1B, 0x78 };
+        uint8_t code[24];
+        bool ok = read(function, code, sizeof code);
+        if (!ok) why = "a short read at the function";
+        else if (std::memcmp(code, expected, 4) != 0 || std::memcmp(code + 8, expected + 8, 16) != 0)
+        {
+            why = "the function does not begin as the recompiled one does: another executable";
+            ok = false;
+        }
+        ok = ok && read(address, out, 16);
+        std::fclose(file);
+        if (ok) why = "yes";
+        return ok;
+    }
+#endif
     void FromTheTitle()
     {
         using C = native_lzx::Contract<PPCContext>;
+        uint8_t constant[16];
+        std::memcpy(constant, kRealConstant, sizeof constant);
+#if defined(MW2_LZX_ORACLE_IMAGE)
+        {
+            uint8_t fromImage[16];
+            std::string why;
+            const bool read = ReadImage(MW2_LZX_ORACLE_IMAGE, MW2_LZX_ORACLE_FUNCTION_AT, MW2_LZX_ORACLE_CONSTANT, fromImage, why);
+            Check(read, std::string("the executable's image ") + MW2_LZX_ORACLE_IMAGE + " begins the function as the recompiled one does and has its constant: " + why);
+            if (read)
+            {
+                Check(std::memcmp(fromImage, kRealConstant, sizeof constant) == 0,
+                      "the 16 bytes the function loads from the executable's own image are the ones the test records (0x11 in each)");
+                std::memcpy(constant, fromImage, sizeof constant);
+            }
+        }
+#else
+        std::printf("oracle: no image given (cmake -DMW2_AW_IMAGE_DIR=...): the constant is the one recorded from the executables' images\n");
+#endif
         auto original = [](PPCContext& c, uint8_t* b) { MW2_LZX_ORACLE_IMPL(c, b); };
         int declined = 0, errors = 0, differed = 0;
         const int kIterations = 4000;
@@ -773,7 +830,7 @@ namespace
             HighArena a, b;
             Setup(a.base, s, uint32_t(s.input.size()));
             std::memcpy(b.base, a.base, kArenaBytes);
-            for (uint32_t i = 0; i < 16; i++) a.base[MW2_LZX_ORACLE_CONSTANT + i] = b.base[MW2_LZX_ORACLE_CONSTANT + i] = 17;
+            for (uint32_t i = 0; i < 16; i++) a.base[MW2_LZX_ORACLE_CONSTANT + i] = b.base[MW2_LZX_ORACLE_CONSTANT + i] = constant[i];
             PPCContext ca{}, cb{};
             ca.r3.u64 = kState;
             ca.r5.u64 = target;
@@ -820,9 +877,8 @@ namespace
             Put32(base, kState + 11012, kInput + 2 * (rng() % (words + 1)));
             Put32(base, kState + 11016, kInput + words * 2);
             std::memcpy(b.base, a.base, kArenaBytes);
-            // The 16 bytes the title loads into v11 at its start, from its image: 17 in each, which turns the
-            // `lvsr` of the bytes left less one into the mask of the first of them for the last store (17 > 16 - s + i).
-            for (uint32_t i = 0; i < 16; i++) a.base[MW2_LZX_ORACLE_CONSTANT + i] = b.base[MW2_LZX_ORACLE_CONSTANT + i] = 17;
+            // The 16 bytes the title loads into v11 at its start (see kRealConstant).
+            for (uint32_t i = 0; i < 16; i++) a.base[MW2_LZX_ORACLE_CONSTANT + i] = b.base[MW2_LZX_ORACLE_CONSTANT + i] = constant[i];
 
             PPCContext ca{}, cb{};
             ca.r3.u64 = kState;
