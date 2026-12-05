@@ -249,19 +249,26 @@ plain load compiles only in a function that has its `PPC_GUEST_ENTRY()`.
 
 ### What it is worth
 
-Less than on bo2-360-nx, whose notes give 8% smaller code for a typical
-file. Here the compiler cannot tell two guest addresses apart unless they
-are the same expression (an address is a 32-bit sum that may wrap, added to
-the base), so every store ends what it knows of every load: what is left to
-merge is a load repeated with no store between (2,500 to 3,300 pairs in an
-executable, about one load in a hundred, by a scan of the sources) and a
-stack store read back at once. In six files of title update 17 (1,536
-functions) the code is 0.1% larger: 396 functions are smaller, one of them
-by 44% (1,083 instructions to 608, its guest loads 140 to 32), and 197 are
-larger, mostly where a hooked instruction's helper is handed a register of
-the context and the context is therefore written out at each label after
-all. Whether it is faster is the console's to say; it is not taken by
-default.
+bo2-360-nx's notes give code 7 to 8% smaller and 6 to 9% less of its server
+thread's time. Here the compiler cannot tell two guest addresses apart
+unless they are the same expression (an address is a 32-bit sum that may
+wrap, added to the base), so every store ends what it knows of every load,
+and so does a store's mark. Title update 17's library, in bytes of code, and
+the functions the console's profile (`pq1`) spends its time in:
+
+| Form | Library | | The 50 functions with 48% of the samples | The 200 with 70% |
+| --- | ---: | ---: | ---: | ---: |
+| volatile, every store marked | 21,193,128 | | 176,152 | 424,492 |
+| `MW2_STACK_UNMARKED` | 20,344,060 | -4.0% | -2.4% | -2.2% |
+| `MW2_PLAIN_MEMORY` | 21,000,972 | -0.9% | -10.1% | -4.1% |
+| both | 20,099,404 | -5.2% | -12.4% | -6.5% |
+
+With plain memory 13,863 of the library's 53,047 functions are smaller and
+4,998 larger (why those grow was not gone through). The gain is where the
+time is: the busiest functions read the same fields again and again. (One
+function of the six files tried first went from 1,083 instructions to 608,
+its guest loads from 140 to 32.) Size is not time: whether it is faster is
+the console's to say, and it is not taken by default.
 
 ## `lwsync`, `sync` and `eieio`
 

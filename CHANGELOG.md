@@ -116,10 +116,11 @@ port's changes, which this fork shares its runtime with, are in
     then mark, and so does a hardware register's. The checks run the same
     functions in every form and hold what they leave against each other;
     they found one fault on the way, a context that was not put back after a
-    `longjmp`, which is why a `setjmp` is given the context's address. Worth
-    less here than there: in six files of title update 17 the code is 0.1%
-    larger, 396 functions smaller and 197 larger. Not measured on a console,
-    and not taken by default.
+    `longjmp`, which is why a `setjmp` is given the context's address. Title
+    update 17's library is 0.9% smaller for it, 5.2% with both, and the 50
+    functions that hold half of a match's samples in the console's profile
+    are 10% smaller (12% with both). Not measured on a console, and not
+    taken by default.
   - `lwsync` stays `dmb ish`, `sync` `dmb ish` and `eieio` `dmb ishst`.
     bo2-360-nx drops all three; the Switch's processor is as weakly ordered
     as the console's, a reader that loads a flag and then its data needs the
