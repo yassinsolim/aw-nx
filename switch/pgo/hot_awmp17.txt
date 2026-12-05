@@ -1,0 +1,50 @@
+# The functions of title update 17's multiplayer that the Switch's sampling profiler found a match's time in:
+# every recompiled function with 1 % or more of one thread's samples, summed over the title's threads (a run of
+# 4 December 2026: Ascend with six bots, 220 s of play at the console's own clocks, MW2_PROFILE; the table is
+# tools/switch_profile.py's). switch/pgo/pgo_check.py fails a profile in which one of them never ran: the
+# training then played something else than what is measured. A function small enough to be inlined into every
+# caller before the counters go in would have no count of its own and is to be taken off the list; none of
+# these is. Made again from a newer profile when the hot code changes: name, percent, the threads it ran on.
+sub_8227E5A0  19.6  Worker2 19.6
+sub_82426910  14.0  Server 14.0
+sub_821F39B0  10.5  main 3.0, Database 2.6, Worker0 1.3
+sub_825367A0   9.5  Worker1 4.8, Worker0 3.3, Server 1.4
+sub_822B1C50   7.8  main 2.4, Backend 2.1, Worker0 1.7
+sub_822AAE48   7.7  Database 7.7
+sub_82152CC8   5.9  Database 5.9
+sub_822B1918   5.8  main 1.9, Worker0 1.3, Worker1 1.3
+sub_8229D3F8   5.6  Worker2 3.3, Backend 1.0, Worker1 0.7
+sub_823BE5B8   4.7  Sound mix 4.7
+sub_8229DFF8   4.4  Worker2 3.2, Backend 0.7, Worker0 0.5
+sub_821EA9C0   3.7  Database 3.7
+sub_823C57B0   3.6  Sound mix 3.6
+sub_82537E88   3.5  Worker1 2.0, Worker0 1.5
+sub_823C6640   3.1  Sound mix 3.1
+sub_82448DD0   2.4  Server 2.4
+sub_827B9508   2.3  main 1.1, Worker0 0.7, Backend 0.5
+sub_822BC3C0   2.3  Worker1 1.3, Worker0 1.0
+sub_821420A8   2.3  Sound mix 2.3
+sub_82478B10   2.1  Server 1.3, main 0.8
+sub_82103F18   2.1  Server 1.3, main 0.8
+sub_8229CE78   2.1  Worker2 1.6, Backend 0.5
+sub_820FFF78   1.8  Worker1 1.1, Worker0 0.7
+sub_8227E778   1.7  Worker0 0.9, Worker1 0.8
+sub_82479360   1.7  Server 1.0, main 0.7
+sub_823C5F10   1.7  Sound mix 1.7
+sub_8227E3A0   1.6  main 1.6
+sub_822BBDC8   1.5  Worker1 0.8, Worker0 0.7
+sub_82536578   1.5  Worker1 0.8, Worker0 0.7
+sub_823C5F90   1.5  Sound mix 1.5
+sub_820FF8D0   1.5  Database 1.5
+sub_820FFE90   1.5  Database 1.5
+sub_82477E08   1.5  Server 1.5
+sub_822B8050   1.4  main 1.4
+sub_8247D940   1.4  Server 1.4
+sub_823CBA68   1.4  Server 1.4
+sub_822C4048   1.3  Backend 0.7, Worker1 0.6
+sub_82791AF8   1.0  Worker0 0.5, Worker1 0.5
+sub_82104F40   1.0  Sound mix 1.0
+sub_82475600   1.0  Server 1.0
+sub_8247C7D8   1.0  Server 1.0
+sub_82479C40   1.0  Server 1.0
+sub_82443E08   1.0  Server 1.0

@@ -7,7 +7,9 @@
 # -DAW_NX_SWITCH2=ON builds for the Nintendo Switch 2 (libounce's headers, its
 # Cortex-A78C cores). -DAW_NX_LLVM_DIR=<folder> takes clang from an LLVM
 # release's bin folder instead of clang-<version> on the PATH: under Windows,
-# switch/windows/build.ps1 gives it one (clang.exe, llvm-ar.exe).
+# switch/windows/build.ps1 gives it one (clang.exe, llvm-ar.exe). lld, from
+# the same place, is only what -DAW_NX_LTO=ON asks for (switch/ppc): it makes
+# one object of the recompiled code's bitcode, and links nothing else.
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR aarch64)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
@@ -36,12 +38,16 @@ if(AW_NX_LLVM_DIR)
     set(CMAKE_CXX_COMPILER "${AW_NX_LLVM_DIR}/clang++${AW_NX_EXE}")
     set(CMAKE_AR           "${AW_NX_LLVM_DIR}/llvm-ar${AW_NX_EXE}" CACHE FILEPATH "")
     set(CMAKE_RANLIB       "${AW_NX_LLVM_DIR}/llvm-ranlib${AW_NX_EXE}" CACHE FILEPATH "")
+    set(AW_NX_LLD_NAME     "${AW_NX_LLVM_DIR}/ld.lld${AW_NX_EXE}")
+    find_program(AW_NX_LLD NAMES ld.lld PATHS "${AW_NX_LLVM_DIR}" NO_DEFAULT_PATH)
 else()
     set(AW_NX_CLANG clang-${AW_NX_CLANG_VERSION})
     set(CMAKE_C_COMPILER   clang-${AW_NX_CLANG_VERSION})
     set(CMAKE_CXX_COMPILER clang++-${AW_NX_CLANG_VERSION})
     set(CMAKE_AR           llvm-ar-${AW_NX_CLANG_VERSION} CACHE FILEPATH "")
     set(CMAKE_RANLIB       llvm-ranlib-${AW_NX_CLANG_VERSION} CACHE FILEPATH "")
+    set(AW_NX_LLD_NAME     ld.lld-${AW_NX_CLANG_VERSION})
+    find_program(AW_NX_LLD NAMES "${AW_NX_LLD_NAME}")
 endif()
 set(CMAKE_C_COMPILER_TARGET   aarch64-none-elf)
 set(CMAKE_CXX_COMPILER_TARGET aarch64-none-elf)

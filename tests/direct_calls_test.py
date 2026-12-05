@@ -1,0 +1,478 @@
+#!/usr/bin/env python3
+"""tools/direct_calls.py: the calls it makes direct, and that no hook is one of them.
+
+    python3 tests/direct_calls_test.py
+
+Four things, the first three on any machine and without a line of the game:
+  1. The rewrite, on a made tree: a function nothing names is called by its own name and its alias is a strong
+     one, a function the runtime names keeps both, a comment that cites an address names nothing, a second
+     run writes nothing, a use the tool does not know stops it, a file gone from the tree goes from the copy.
+  2. The repository's hooks are the kind the tool reads. A hook is missed only if its function's address never
+     stands in the sources as a token, and these fail when that could be: every address runtime/title.h gives a
+     function is a bare eight-digit number the tool's reading keeps; whatever pastes a name onto sub_ takes a
+     T_ entry by name, in title.h's own macros or one passing its argument on; nothing defines a guest
+     function by another road; every folder switch/CMakeLists.txt compiles is one the tool reads.
+  3. That check bites: a made repository with a hook written each wrong way is refused.
+  4. With a C++ compiler for ELF (Linux): the copies compile and link, a hooked function is reached by the hook
+     from its direct callers' side and through the table, and a hook the tool was not told of DOES NOT LINK
+     (the strong alias is a second definition), which --library/--objects reports by name.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import direct_calls  # noqa: E402
+
+CHECKS = 0
+
+
+def check(condition, what):
+    global CHECKS
+    CHECKS += 1
+    if not condition:
+        print(f"FAILED: {what}")
+        sys.exit(1)
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as out:
+        out.write(text)
+
+
+def function(name, body):
+    return (f'__attribute__((alias("__imp__{name}"))) PPC_WEAK_FUNC({name});\n'
+            f"PPC_FUNC_IMPL(__imp__{name}) {{\n\tPPC_FUNC_PROLOGUE();\n{body}}}\n\n")
+
+
+# A tree as the recompiler writes one: A calls a helper, B, C and D; B calls an import and C (a tail call).
+FILE0 = ('#include "ppc_recomp_shared.h"\n\n'
+         + function("sub_82000010", "\t__savegprlr_14(ctx, base);\n"
+                                    "\t// bl 0x82000020\n\tctx.lr = 0x82000014;\n\tsub_82000020(ctx, base);\n"
+                                    "\t// bl 0x82000030\n\tsub_82000030(ctx, base);\n"
+                                    "\tif (ctx.r3.u32 != 0) {\n\t\tsub_82000040(ctx, base);\n\t\treturn;\n\t}\n")
+         + function("sub_82000020", "\tctx.r3.u64 = ctx.r3.u64 + 1;\n\t__imp__KeTouch(ctx, base);\n"
+                                    "\t// b 0x82000030\n\tsub_82000030(ctx, base);\n\treturn;\n"))
+FILE1 = ('#include "ppc_recomp_shared.h"\n\n'
+         + function("sub_82000030", "\tctx.r3.u64 = ctx.r3.u64 * 2;\n")
+         + function("sub_82000040", "\tctx.r3.u64 = ctx.r3.u64 + 100;\n")
+         + function("__savegprlr_14", "\tctx.r4.u64 = ctx.r4.u64 + 1;\n"))
+TITLE_H = ("#pragma once\n"
+           "// sub_82000020 is cited here, in a comment, and names nothing; so is 0x82000040.\n"
+           "#define T_Doubler 82000030   /* the one hook; 82000010 in this comment names nothing either */\n"
+           "#define T_DATA_Table 0x83000000u\n"
+           "#define MW2_CAT_(a, b) a##b\n#define MW2_CAT(a, b) MW2_CAT_(a, b)\n"
+           "#define GUEST_FUNC(name) MW2_CAT(sub_, name)\n#define GUEST_ORIG(name) MW2_CAT(__imp__sub_, name)\n"
+           "#define GUEST_ORIGINAL(name) PPC_FUNC_IMPL(GUEST_ORIG(name))\n"
+           "#define GUEST_HOOK(name) GUEST_ORIGINAL(name); PPC_FUNC(GUEST_FUNC(name))\n")
+HOOK_CPP = ('#include "title.h"\nconst char* kUrl = "http://example.org/";   // 82000040 after a string with //\n'
+            "GUEST_HOOK(T_Doubler)\n{\n    GUEST_ORIG(T_Doubler)(ctx, base);\n    ctx.r3.u64 += 1000;\n}\n")
+
+
+def make_tree(folder):
+    tree = os.path.join(folder, "ppc_test")
+    write(os.path.join(tree, "ppc_recomp.0.cpp"), FILE0)
+    write(os.path.join(tree, "ppc_recomp.1.cpp"), FILE1)
+    return tree
+
+
+def make_root(folder):
+    root = os.path.join(folder, "repo")
+    write(os.path.join(root, "runtime", "title.h"), TITLE_H)
+    write(os.path.join(root, "runtime", "hook.cpp"), HOOK_CPP)
+    os.makedirs(os.path.join(root, "launcher"))
+    os.makedirs(os.path.join(root, "switch"))
+    return root
+
+
+def the_rewrite(folder):
+    tree, root, out = make_tree(folder), make_root(folder), os.path.join(folder, "direct")
+    made = direct_calls.generate(tree, out, root, jobs=1, quiet=True)
+    check(made["kept"] == ["sub_82000030"], f"only the hooked function is kept weak, not {made['kept']}")
+    check(made["functions"] == 5 and made["direct"] == 3 and made["left"] == 2 and made["written"] == 2,
+          f"three calls direct and the two of the hooked function left: {made}")
+    zero = direct_calls.read(os.path.join(out, "ppc_recomp.0.cpp"))
+    one = direct_calls.read(os.path.join(out, "ppc_recomp.1.cpp"))
+    check("\t__imp__sub_82000020(ctx, base);\n" in zero, "a call of a function nothing names is direct")
+    check("\t\t__imp__sub_82000040(ctx, base);\n\t\treturn;\n" in zero, "and so is a tail call inside a block")
+    check("\t__imp____savegprlr_14(ctx, base);\n" in zero, "and a call of a helper the recompiler names")
+    check(zero.count("\tsub_82000030(ctx, base);\n") == 2 and "__imp__sub_82000030(ctx" not in zero,
+          "both calls of the hooked function go through its weak name")
+    check("\t__imp__KeTouch(ctx, base);\n" in zero and "__imp____imp__" not in zero, "an import is left alone")
+    check('__attribute__((alias("__imp__sub_82000010"))) PPC_FUNC(sub_82000010);\n' in zero,
+          "a function nothing names has a strong alias")
+    check('__attribute__((alias("__imp__sub_82000030"))) PPC_WEAK_FUNC(sub_82000030);\n' in one,
+          "the hooked function keeps its weak alias")
+    check('PPC_FUNC(sub_82000040);' in one and 'PPC_FUNC(__savegprlr_14);' in one, "the others are strong")
+    check("// bl 0x82000020\n" in zero and zero.count("\n") == FILE0.count("\n"), "nothing else of the file moves")
+    listed = direct_calls.read(os.path.join(out, "direct_calls.txt"))
+    check(listed.rstrip().endswith("sub_82000030") and listed.count("\nsub_") == 1, "direct_calls.txt lists it")
+
+    again = direct_calls.generate(tree, out, root, jobs=1, quiet=True)
+    check(again["written"] == 0, "a second run writes no file")
+    # A copy is not a tree: its strong aliases are not the recompiler's lines, and it is not rewritten twice.
+    try:
+        direct_calls.rewrite(zero, {"sub_82000010", "sub_82000020", "sub_82000030", "sub_82000040",
+                                    "__savegprlr_14"}, {"sub_82000030"})
+        check(False, "a copy given to the rewrite as a tree must stop it")
+    except direct_calls.Unknown:
+        check(True, "a copy given to the rewrite as a tree stops it")
+
+    # A hook added: its function's calls are back through the weak name, and only that file is written.
+    write(os.path.join(root, "runtime", "second.cpp"), "void F() { Call(0x82000020u); }\n")
+    more = direct_calls.generate(tree, out, root, jobs=2, quiet=True)
+    check(more["kept"] == ["sub_82000020", "sub_82000030"] and more["written"] == 1,
+          f"an address written 0x...u names its function: {more}")
+    check("\tsub_82000020(ctx, base);\n" in direct_calls.read(os.path.join(out, "ppc_recomp.0.cpp")),
+          "and its call is left to the weak name")
+    write(os.path.join(root, "switch", "CMakeLists.txt"), "add_definitions(-DT_Extra=82000040)\n")
+    write(os.path.join(root, "launcher", "names.h"), "extern void __savegprlr_14();\n")
+    write(os.path.join(tree, "stubs_generated.cpp"), "void G() { sub_82000010(); }\n")
+    all_named = direct_calls.generate(tree, out, root, jobs=1, quiet=True)
+    check(len(all_named["kept"]) == 5 and all_named["direct"] == 0,
+          "a CMake definition, an identifier and the tree's own stubs name functions too")
+
+    # Forms the tool does not know stop it rather than pass.
+    for bad, why in (("\tctx.r3.u64 = (uint64_t)&sub_82000030;\n", "an address taken"),
+                     ("\tif (ctx.r3.u32) sub_82000040(ctx, base);\n", "a call that is not a statement of its own"),
+                     ("PPC_WEAK_FUNC(sub_82000050) { }\n", "a weak function that is not an alias")):
+        write(os.path.join(tree, "ppc_recomp.0.cpp"), FILE0 + bad)
+        try:
+            direct_calls.generate(tree, out, root, jobs=1, quiet=True)
+            check(False, f"{why} must stop the tool")
+        except direct_calls.Unknown:
+            check(True, why)
+    write(os.path.join(tree, "ppc_recomp.0.cpp"), FILE0.replace("\tsub_82000030(ctx, base);\n\treturn;",
+                                                                "\t__imp__sub_82000030(ctx, base);\n\treturn;"))
+    try:
+        direct_calls.generate(tree, out, make_root(os.path.join(folder, "fresh")), jobs=1, quiet=True)
+        check(False, "a tree that already calls a hooked function directly must stop the tool")
+    except direct_calls.Unknown:
+        check(True, "a tree that already calls a hooked function directly stops the tool")
+    write(os.path.join(tree, "ppc_recomp.0.cpp"), FILE0)
+
+    os.remove(os.path.join(tree, "ppc_recomp.1.cpp"))
+    write(os.path.join(tree, "ppc_recomp.0.cpp"), FILE0.replace("sub_82000030(ctx, base)", "__imp__KeTouch(ctx, base)")
+          .replace("sub_82000040(ctx, base)", "__imp__KeTouch(ctx, base)")
+          .replace("__savegprlr_14(ctx, base)", "__imp__KeTouch(ctx, base)"))
+    direct_calls.generate(tree, out, root, jobs=1, quiet=True)
+    check(not os.path.exists(os.path.join(out, "ppc_recomp.1.cpp")), "a file gone from the tree goes from the copies")
+
+    stripped = direct_calls.strip_comments('a = "//x"; // 82000001\nb = \'"\'; /* 82000002\n82000003 */ c = 82000004;\n'
+                                           'R"x(// 82000005)x"; d = 1\'000; // 82000006\n')
+    kept = set(direct_calls.ADDRESS.findall(stripped))
+    check(kept == {"82000004", "82000005"}, f"comments are out and literals in: {sorted(kept)}")
+
+
+# ---- 2. the repository's hooks are the kind the tool reads -------------------
+PASTERS = ("GUEST_HOOK", "GUEST_ORIGINAL", "GUEST_FUNC", "GUEST_ORIG")
+DEFINERS = ("PPC_FUNC", "PPC_FUNC_IMPL", "PPC_WEAK_FUNC", "PPC_EXTERN_FUNC")
+# title.h's own macros: the only lines that may paste onto sub_ or define a function from a pasted name.
+TITLE_MACROS = {
+    "#define GUEST_FUNC(name) (*game::Function(GUEST_ADDR(name)))",
+    "#define GUEST_ORIG(name) (*MW2_CAT(mw2_original_, name).function)",
+    '#define GUEST_ORIGINAL(name) static game::Original MW2_CAT(mw2_original_, name){ "__imp__sub_" MW2_STR(name) }',
+    "#define GUEST_HOOK(name) GUEST_ORIGINAL(name); PPC_FUNC_IMPL(MW2_CAT(sub_, name))",
+    "#define GUEST_FUNC(name) MW2_CAT(sub_, name)",
+    "#define GUEST_ORIG(name) MW2_CAT(__imp__sub_, name)",
+    "#define GUEST_ORIGINAL(name) PPC_FUNC_IMPL(GUEST_ORIG(name))",
+    "#define GUEST_HOOK(name) GUEST_ORIGINAL(name); PPC_FUNC(GUEST_FUNC(name))",
+    '#define GUEST_NAME(name) "sub_" MW2_STR(name)',
+}
+
+
+def logical_lines(text):
+    """The file's lines with comments out and continuation lines joined, each with its first line's number."""
+    text = direct_calls.strip_comments(text)
+    lines, pending, start = [], "", 0
+    for number, line in enumerate(text.split("\n"), 1):
+        if not pending:
+            start = number
+        if line.endswith("\\"):
+            pending += line[:-1] + " "
+            continue
+        lines.append((start, pending + line))
+        pending = ""
+    return lines
+
+
+def hook_grammar(root):
+    """Every problem with how root's sources name guest functions; none means the tool's reading holds."""
+    problems = []
+    identifiers, addresses = direct_calls.named_tokens(root)
+    sources = [path for path, c_family in direct_calls.scan_files(root, None) if c_family]
+    title_h = os.path.join(root, "runtime", "title.h")
+    files = {path: logical_lines(direct_calls.read(path)) for path in sources}
+
+    # The addresses title.h gives functions: bare numbers, each one a token the tool keeps.
+    entries = {}
+    for number, line in files.get(title_h, []):
+        match = re.match(r"\s*#\s*define\s+(T_\w+)\s+(.*\S)?\s*$", line)
+        if match:
+            entries.setdefault(match.group(1), []).append((number, (match.group(2) or "").strip()))
+    function_entries = {name for name, values in entries.items()
+                        if any(re.fullmatch(r"[0-9A-Fa-f]{8}", value) for _, value in values)}
+    for name in sorted(function_entries):
+        for number, value in entries[name]:
+            if not re.fullmatch(r"[0-9A-Fa-f]{8}", value):
+                problems.append(f"{title_h}:{number}: {name} is a function's address elsewhere and '{value}' here")
+            elif value.upper() not in addresses:
+                problems.append(f"{title_h}:{number}: the tool's reading does not keep {name}'s address {value}")
+
+    # The macros that pass an argument on to one that pastes it, to a fixed point.
+    pasters = {name: 0 for name in PASTERS}          # macro -> which argument is the entry's name
+    grown = True
+    while grown:
+        grown = False
+        for path, lines in files.items():
+            for number, line in lines:
+                define = re.match(r"\s*#\s*define\s+(\w+)\(([^)]*)\)\s*(.*)$", line)
+                if not define or define.group(1) in pasters:
+                    continue
+                parameters = [word.strip() for word in define.group(2).split(",")]
+                for macro, position in list(pasters.items()):
+                    for use in re.finditer(r"\b%s\s*\(([^()]*)\)" % macro, define.group(3)):
+                        arguments = [word.strip() for word in use.group(1).split(",")]
+                        if position < len(arguments) and arguments[position] in parameters:
+                            pasters[define.group(1)] = parameters.index(arguments[position])
+                            grown = True
+
+    for path, lines in files.items():
+        for number, line in lines:
+            where = f"{os.path.relpath(path, root)}:{number}"
+            is_define = re.match(r"\s*#\s*define\s+(\w+)", line)
+            normal = " ".join(line.split())
+            if is_define and path == title_h and normal in TITLE_MACROS:
+                continue
+            # Whatever pastes onto sub_ takes a title.h entry by name.
+            for macro, position in pasters.items():
+                for use in re.finditer(r"\b%s\s*\(([^()]*)\)" % macro, line):
+                    if is_define and is_define.group(1) == macro:
+                        continue
+                    arguments = [word.strip() for word in use.group(1).split(",")]
+                    argument = arguments[position] if position < len(arguments) else ""
+                    if is_define and is_define.group(1) in pasters:
+                        continue          # the macro's own parameter, checked where the macro is used
+                    if not re.fullmatch(r"T_\w+", argument):
+                        problems.append(f"{where}: {macro}({argument}) does not name a title.h entry")
+                    elif argument not in entries:
+                        problems.append(f"{where}: {macro}({argument}): title.h has no {argument}")
+                    elif argument not in function_entries:
+                        problems.append(f"{where}: {macro}({argument}): {argument} is not a function's address")
+            # A guest function defined any other way: an import (__imp__Name), or a name written out, which the
+            # tool keeps as an identifier.
+            for definer in DEFINERS:
+                for use in re.finditer(r"\b%s\s*\(([^()]*(?:\([^()]*\))?[^()]*)\)" % definer, line):
+                    argument = use.group(1).strip()
+                    if re.fullmatch(r"__imp__(?!sub_)\w+", argument):
+                        continue
+                    if re.fullmatch(r"(?:sub_[0-9A-Fa-f]{8}|__(?:save|rest)\w+)", argument):
+                        if not direct_calls.is_named(argument, identifiers, addresses):
+                            problems.append(f"{where}: the tool's reading does not keep {argument}")
+                        continue
+                    problems.append(f"{where}: {definer}({argument}) defines a guest function in a way "
+                                    "tools/direct_calls.py is not known to read")
+            # Pasting onto sub_ outside title.h's macros.
+            if re.search(r"\bsub_\s*##|##\s*sub_|MW2_CAT\w*\(\s*(?:__imp__)?sub_", line):
+                problems.append(f"{where}: a name is pasted onto sub_ outside runtime/title.h's macros")
+    return problems, len(function_entries), sum(len(lines) for lines in files.values())
+
+
+def compiled_folders(root):
+    """The repository folders the Switch programs' build files take sources from."""
+    folders = set()
+    for build_file in ("switch/CMakeLists.txt", "switch/ppc/CMakeLists.txt"):
+        path = os.path.join(root, build_file)
+        if not os.path.isfile(path):
+            continue
+        for line in direct_calls.read(path).split("\n"):
+            line = line.split("#", 1)[0]
+            for match in re.finditer(r"\$\{(?:ROOT|AW_ROOT)\}/([A-Za-z0-9_.-]+)/[^\s\"]*\.(?:c|cc|cpp|cxx|S|s)\b", line):
+                folders.add(match.group(1))
+    return folders
+
+
+def the_repository():
+    problems, entries, lines = hook_grammar(ROOT)
+    for problem in problems:
+        print(f"  {problem}")
+    check(not problems, "the runtime names a guest function in a way tools/direct_calls.py does not read: teach "
+                        "the tool (and this check) before the direct calls miss a hook")
+    check(entries >= 20 and lines > 10000, f"title.h's entries were read ({entries}) and the sources ({lines} lines)")
+    # third_party/ and XenonRecomp/ are other projects' code, which names no function of the title.
+    folders = compiled_folders(ROOT) - {"third_party", "XenonRecomp"}
+    check(folders and folders <= set(direct_calls.SCAN),
+          f"the Switch programs compile sources of {sorted(folders)}, the tool reads {direct_calls.SCAN}")
+    return entries
+
+
+def the_check_bites(folder):
+    cases = (
+        ("runtime/a.cpp", '#include "title.h"\nGUEST_HOOK(T_Doubler)\n{\n}\n', 0),
+        ("runtime/a.cpp", '#define ROW_HOOK(name) GUEST_HOOK(name) { }\nROW_HOOK(T_Doubler)\n', 0),
+        ("runtime/a.cpp", "PPC_FUNC(__imp__KeTouch) { }\nPPC_FUNC(sub_82000040) { }\n", 0),
+        ("runtime/a.cpp", "#define MY_HOOK(a) PPC_FUNC(sub_##a)\nMY_HOOK(82000040) { }\n", 1),
+        ("runtime/a.cpp", "#define HALF 8200\nPPC_FUNC(MW2_CAT(sub_, MW2_CAT(HALF, 0040))) { }\n", 1),
+        ("runtime/a.cpp", "#define ROW_HOOK(name) GUEST_HOOK(name) { }\nROW_HOOK(Local)\n", 1),
+        ("runtime/a.cpp", "GUEST_HOOK(T_DATA_Table) { }\n", 1),
+        ("runtime/a.cpp", "GUEST_HOOK(T_Missing) { }\n", 1),
+        ("runtime/a.cpp", "PPC_FUNC(MakeName(1)) { }\n", 1),
+        ("runtime/title.h", TITLE_H.replace("#define T_Doubler 82000030 ", "#define T_Doubler MW2_CAT(8200, 0030) "), 1),
+        ("runtime/title.h", TITLE_H + "#if X\n#undef T_Doubler\n#define T_Doubler (0x82000030)\n#endif\n", 1),
+    )
+    for index, (name, text, expected) in enumerate(cases):
+        root = make_root(os.path.join(folder, f"bite{index}"))
+        write(os.path.join(root, name), text)
+        problems, _, _ = hook_grammar(root)
+        check(bool(problems) == bool(expected),
+              f"case {index} ({text.splitlines()[0][:60]}): {'refused' if problems else 'passed'}: {problems[:1]}")
+    root = make_root(os.path.join(folder, "folders"))
+    write(os.path.join(root, "switch", "CMakeLists.txt"),
+          'file(GLOB S "${ROOT}/runtime/*.cpp")\nlist(APPEND S "${ROOT}/newcode/hooks.cpp")\n')
+    check(compiled_folders(root) == {"runtime", "newcode"}, "a new source folder in the build file is seen")
+
+
+# ---- 4. compiled and linked ----------------------------------------------------
+CONTEXT_H = """#pragma once
+#include <stdint.h>
+struct PPCRegister { union { uint64_t u64; uint32_t u32; }; };
+struct PPCContext { PPCRegister r3, r4; uint64_t lr; };
+#define PPC_FUNC(x) void x(PPCContext& __restrict ctx, uint8_t* base)
+#define PPC_FUNC_IMPL(x) extern "C" PPC_FUNC(x)
+#define PPC_EXTERN_FUNC(x) extern PPC_FUNC(x)
+#define PPC_WEAK_FUNC(x) __attribute__((weak,noinline)) PPC_FUNC(x)
+#define PPC_FUNC_PROLOGUE() (void)base
+"""
+# As the recompiler's: every function declared under both of its names.
+SHARED_H = """#pragma once
+#include "ppc_context.h"
+extern "C" {
+PPC_FUNC(__imp__KeTouch);
+PPC_FUNC(__imp__sub_82000010); PPC_FUNC(__imp__sub_82000020); PPC_FUNC(__imp__sub_82000030);
+PPC_FUNC(__imp__sub_82000040); PPC_FUNC(__imp____savegprlr_14);
+PPC_FUNC(sub_82000010); PPC_FUNC(sub_82000020); PPC_FUNC(sub_82000030);
+PPC_FUNC(sub_82000040); PPC_FUNC(__savegprlr_14);
+}
+"""
+# The function table is the tree's, as ppc_func_mapping.cpp is: the runtime's sources name no function by it.
+MAPPING_CPP = """#include "ppc_recomp_shared.h"
+typedef void Function(PPCContext&, uint8_t*);
+extern Function* const PPCFuncMappings[] = { sub_82000010, sub_82000020, sub_82000030, sub_82000040 };
+"""
+MAIN_CPP = """#include <stdio.h>
+#include "ppc_recomp_shared.h"
+#include "title.h"
+extern "C" PPC_FUNC(__imp__KeTouch) { (void)base; ctx.r4.u64 += 10; }
+typedef void Function(PPCContext&, uint8_t*);
+extern Function* const PPCFuncMappings[];
+int main()
+{
+    PPCContext ctx{};
+    ctx.r3.u64 = 0;
+    PPCFuncMappings[0](ctx, nullptr);   // A: the helper, B (+1, the import, a tail call of C), C again, D
+    printf("%llu %llu", (unsigned long long)ctx.r3.u64, (unsigned long long)ctx.r4.u64);
+    ctx.r3.u64 = 5;
+    PPCFuncMappings[2](ctx, nullptr);   // C through the table
+    printf(" %llu\\n", (unsigned long long)ctx.r3.u64);
+    return 0;
+}
+"""
+
+
+def compiled(folder):
+    compiler = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
+    archiver, nm = shutil.which("ar"), shutil.which("nm")
+    if not sys.platform.startswith("linux") or not (compiler and archiver and nm):
+        print("direct_calls_test: no ELF C++ toolchain here (c++, ar, nm): the link checks were not run")
+        return False
+    tree, root, out = make_tree(folder), make_root(folder), os.path.join(folder, "direct")
+    write(os.path.join(tree, "ppc_context.h"), CONTEXT_H)
+    write(os.path.join(tree, "ppc_recomp_shared.h"), SHARED_H)
+    write(os.path.join(tree, "ppc_func_mapping.cpp"), MAPPING_CPP)
+    write(os.path.join(root, "runtime", "main.cpp"), MAIN_CPP)
+    write(os.path.join(root, "runtime", "hook.cpp"), '#include "ppc_recomp_shared.h"\n' + HOOK_CPP)
+    build = os.path.join(folder, "build")
+    os.makedirs(build)
+
+    def run(*command):
+        return subprocess.run(command, capture_output=True, text=True, cwd=build)
+
+    def library(sources, name):
+        objects = []
+        for index, source in enumerate(sources + [os.path.join(tree, "ppc_func_mapping.cpp")]):
+            objects.append(f"{name}{index}.o")
+            done = run(compiler, "-std=c++17", "-O2", "-w", "-I", tree, "-c", source, "-o", objects[-1])
+            check(done.returncode == 0, f"{os.path.basename(source)} compiles: {done.stderr[-600:]}")
+        check(run(archiver, "rcs", f"lib{name}.a", *objects).returncode == 0, "the library is made")
+        return os.path.join(build, f"lib{name}.a")
+
+    def program(lib, name, extra=()):
+        os.makedirs(os.path.join(build, name), exist_ok=True)
+        objects = []
+        for source in ("main.cpp", "hook.cpp") + tuple(extra):
+            objects.append(os.path.join(name, source + ".o"))
+            done = run(compiler, "-std=c++17", "-O2", "-I", tree, "-I", os.path.join(root, "runtime"), "-c",
+                       os.path.join(root, "runtime", source), "-o", objects[-1])
+            check(done.returncode == 0, f"{source} compiles: {done.stderr[-600:]}")
+        return run(compiler, *objects, lib, "-o", name + ".exe"), os.path.join(build, name)
+
+    plain = library([os.path.join(tree, f"ppc_recomp.{n}.cpp") for n in (0, 1)], "plain")
+    direct_calls.generate(tree, out, root, jobs=1, quiet=True)
+    direct = library([os.path.join(out, f"ppc_recomp.{n}.cpp") for n in (0, 1)], "direct")
+
+    # A: r3 = 0 -> B: 1, the import, C by the hook: (1*2)+1000 = 1002 -> C again by the hook: 3004 -> D: 3104; the
+    # helper adds 1 to r4, the import 10. Then C through the table with 5: 1010.
+    expected = "3104 11 1010"
+    outputs = {}
+    for name, lib in (("plain", plain), ("direct", direct)):
+        linked, _ = program(lib, name)
+        check(linked.returncode == 0, f"the {name} program links: {linked.stderr[-600:]}")
+        outputs[name] = run(os.path.join(build, name + ".exe")).stdout.strip()
+        check(outputs[name] == expected, f"the {name} program's hook is reached by every call: {outputs[name]}")
+    hooks, missed, weak, recompiled = direct_calls.check_objects(direct, os.path.join(build, "direct"), nm)
+    check(hooks == ["sub_82000030"] and not missed and weak == 1 and recompiled == 5,
+          f"--objects: the one hook is of a weak symbol ({hooks}, {missed}, {weak} of {recompiled})")
+
+    # A hook the library was made without: the plain library takes it, the direct one must not link.
+    write(os.path.join(root, "runtime", "late.cpp"),
+          '#include "ppc_recomp_shared.h"\nextern "C" PPC_FUNC(sub_82000040) { (void)base; ctx.r3.u64 += 7; }\n')
+    linked, _ = program(plain, "plain_late", ("late.cpp",))
+    check(linked.returncode == 0 and run(os.path.join(build, "plain_late.exe")).stdout.strip() == "3011 11 1010",
+          "the plain library takes a later hook")
+    linked, objects = program(direct, "direct_late", ("late.cpp",))
+    check(linked.returncode != 0 and "sub_82000040" in linked.stderr,
+          f"a hook the direct library was not made for does not link: {linked.stderr[-300:]}")
+    hooks, missed, _, _ = direct_calls.check_objects(direct, objects, nm)
+    check(missed == ["sub_82000040"], f"and --objects names it: {missed}")
+    tool = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "tools", "direct_calls.py"), "--library", direct,
+                           "--objects", objects, "--nm", nm], capture_output=True, text=True)
+    check(tool.returncode == 1 and "sub_82000040" in tool.stderr, "the tool's own exit says so")
+    # The library made again with the hook in the sources takes it.
+    direct_calls.generate(tree, out, root, jobs=1, quiet=True)
+    again = library([os.path.join(out, f"ppc_recomp.{n}.cpp") for n in (0, 1)], "again")
+    linked, _ = program(again, "again_late", ("late.cpp",))
+    check(linked.returncode == 0 and run(os.path.join(build, "again_late.exe")).stdout.strip() == "3011 11 1010",
+          f"made again, the library takes the hook: {linked.stderr[-300:]}")
+    return True
+
+
+def main():
+    folder = tempfile.mkdtemp(prefix="direct_calls_test_")
+    try:
+        the_rewrite(os.path.join(folder, "rewrite"))
+        entries = the_repository()
+        the_check_bites(os.path.join(folder, "bites"))
+        linked = compiled(os.path.join(folder, "compiled"))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    print(f"direct_calls_test: {CHECKS} checks passed; {entries} function entries of runtime/title.h read"
+          + ("" if linked else "; the link checks were not run"))
+
+
+if __name__ == "__main__":
+    main()

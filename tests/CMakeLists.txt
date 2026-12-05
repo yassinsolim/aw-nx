@@ -214,6 +214,24 @@ add_executable(stale-disconnect-test
 target_include_directories(stale-disconnect-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME stale-disconnect COMMAND stale-disconnect-test)
 
+# ---- how the Switch's recompiled code is built -------------------------------
+# tools/direct_calls.py makes the calls between the title's functions direct
+# where nothing hooks the callee: its rewrite on a made tree, that every way
+# the runtime's sources define a guest function is one the tool reads (a hook
+# it would miss fails here, and there does not link), and the link itself with
+# this machine's compiler. Then the counters' runtime of the build that
+# records a profile on the console (switch/pgo/counters.cpp): llvm-profdata
+# reads what it writes and finds compiler-rt's counts in it, and
+# switch/pgo/pgo_check.py refuses a profile of other code. That one needs
+# clang 18 and llvm-profdata 18 on Linux, and is skipped where they are not.
+find_package(Python3 COMPONENTS Interpreter)
+if(NOT Python3_EXECUTABLE)
+    set(Python3_EXECUTABLE python3)
+endif()
+add_test(NAME direct-calls COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/direct_calls_test.py")
+add_test(NAME pgo-counters COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/pgo_counters_test.py")
+set_tests_properties(pgo-counters PROPERTIES SKIP_RETURN_CODE 77)
+
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol

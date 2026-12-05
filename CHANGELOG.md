@@ -92,6 +92,39 @@ port's changes, which this fork shares its runtime with, are in
     copy and the display's colour table) as a row of its own, and
     `MW2_TRACE_PACING` fits the Switch (24 MB) and names its threads;
     `tools/pacing_table.py` reads it.
+- **How the Switch's recompiled code is built: three options, each off
+  unless asked, none of them measured on a console yet.** The title's
+  53,000 functions were compiled a file at a time, and every call between
+  them goes through a weak name, which a hook may replace and which no
+  compiler inlines. `switch/build.sh` and `switch/build_ppc.sh` take, each
+  combination in a build folder of its own (the build without them is the
+  one it was, where it was):
+  - `DIRECT=1`: a call of a function nothing hooks goes to the function
+    itself, so it may be inlined (`tools/direct_calls.py`, on a copy of the
+    generated files): 104,092 of the 106,981 calls of title update 17's
+    multiplayer, the 46 functions the runtime names being left as they
+    were. A hook of a function the library calls directly does not link,
+    the build says which hook, and `tests/direct_calls_test.py` fails when
+    the runtime's sources define a guest function in a way the tool does
+    not read.
+  - `LTO=1`: the generated files are optimised together (ThinLTO: lld
+    makes one object of them, which the usual link takes; the runtime
+    stays devkitA64 GCC's and is not in it). Title update 17: two minutes,
+    under 1 GB, six modules at a time.
+  - `PGO=generate`, then `PGO=use`: a build that counts what the
+    recompiled code runs and writes it to
+    `sdmc:/aw-nx/pgo/<title>_<n>.profraw` every minute as the game goes
+    (`switch/pgo/counters.cpp`; `MW2_PGO_PERIOD=<seconds>`), and a build
+    optimised with what `switch/pgo/pgo_check.py --merge` makes of those
+    files, once it has checked that the functions a match's time goes to
+    ran in the training and that the profile is of this code. The counting
+    build is slower and is not for playing.
+
+  Title update 17's program is 41.5 MB as it was, 42.1 MB with direct
+  calls and 44.4 MB with ThinLTO as well. The direct calls, the question
+  asked of a profile and the profile written as the game goes are
+  [bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx)'s
+  ([THIRD_PARTY.md](THIRD_PARTY.md)).
 
 ## 0.3.1
 

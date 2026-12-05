@@ -1,14 +1,43 @@
 #!/usr/bin/env bash
 # Builds the recompiled code of one title (TITLE=aw|awmp|awmp17) into
 # out/switch-ppc-<title>/libppc_<title>.a with clang.
+#
+# How it is optimised (switch/ppc/CMakeLists.txt), each off unless asked, and
+# each combination in a folder of its own, out/switch-ppc-<title><-suffix>:
+#   DIRECT=1          a call of a function nothing hooks goes to the function
+#                     itself (tools/direct_calls.py)                -direct
+#   LTO=1             the generated files are optimised together (ThinLTO),
+#                     JOBS modules at a time                        -lto
+#   PGO=generate      the library counts what runs and writes it to the SD
+#                     card (switch/pgo/counters.cpp)                -pgogen
+#   PGO=use           optimised with PGO_PROFILE, by default
+#                     switch/pgo/<title>.profdata                   -pgo
+# A profile is of one combination: count and use with the same DIRECT and LTO.
+#   PRINT=folder      only says which folder that is (switch/build.sh asks)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TITLE="${TITLE:-aw}"
 JOBS="${JOBS:-2}"
-BUILD="$ROOT/out/switch-ppc-$TITLE"
+DIRECT="${DIRECT:-0}"
+LTO="${LTO:-0}"
+PGO="${PGO:-}"
+SUFFIX=""
+OPTIONS=(-DAW_NX_DIRECT_CALLS=OFF -DAW_NX_LTO=OFF "-DAW_NX_PGO=$PGO")
+if [ "$DIRECT" = 1 ]; then SUFFIX="$SUFFIX-direct"; OPTIONS[0]=-DAW_NX_DIRECT_CALLS=ON; fi
+if [ "$LTO" = 1 ]; then SUFFIX="$SUFFIX-lto"; OPTIONS[1]=-DAW_NX_LTO=ON; OPTIONS+=("-DAW_NX_LTO_JOBS=$JOBS"); fi
+case "$PGO" in
+    "") ;;
+    generate) SUFFIX="$SUFFIX-pgogen" ;;
+    use) SUFFIX="$SUFFIX-pgo"
+         # Named every time: a folder configured with another profile would keep that one.
+         OPTIONS+=("-DAW_NX_PGO_PROFILE=${PGO_PROFILE:-$ROOT/switch/pgo/$TITLE.profdata}") ;;
+    *) echo "PGO: generate or use, not $PGO" >&2; exit 1 ;;
+esac
+BUILD="$ROOT/out/switch-ppc-$TITLE$SUFFIX"
+if [ "${PRINT:-}" = folder ]; then echo "$BUILD"; exit 0; fi
 dos2unix -q "$ROOT/switch/cmake/"*.cmake "$ROOT/switch/ppc/CMakeLists.txt" 2>/dev/null || true
 cmake -S "$ROOT/switch/ppc" -B "$BUILD" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$ROOT/switch/cmake/switch-clang.cmake" \
-    -DAW_NX_TITLE="$TITLE"
+    -DAW_NX_TITLE="$TITLE" "${OPTIONS[@]}"
 cmake --build "$BUILD" -j "$JOBS"
 ls -la "$BUILD"/libppc_"$TITLE".a

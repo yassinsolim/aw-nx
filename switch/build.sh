@@ -11,6 +11,11 @@
 #   JOBS=<n>                parallel compiles (default 2; the recompiled sources are large)
 #   NVK_SDK=<folder>        a ready NVK SDK (lib/libvulkan.a, include/vulkan), such as the
 #                           one switch/setup.sh downloads; step 2 is then skipped
+#   DIRECT=1 LTO=1 PGO=generate|use
+#                           how the recompiled code is optimised (switch/build_ppc.sh), each
+#                           off unless asked. A program built with any of them is in a
+#                           folder of its own, out/switch-<title>-direct-lto and the like, so
+#                           that out/switch-<title> is always the plain one.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TITLE="${TITLE:-aw}"
@@ -35,14 +40,27 @@ if [ ! -f "$NVK_SDK/lib/libvulkan.a" ] || { [ "$FORCE" = 1 ] && [ -d "$MESA_DIR/
     NVK_SDK="$MESA_DIR/mesa-unified-install/opt/devkitpro/portlibs/switch"
 fi
 TITLE="$TITLE" JOBS="$JOBS" bash "$ROOT/switch/build_ppc.sh"
+PPC_BUILD="$(TITLE="$TITLE" PRINT=folder bash "$ROOT/switch/build_ppc.sh")"
 
-BUILD="$ROOT/out/switch-$TITLE"
+BUILD="$ROOT/out/switch-$TITLE${PPC_BUILD#"$ROOT/out/switch-ppc-$TITLE"}"
 if [ ! -f "$BUILD/build.ninja" ]; then
     cmake -S "$ROOT/switch" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" -DAW_NX_TITLE="$TITLE" \
-        -DAW_NX_MESA_SDK="$NVK_SDK" -DAW_NX_MESA_SOURCE="$MESA_DIR"
+        -DAW_NX_MESA_SDK="$NVK_SDK" -DAW_NX_MESA_SOURCE="$MESA_DIR" \
+        -DAW_NX_PPC_LIBRARY="$PPC_BUILD/libppc_$TITLE.a"
 fi
-ninja -C "$BUILD" -j "$JOBS"
+# With direct calls, a hook of a function the library calls directly is a second
+# definition of it and does not link: say which hook, in plainer words than the
+# linker's, and check every build that did link (tools/direct_calls.py).
+hooks_reached() {
+    [ "${DIRECT:-0}" != 1 ] || python3 "$ROOT/tools/direct_calls.py" \
+        --library "$PPC_BUILD/libppc_$TITLE.a" --objects "$BUILD" --nm aarch64-none-elf-nm
+}
+if ! ninja -C "$BUILD" -j "$JOBS"; then
+    hooks_reached || true
+    exit 1
+fi
+hooks_reached
 ls -la "$BUILD/$TITLE.nro"
 # The project's icon is in the NRO, not libnx's default (tools/nro_icon.py).
 python3 "$ROOT/tools/nro_icon.py" --nro "$BUILD/$TITLE.nro"
