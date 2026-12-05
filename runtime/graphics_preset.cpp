@@ -277,10 +277,15 @@ void graphics_preset::Engine::Apply(Level level, const char* why)
              env::Text("MW2_NETWORK") ? env::Text("MW2_NETWORK") : "");
     }
     ApplySun();
-    if (m_plan.Owns(Cut::ModelDetail) && (m_turning || !env::Text("MW2_LOD_BIAS")))
+    // An MW2_LOD_BIAS in the environment that is the level's own number is the runtime's default under this level
+    // (switch/system_switch.cpp gives it so from the same plan), not a word of the player's: only another number is
+    // theirs, and decides.
+    const char* const given = env::Text("MW2_LOD_BIAS");
+    const bool theirs = given && std::fabs(env::Real("MW2_LOD_BIAS", 0.0) - DetailAt(level)) > 1e-6;
+    if (m_plan.Owns(Cut::ModelDetail) && (m_turning || !theirs))
         live::SetDetailBias(DetailAt(level));
     else if (m_plan.Owns(Cut::ModelDetail))
-        LOGI("preset: MW2_LOD_BIAS=%s decides the model detail, not the level's row", env::Text("MW2_LOD_BIAS"));
+        LOGI("preset: MW2_LOD_BIAS=%s decides the model detail, not the level's row", given);
     if (m_turning) report::Variant(kTurnLabel[int(level)]);
 }
 

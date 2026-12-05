@@ -936,6 +936,19 @@ namespace
             Clear("MW2_LOD_BIAS");
         }
         {
+            // The runtime's own default under a level is the level's number (system_switch.cpp): that is the level's
+            // row, set through the switch, and not the player's word.
+            Put("MW2_LOD_BIAS", "4");
+            World world(2);
+            g_title = &world.title;
+            g_sun.clear(); g_bias.clear();
+            Engine engine(Offline(Level::Lowest), FarMode::Skip, 65);
+            world.Register(engine);
+            world.Run(engine, 100);
+            Check(!g_bias.empty() && g_bias.back() == 4.0, "an MW2_LOD_BIAS that is the level's own number is the level's, set through the switch");
+            Clear("MW2_LOD_BIAS");
+        }
+        {
             // MW2_POST given: the post effects hook carries it out, the preset does not write the same dvars.
             Put("MW2_POST", "full");
             World world(2);
