@@ -6,7 +6,7 @@
 // as a small tool:
 //
 //     translate-shader [--compile] [--pixel-records] [--uniform-constants] [--host-order]
-//                      [--vertex-texels] [--scaled] <file.ucode> [out.spv]
+//                      [--vertex-texels] [--vertex-uniforms] [--pixel-texels] [--scaled] <file.ucode> [out.spv]
 //
 // The shader type comes from the file name, which is how MW2_DUMP_SHADERS
 // writes them (vertex_*.ucode / pixel_*.ucode).
@@ -23,8 +23,11 @@
 // --host-order a vertex shader for a device without a shadow of guest memory,
 // whose vertex data the renderer copies in host byte order
 // (shader::VertexOrder::Host), --vertex-texels a vertex shader that fetches
-// its vec4 from a texel buffer (shader::VertexArena::Texels), and --scaled
-// a shader for render targets larger than the title's.
+// its vec4 from a texel buffer (shader::VertexArena::Texels), --vertex-uniforms
+// one whose float constants are a uniform block (shader::VertexConstants::Uniform:
+// with the two before it, the Switch's vertex shaders under NVK), --pixel-texels
+// a pixel shader that reads its record as texels (shader::PixelArena::Texels),
+// and --scaled a shader for render targets larger than the title's.
 #include "../runtime/gpu/vulkan/shader_translator.h"
 #include "../runtime/gpu/vulkan/pipeline.h"
 
@@ -36,7 +39,7 @@
 int main(int argc, char** argv)
 {
     bool compile = false, pixelRecords = false, uniformConstants = false, hostOrder = false, scaled = false;
-    bool vertexTexels = false, pixelTexels = false;
+    bool vertexTexels = false, pixelTexels = false, vertexUniforms = false;
     int arg = 1;
     for (; arg < argc && std::strncmp(argv[arg], "--", 2) == 0; arg++)
     {
@@ -45,6 +48,7 @@ int main(int argc, char** argv)
         else if (std::strcmp(argv[arg], "--uniform-constants") == 0) uniformConstants = true;
         else if (std::strcmp(argv[arg], "--host-order") == 0) hostOrder = true;
         else if (std::strcmp(argv[arg], "--vertex-texels") == 0) vertexTexels = true;
+        else if (std::strcmp(argv[arg], "--vertex-uniforms") == 0) vertexUniforms = true;
         else if (std::strcmp(argv[arg], "--pixel-texels") == 0) pixelTexels = true;
         else if (std::strcmp(argv[arg], "--scaled") == 0) scaled = true;
         else { std::fprintf(stderr, "translate-shader: no switch %s\n", argv[arg]); return 2; }
@@ -52,7 +56,8 @@ int main(int argc, char** argv)
     if (argc <= arg)
     {
         std::fprintf(stderr, "usage: translate-shader [--compile] [--pixel-records] [--uniform-constants]"
-                             " [--host-order] [--vertex-texels] [--scaled] <file.ucode> [out.spv]\n");
+                             " [--host-order] [--vertex-texels] [--vertex-uniforms] [--pixel-texels] [--scaled]"
+                             " <file.ucode> [out.spv]\n");
         return 2;
     }
 
@@ -87,7 +92,9 @@ int main(int argc, char** argv)
                                     hostOrder ? shader::VertexOrder::Host : shader::VertexOrder::Guest,
                                     vertexTexels ? shader::VertexArena::Texels
                                                  : shader::VertexArena::Storage,
-                                    pixelTexels ? shader::PixelArena::Texels : shader::PixelArena::Storage);
+                                    pixelTexels ? shader::PixelArena::Texels : shader::PixelArena::Storage,
+                                    vertexUniforms ? shader::VertexConstants::Uniform
+                                                   : shader::VertexConstants::Arena);
 
     std::printf("%-40s %s\n", path.c_str(), shader::Describe(result).c_str());
     if (!result.ok) return 1;

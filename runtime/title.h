@@ -717,6 +717,38 @@
 #define T_DATA_CgFovDvar          0x828FD160u
 #define T_DVAR_REAL               12u
 
+// ---- dynamic lights (dynamic_lights.cpp) ----
+// The lights a frame's effects add are the scene's (84BC3280), which
+// R_ClearScene (sub_825CB2D8) empties and hands r_dlightLimit's number
+// (+0x7408C; the dvar's pointer is at 849460C0): an omni light by
+// sub_825CC3F0 (from the effects' sub_822D7570), up to 32 of 0x70 bytes from
+// +0x74108, counted at +0x74104; a spot by sub_825CC590 (sub_822D76B8), the
+// one at +0x74090, counted at +0x74088. A light is its kind (+0: 2 a spot, 3
+// an omni), colour (+8), origin (+0x2C) and radius (+0x38).
+//
+// This function is a view's: sub_825CA5C0 tests each light's sphere against
+// the view (sub_825919B0, sub_825DEDD0; the answers at +0x74F08, the spot's
+// at +0x74100), keeps the limit's number of them (sub_825ADD00, the best by
+// sub_825ADB58) and copies those after the level's own lights in the
+// frame's data (pointer at 84A01534: the lights from +0xD0C80, how many are
+// drawn at +0x20C0). Then each light's surfaces: the world's and the
+// level's placed models inside the light's bounds (sub_825AEBA0), and
+// sub_825AED48 for what moves: every scene object the view kept (the
+// objects from +0x80D74, 0x7C bytes each, counted at +0x80D6C, a byte each
+// from +0x90574 that is 1 for one in view; its box's middle at +0x2C and
+// half its size at +0x38) whose box
+// is within an omni's radius of its origin, or meets a spot's cone, has ALL
+// its surfaces put on the light's list (sub_825CD818 with technique 0x19;
+// the lists from +0x74F28, 0x2008 bytes a light: a count and 1024 draws).
+// The models without bones likewise by their sphere (from +0x9138C, 0x4C
+// bytes, counted at +0x91380, in view at +0xA438C; sub_825C9A10). Nothing
+// is tested a surface: an object is lit whole or not at all, as it is drawn
+// whole or not at all.
+#define T_R_ViewDynamicLights  825CAD80   // (view, 1 for the frame's first view)
+#define T_DATA_Scene              0x84BC3280u
+#define T_DATA_FrameDataPtr       0x84A01534u
+#define T_DATA_WorldPtr           0x84992F10u   // rgp.world; the level's own lights are counted at +0x28
+
 // Not derived for this title: the code that reads each of these checks for zero.
 #define T_DATA_DeviceTable        0u
 #define T_DATA_ClientStates       0u

@@ -611,6 +611,7 @@ namespace vk::renderer::detail
         SceneFrame(worldDrawn);
         ZcullFrame(worldDrawn);
         EarlyZFrame(worldDrawn);
+        ViewCullFrame(worldDrawn);
         gpu::cuts::Frame(worldDrawn);
         gpu::chip_cuts::Frame(worldDrawn);
         NvkSwitchFrame(worldDrawn);
@@ -638,6 +639,7 @@ namespace vk::renderer::detail
         }
         else g.worldStreak = 0;
         EndFrameDraws(g.frames, worldDrawn);
+        DumpDrawsFrame(g.frames, worldDrawn);
         // A capture ends and begins between submissions as the GPU gets them,
         // and the window must not copy the frame out before it is submitted:
         // both come after the submission, on the recorder thread.

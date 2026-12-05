@@ -850,6 +850,15 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         g.setupNanoseconds += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - setupFrom).count());
 
+    // MW2_VIEW_CULL: a draw with every vertex beyond one plane of the view
+    // rasterises nothing. It is left out here, with its pass open as it
+    // would be and before anything of it is copied.
+    if (ViewCulled(r, call, scissor))
+    {
+        Skip("every vertex outside the view (MW2_VIEW_CULL)");
+        return;
+    }
+
     // Before the constants, because the highest index in the run is what says how
     // much of the vertex buffer the fetch constants have to bring across.
     DrawPlace place;
@@ -1435,6 +1444,10 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         static uint64_t made = 0;
         if (every && ++made % every == 0) throw std::bad_alloc();
     }
+    if constexpr (diag::kOn)
+        if (DumpingDraws())
+            DumpDraw(r, call, vertex->translation, lowestVertex, highestVertex,
+                     depthOnly || !key.colourMask, rectangles, op.joins);
     gpu::detail::SetCurrentDrawStage("Draw_Record");
     vk::record::Joining(op);
     colourTarget->draws++;
