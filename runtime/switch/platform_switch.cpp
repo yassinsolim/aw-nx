@@ -4,6 +4,7 @@
 #include "../log.h"
 #include "../heap_owner.h"
 #include "horizon.h"
+#include "core3_switch.h"
 #include <switch.h>
 #include <pthread.h>
 
@@ -31,29 +32,13 @@ namespace
         return id;
     }
 
-    // An application has cores 0 to 2; the fourth is the system's, and a
-    // process whose NPDM allows it (an hbl.nsp patched for it, as mw2nx's
-    // forwarder is) may use it as well. MW2_CORE3=0 keeps to the three.
-    u32 AllCores()
-    {
-        static const u32 mask = [] {
-            u64 process = 0;
-            if (R_FAILED(svcGetInfo(&process, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) || !(process & 0b111))
-                process = 0b111;
-#ifdef MW2_SWITCH2
-            // The Switch 2 gives an application more cores: every one its mask has.
-            u32 cores = u32(process & 0xFF);
-#else
-            u32 cores = u32(process & 0b1111);
-#endif
-            const char* asked = std::getenv("MW2_CORE3");
-            if (asked && asked[0] == '0') cores &= 0b111;
-            LOGI("switch: the process may run on cores 0x%X; its threads use 0x%X%s", u32(process), cores,
-                 cores & 0b1000 ? "" : (process & 0b1000) ? " (MW2_CORE3=0)" : " (hbl.nsp keeps core 3 out)");
-            return cores;
-        }();
-        return mask;
-    }
+    // The cores a thread is asked for: every one the process has. An
+    // application has cores 0 to 2; the fourth is the system's, and a process
+    // whose NPDM allows it (an hbl.nsp patched for it, a forwarder made in
+    // Sphaira with CPU Cores 4) has it as well. What a thread gets of them is
+    // core3's to say (MW2_CPU_CORES): all of them, as every run so far has
+    // had, unless the player chose three cores or four by rule.
+    u32 AllCores() { return core3::ProcessCores(); }
 
     // The title's frame threads, the main thread, the recorder and the
     // texture readers: off the ring consumer's core.
@@ -65,8 +50,8 @@ namespace
     // step (SetThreadAffinity).
     void KeepOffConsumerCore(Handle thread)
     {
-        svcSetThreadCoreMask(thread, -1, AllCores());
-        svcSetThreadCoreMask(thread, 0, PerformanceCores());
+        core3::SetMask(thread, -1, AllCores());
+        core3::SetMask(thread, 0, PerformanceCores());
     }
 
     // Priorities: 0 is the highest an application may have, 0x3F the lowest
@@ -125,9 +110,17 @@ extern "C" Result __wrap_threadCreate(Thread* t, ThreadFunc entry, void* arg, vo
     if (prio == 0x3B) prio = kNormalPriority;
     if (!stack_mem && stack_sz < kLeast) stack_sz = kLeast;
     const heap::Owned owned(heap::kThreads);
-    const Result rc = __real_threadCreate(t, entry, arg, stack_mem, stack_sz, prio, cpuid);
+    // The entry the new thread starts at: core3's, which has it take its place
+    // before it does anything (newlib gives it the whole process mask after
+    // this call and before it starts), or its own where there is nothing to do.
+    ThreadFunc start = entry;
+    void* startArgument = arg;
+    core3::WrapEntry(entry, arg, &start, &startArgument);
+    const Result rc = __real_threadCreate(t, start, startArgument, stack_mem, stack_sz, prio, cpuid);
+    if (R_FAILED(rc) && start != entry) core3::DropEntry(startArgument);
     if (R_SUCCEEDED(rc) && t)
     {
+        core3::Created(uint32_t(t->handle));
         std::lock_guard g(g_createdLock);
         if (std::find(g_created.begin(), g_created.end(), uint32_t(t->handle)) == g_created.end())
             g_created.push_back(uint32_t(t->handle));
@@ -150,13 +143,13 @@ bool platform::IsMainThread() { return CurrentThread() == g_mainThread.load(std:
 // The kernel keeps no name for a thread.
 void platform::SetThreadName(const char*) {}
 
-void platform::LowerThreadPriority() { svcSetThreadPriority(CUR_THREAD_HANDLE, LowerPriority()); }
-void platform::IdleThreadPriority() { svcSetThreadPriority(CUR_THREAD_HANDLE, kIdlePriority); }
-void platform::GuestThreadPriority() { svcSetThreadPriority(CUR_THREAD_HANDLE, GuestBase()); }
+void platform::LowerThreadPriority() { core3::SetPriority(CUR_THREAD_HANDLE, LowerPriority()); }
+void platform::IdleThreadPriority() { core3::SetPriority(CUR_THREAD_HANDLE, kIdlePriority); }
+void platform::GuestThreadPriority() { core3::SetPriority(CUR_THREAD_HANDLE, GuestBase()); }
 
 void horizon::RaiseAudioPriority()
 {
-    const Result rc = svcSetThreadPriority(CUR_THREAD_HANDLE, kAudioPriority);
+    const Result rc = core3::SetPriority(CUR_THREAD_HANDLE, kAudioPriority);
     KeepOffConsumerCore(CUR_THREAD_HANDLE);
     LOGI("switch: an audio thread (%u) runs at priority 0x%X, off the ring consumer's core%s", platform::ThreadId(),
          unsigned(kAudioPriority), R_SUCCEEDED(rc) ? "" : " -- refused");
@@ -187,7 +180,7 @@ void platform::GuestThreadPriority(int increment, uintptr_t handle)
                        : increment > -15  ? std::min(base + 1, kIdlePriority)
                                           : LowerPriority();
     const Handle thread = handle ? Handle(handle) : CUR_THREAD_HANDLE;
-    svcSetThreadPriority(thread, priority);
+    core3::SetPriority(thread, priority);
     if (priority == kAudioPriority) KeepOffConsumerCore(thread);
 }
 
@@ -213,10 +206,10 @@ void platform::SetThreadAffinity(ThreadAffinityRole role, uint32_t thread)
     if (ideal >= 0)
     {
         // The ideal core has to be in the mask at every step, the current one too.
-        svcSetThreadCoreMask(CUR_THREAD_HANDLE, -1, AllCores());
-        svcSetThreadCoreMask(CUR_THREAD_HANDLE, ideal, mask);
+        core3::SetMask(CUR_THREAD_HANDLE, -1, AllCores());
+        core3::SetMask(CUR_THREAD_HANDLE, ideal, mask);
     }
-    else svcSetThreadCoreMask(CUR_THREAD_HANDLE, -1, mask);
+    else core3::SetMask(CUR_THREAD_HANDLE, -1, mask);
 }
 
 uint32_t platform::CoreCount(ThreadAffinityRole role)
@@ -224,9 +217,9 @@ uint32_t platform::CoreCount(ThreadAffinityRole role)
     switch (role)
     {
     case ThreadAffinityRole::PrimeCore:       return 1;
-    case ThreadAffinityRole::PerformanceCore: return uint32_t(__builtin_popcount(PerformanceCores()));
+    case ThreadAffinityRole::PerformanceCore: return uint32_t(__builtin_popcount(core3::Allowed(PerformanceCores())));
     case ThreadAffinityRole::WorkerCore:
-    case ThreadAffinityRole::SpareCore:       return uint32_t(__builtin_popcount(AllCores()));
+    case ThreadAffinityRole::SpareCore:       return uint32_t(__builtin_popcount(core3::Allowed(AllCores())));
     case ThreadAffinityRole::Default:         return 0;
     }
     return 0;

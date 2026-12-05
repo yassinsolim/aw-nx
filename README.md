@@ -352,8 +352,9 @@ shorter than a stock game's at either rate; `MW2_POWER_LOG=<seconds>` logs
 battery, charger and temperatures (every 60 s by default).
 
 Optional as well, for 11% more of the processor at any clocks: let homebrew use
-the fourth CPU core, which is otherwise the system's. Patch Atmosphère's
-`hbl.nsp`, keeping the original:
+the fourth CPU core, which is otherwise the system's. A process has it only if
+its NPDM allows it: a forwarder made in Sphaira with **CPU Cores: 4**, or
+Atmosphère's `hbl.nsp` patched, keeping the original:
 
 ```sh
 python3 switch/dev/hbl_core3.py hbl.nsp hbl_core3.nsp
@@ -361,7 +362,13 @@ python3 switch/dev/hbl_core3.py hbl.nsp hbl_core3.nsp
 ```
 
 It takes effect at the next title takeover, and the log's `switch: the process
-may run on cores 0xF` line confirms it.
+may run on cores 0xF` line confirms it; with only three cores the log says so
+and nothing changes. The launcher's **CPU cores** row (`MW2_CPU_CORES` in
+`.env`) is what the game does with the core: unset, every thread may use it;
+`3` keeps every thread off it; `4` lets only the named threads on, with a
+failsafe that gives it back to the system. The core is shared with the system's
+services, so read [docs/fourth-core.md](docs/fourth-core.md) first: why it needs
+care, the forwarder route, and what the log says.
 
 ## For developers
 

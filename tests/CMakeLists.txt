@@ -235,3 +235,18 @@ if(WIN32)
     target_link_options(heap-zone-test PRIVATE -static)
     target_link_options(stale-disconnect-test PRIVATE -static)
 endif()
+
+# ---- the Switch's fourth core -----------------------------------------------
+# Where the game's threads may go over the process's cores (runtime/switch/
+# core3_switch.h): the rules that name the threads allowed on the system's core,
+# the cores each placement leaves a thread, the failsafe that gives the core
+# back and the turn that compares three placements in one run. The kernel and
+# the threads are a console's; what they are asked is here. The design is
+# bo2-360-nx's (THIRD_PARTY.md).
+add_executable(core3-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/core3_test.cpp")
+target_include_directories(core3-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME core3 COMMAND core3-test)
+if(WIN32)
+    target_link_options(core3-test PRIVATE -static)
+endif()

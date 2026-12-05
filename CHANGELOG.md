@@ -92,6 +92,24 @@ port's changes, which this fork shares its runtime with, are in
     copy and the display's colour table) as a row of its own, and
     `MW2_TRACE_PACING` fits the Switch (24 MB) and names its threads;
     `tools/pacing_table.py` reads it.
+- **The Switch's fourth core, by choice**. `MW2_CPU_CORES` (the launcher's **CPU
+  cores** row) says what the game does with core 3, which the system keeps and
+  which a process has only if its NPDM allows it: a forwarder made in Sphaira
+  with CPU Cores 4, or a patched `hbl.nsp`. Unset is the placement every run
+  has had, every thread allowed on it. `3` keeps every thread, the ones libnx
+  makes included, to cores 0 to 2. `4` is `3` with rules
+  (`MW2_CPU_CORES_RULES`; by default `Server` shares core 3 and the sound's
+  mixer has it alone, at its priority), a meter of core 3 read every second
+  (the log's `core3:` lines) and a failsafe that puts every thread back on
+  cores 0 to 2 when the threads pinned there hold over 85% of it for 2 s.
+  `MW2_CPU_CORES_TURN=<world frames>` takes the three in turn inside one run,
+  for `frame_table.py --ab`. With three cores the log says so and nothing
+  changes. The key replaces `MW2_CORE3` (`3` is `MW2_CORE3=0`). The clamp, the
+  rules, the meter and the failsafe are bo2-360-nx's design, written again for
+  this game's threads ([docs/fourth-core.md](docs/fourth-core.md),
+  [THIRD_PARTY.md](THIRD_PARTY.md)). Tested on a PC (`tests/core3_test.cpp`,
+  `tests/hbl_core3_test.py`); no console run yet, and what it is worth is for
+  one to say. `switch/dev/hbl_core3.py` gained `--show` and `--like-forwarder`.
 
 ## 0.3.1
 

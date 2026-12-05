@@ -238,7 +238,8 @@ Each guest thread is a detached host thread with its own guest stack (at least
 ### The Switch's cores
 
 An application has cores 0 to 2, and core 3, the system's, where its NPDM
-allows it (`MW2_CORE3`; the log's `switch: the process may run on cores` line).
+allows it (`MW2_CPU_CORES`, [fourth-core.md](fourth-core.md); the log's `switch:
+the process may run on cores` line).
 Horizon runs, on each core, the highest priority thread whose turn it is there
 and keeps it until it waits: there is no time slice but at the lowest
 priority. A thread that is ready and not running moves to another core of its

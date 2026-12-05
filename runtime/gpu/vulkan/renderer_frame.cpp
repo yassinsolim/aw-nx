@@ -13,6 +13,7 @@
 #include "../../report.h"
 #ifdef MW2_SWITCH
 #include "../../switch/horizon.h"
+#include "../../switch/core3_switch.h"
 #endif
 
 #include <algorithm>
@@ -614,6 +615,7 @@ namespace vk::renderer::detail
         gpu::chip_cuts::Frame(worldDrawn);
 #ifdef MW2_SWITCH
         horizon::ClocksFrame(worldDrawn);
+        core3::Frame(worldDrawn);
 #endif
         adaptive::Frame(worldDrawn, SceneNow());
         SetCutsceneActive(!worldDrawn);
