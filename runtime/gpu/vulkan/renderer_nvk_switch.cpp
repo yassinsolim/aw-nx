@@ -2,8 +2,9 @@
 // patch leaves off until the program asks, and the program's three switches
 // for them. The patch carries them from the Black Ops II port (bo2-360-nx,
 // GPL-3.0, patches/mesa-bo2zm.patch; THIRD_PARTY.md), which turns them on.
+// All three are off here until a console run has shown each (kOnByDefault).
 //
-//   MW2_NVK_STATE_COPY (on)   a pipeline bind copies only the fixed-state
+//   MW2_NVK_STATE_COPY (off)  a pipeline bind copies only the fixed-state
 //        groups whose fingerprint differs from what the command buffer holds,
 //        where vk_dynamic_graphics_state_copy walked every group. Exact, and
 //        Mesa checks itself: the first 20,000 binds and then one in 1,024 run
@@ -79,11 +80,11 @@ namespace
 
     enum { kState, kEngine, kViews, kCount };
     Switch g_switch[kCount] = {
-        { "MW2_NVK_STATE_COPY", "MW2_NVK_STATE_COPY_TURN", true, "NVK state copy by fingerprints on",
+        { "MW2_NVK_STATE_COPY", "MW2_NVK_STATE_COPY_TURN", kOnByDefault, "NVK state copy by fingerprints on",
           "NVK state copy by fingerprints off" },
-        { "MW2_NVK_COPY_ENGINE", "MW2_NVK_COPY_ENGINE_TURN", false, "NVK image copies on the copy engine",
+        { "MW2_NVK_COPY_ENGINE", "MW2_NVK_COPY_ENGINE_TURN", kOnByDefault, "NVK image copies on the copy engine",
           "NVK image copies through vk_meta" },
-        { "MW2_NVK_KIND_VIEWS", "MW2_NVK_KIND_VIEWS_TURN", false, "NVK kind views on", "NVK kind views off" },
+        { "MW2_NVK_KIND_VIEWS", "MW2_NVK_KIND_VIEWS_TURN", kOnByDefault, "NVK kind views on", "NVK kind views off" },
     };
 
     // What is asked of Mesa. Relaxed stores to int32 fields Mesa reads with

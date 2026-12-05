@@ -65,6 +65,12 @@ namespace vk::nvk_switch
     // the console's own clocks are the slowest there is.
     constexpr int32_t kImageCopies = 2;
 
+    // Whether each of the three paths is on when its key is unset: none is,
+    // until a console run has shown it (the fingerprint copy checks itself
+    // against the usual copy, which is an argument for turning it on after
+    // its run, not before).
+    constexpr bool kOnByDefault = false;
+
     // What a switch's key and its _TURN make of a run.
     struct Plan
     {

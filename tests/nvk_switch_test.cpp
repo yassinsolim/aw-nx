@@ -177,6 +177,13 @@ namespace
 
     void Decisions()
     {
+        // The contract: a new behaviour is off until a console run has shown it, and the three switches
+        // all take their default from this one constant: an unset key is off, and a key of 1 turns it on.
+        Check(!kOnByDefault, "none of the three paths is on by default");
+        Plan def = Decide(nullptr, nullptr, kOnByDefault);
+        Check(!def.on && !def.turn, "an unset key is off");
+        def = Decide("1", nullptr, kOnByDefault);
+        Check(def.on, "a key of 1 is on");
         // Unset: the default, no turn.
         Plan p = Decide(nullptr, nullptr, true);
         Check(p.on && !p.turn && !p.ignored, "unset, on by default: on");
