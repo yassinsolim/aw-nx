@@ -612,6 +612,7 @@ namespace vk::renderer::detail
         EarlyZFrame(worldDrawn);
         gpu::cuts::Frame(worldDrawn);
         gpu::chip_cuts::Frame(worldDrawn);
+        NvkSwitchFrame(worldDrawn);
 #ifdef MW2_SWITCH
         horizon::ClocksFrame(worldDrawn);
 #endif

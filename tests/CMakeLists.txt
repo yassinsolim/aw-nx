@@ -250,6 +250,18 @@ add_test(NAME warmup-list-player COMMAND warmup-list-test player)
 add_test(NAME warmup-list-floor COMMAND warmup-list-test floor)
 add_test(NAME warmup-list-off COMMAND warmup-list-test off)
 
+# ---- the NVK driver paths the renderer switches --------------------------------
+# The three weak-symbol structures of the Mesa patch against their mirrors in
+# runtime/gpu/vulkan/renderer_nvk_switch.h (the patch is read, field by field),
+# that the patch leaves each path off, and what a key and its _TURN make of a
+# run. The driver itself is a console's.
+add_executable(nvk-switch-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/nvk_switch_test.cpp")
+target_include_directories(nvk-switch-test PRIVATE "${MW2_RUNTIME}")
+target_compile_definitions(nvk-switch-test PRIVATE
+    AW_NX_PATCH="${CMAKE_CURRENT_SOURCE_DIR}/../switch/patches/mesa-mw2nx.patch")
+add_test(NAME nvk-switch COMMAND nvk-switch-test)
+
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
@@ -272,4 +284,5 @@ if(WIN32)
     target_link_options(stale-disconnect-test PRIVATE -static)
     target_link_options(warmup-floor-test PRIVATE -static)
     target_link_options(warmup-list-test PRIVATE -static)
+    target_link_options(nvk-switch-test PRIVATE -static)
 endif()

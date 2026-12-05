@@ -1127,6 +1127,11 @@ namespace vk::renderer::detail
     // A world frame finished, which takes MW2_EARLY_Z_TURN's comparison a
     // step (renderer_draw.cpp).
     void EarlyZFrame(bool world);
+    // NVK's three paths that stay off until asked (renderer_nvk_switch.cpp):
+    // asked once at start-up, and a frame finished, which takes the _TURN
+    // keys' comparison a step.
+    void NvkSwitchStart();
+    void NvkSwitchFrame(bool world);
 
     // The scene drawn smaller (renderer_scene.cpp). Whether the device and
     // the switches have it, decided once at start-up; a frame finished, which

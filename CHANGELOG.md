@@ -92,6 +92,37 @@ port's changes, which this fork shares its runtime with, are in
     copy and the display's colour table) as a row of its own, and
     `MW2_TRACE_PACING` fits the Switch (24 MB) and names its threads;
     `tools/pacing_table.py` reads it.
+  - **Three driver paths the Mesa patch carries and the renderer never
+    asked for** (the Black Ops II port's `bo2-360-nx`, GPL-3.0, switches
+    them on), each off until a console run has shown it:
+    `MW2_NVK_STATE_COPY=1` (a pipeline bind copies only the fixed-state
+    groups whose fingerprint differs; exact, and Mesa compares it with the
+    usual copy on its first 20,000 binds and one in 1,024 after, turning it
+    off on a difference),
+    `MW2_NVK_COPY_ENGINE=1` (image-to-image copies on the copy engine: it
+    moves work from the recorder thread to a chip that Retreat already
+    waits for) and `MW2_NVK_KIND_VIEWS=1` (one mapping of a texture block per
+    memory kind). Each has a `_TURN` that has it and the old path take
+    turns inside one launch, and `MW2_REPORT=1` logs what each did every 10
+    s. The log's `nvk: driver paths` line says the three states at start.
+    Not run on a console: the PC checks that the structures the renderer
+    reads match the patch (`ctest nvk-switch`).
+  - **Build options for how the runtime is compiled** (the Black Ops II port
+    builds all of its code with `-O3`, LTO and profile-guided optimisation
+    and reports +9.8% from LTO and +9.0% from PGO on theirs; here the guest
+    code is clang's static library, which these do not touch, and only the
+    runtime, the renderer and the XMA decoder are GCC's):
+    `-DAW_NX_RUNTIME_O3=ON` takes `-O3` for the files the console's profile
+    names (the renderer and what feeds it, the kernel's waits, the sound and
+    the decoder's hot files), `-DAW_NX_RUNTIME_LTO=ON` links the runtime and
+    the decoder with `-flto`, and `-DAW_NX_RUNTIME_PGO=generate|use`
+    prepares GCC's profile counters (written to `sdmc:/aw-nx/pgo` at
+    `exit()`; the training run is a console's). All off by default; the
+    frame pointer stays, since the crash report, the hang dump and
+    `MW2_PROFILE` walk it. All three programs build with the options on and
+    off on a PC; none has run on a console. `-O3` adds 113 KB of code to a
+    40 MB program, LTO takes 120 to 150 KB off it
+    ([docs/runtime.md](docs/runtime.md#how-the-switchs-runtime-is-compiled)).
 
 - **Clocks: Handheld boost, the graphics chip at 460.8 MHz in the hand (off
   unless you choose it).** In the hand the console gives a game the graphics
