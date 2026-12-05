@@ -67,8 +67,10 @@ endif()
 # is how the runtime's hooks take a function's place, and which no compiler
 # inlines: another definition may come. In the copies the functions the
 # runtime does not name are called by their own name and their alias is a
-# strong one (97% of a title's calls). What keeps a hook reached is in the
-# tool's notes: a hook of a function called directly does not link.
+# strong one (95 to 97% of a title's calls: fewer the more functions the
+# runtime names). What keeps a hook reached is in the tool's notes: a hook
+# of a function called directly does not link, and a build's check reads the
+# library's calls, none of which may go past a weak name.
 option(AW_NX_DIRECT_CALLS "Calls between the recompiled functions nothing hooks are direct, so they may be inlined" OFF)
 # The negated multiply-adds as the console computes them. vnmsubfp, fnmsub
 # and fnmadd do not negate a NaN result on the PowerPC ("a QNaN result is not
@@ -163,7 +165,9 @@ endfunction()
 # of awmp17's functions on made-up inputs (5 December 2026), 1,246 left the
 # same bytes in the plain, direct, ThinLTO and profiled libraries; in two
 # (sub_8229CE78, sub_8229D3F8) the ThinLTO libraries left NaNs of the other
-# sign, and FFFFFFFF where the plain one left 7F7F7F7F.
+# sign, and FFFFFFFF where the plain one left 7F7F7F7F. That was the negated
+# multiply-adds, which AW_NX_FP_EXACT above now writes as the console
+# computes them.
 option(AW_NX_LTO "Optimise the recompiled code across its files (ThinLTO; needs lld)" OFF)
 set(AW_NX_LTO_JOBS 2 CACHE STRING "How many modules ThinLTO optimises at a time")
 

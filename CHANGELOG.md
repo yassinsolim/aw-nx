@@ -166,57 +166,6 @@ port's changes, which this fork shares its runtime with, are in
     copy and the display's colour table) as a row of its own, and
     `MW2_TRACE_PACING` fits the Switch (24 MB) and names its threads;
     `tools/pacing_table.py` reads it.
-- **How the Switch's recompiled code is built: three options, each off
-  unless asked, none of them measured on a console yet.** The title's
-  53,000 functions were compiled a file at a time, and every call between
-  them goes through a weak name, which a hook may replace and which no
-  compiler inlines. `switch/build.sh` and `switch/build_ppc.sh` take, each
-  combination in a build folder of its own (without them the calls and the
-  link are as they were):
-  - `DIRECT=1`: a call of a function nothing hooks goes to the function
-    itself, so it may be inlined (`tools/direct_calls.py`, on a copy of the
-    generated files): 104,092 of the 106,981 calls of title update 17's
-    multiplayer, the 46 functions the runtime names being left as they
-    were. A hook of a function the library calls directly does not link,
-    the build says which hook, and `tests/direct_calls_test.py` fails when
-    the runtime's sources define a guest function in a way the tool does
-    not read.
-  - `LTO=1`: the generated files are optimised together (ThinLTO: lld
-    makes one object of them, which the usual link takes; the runtime
-    stays devkitA64 GCC's and is not in it). Title update 17: two minutes,
-    under 1 GB, six modules at a time.
-  - `PGO=generate`, then `PGO=use`: a build that counts what the
-    recompiled code runs and writes it to
-    `sdmc:/aw-nx/pgo/<title>_<n>.profraw` every minute as the game goes
-    (`switch/pgo/counters.cpp`; `MW2_PGO_PERIOD=<seconds>`), and a build
-    optimised with what `switch/pgo/pgo_check.py --merge` makes of those
-    files, once it has checked that the functions a match's time goes to
-    ran in the training and that the profile is of this code. The counting
-    build is slower and is not for playing.
-
-  Title update 17's program is 41.5 MB as it was, 42.1 MB with direct
-  calls and 44.4 MB with ThinLTO as well. The direct calls, the question
-  asked of a profile and the profile written as the game goes are
-  [bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx)'s
-  ([THIRD_PARTY.md](THIRD_PARTY.md)).
-- **A NaN from a negated multiply-add has the sign the console gives it.**
-  `vnmsubfp`, `fnmsub` and `fnmadd` negate their result unless it is a NaN
-  ("a QNaN result is not negated": AltiVec Technology Programming
-  Environments Manual, `vnmsubfp`). The recompiler's code flipped the sign
-  whatever the value, and the compiler folded that flip into the operations
-  beside it in other places from one build to the next, so two builds of
-  one function left other bytes when a NaN came in, and neither left the
-  console's: found by running title update 17's functions on made-up inputs
-  in a plain and a ThinLTO library (`sub_8229CE78`, `sub_8229D3F8`). The
-  Switch build now compiles those instructions (1,006 in title update 17's
-  multiplayer, 1,060 in the campaign, 1,049 in the disc's multiplayer) with
-  a helper that leaves a NaN as it is (`switch/ppc/guest_fp.h`, written in
-  by `tools/direct_calls.py --fp-exact`; `FP_EXACT=0` builds the code as it
-  was). Every port built with this recompiler has the same code.
-  `FP_AS_WRITTEN=1` compiles the recompiled code with `-frounding-math` as
-  well: the title sets the rounding and the flush-to-zero mode as it goes,
-  and each operation is then compiled where and as it is written. Off
-  unless asked.
   - **Three driver paths the Mesa patch carries and the renderer never
     asked for** (the Black Ops II port's `bo2-360-nx`, GPL-3.0, switches
     them on), each off until a console run has shown it:
@@ -248,6 +197,67 @@ port's changes, which this fork shares its runtime with, are in
     off on a PC; none has run on a console. `-O3` adds 113 KB of code to a
     40 MB program, LTO takes 120 to 150 KB off it
     ([docs/runtime.md](docs/runtime.md#how-the-switchs-runtime-is-compiled)).
+- **How the Switch's recompiled code is built: three options, each off
+  unless asked, none of them measured on a console yet.** The title's
+  53,000 functions were compiled a file at a time, and every call between
+  them goes through a weak name, which a hook may replace and which no
+  compiler inlines. `switch/build.sh` and `switch/build_ppc.sh` take, each
+  combination in a build folder of its own (without them the calls and the
+  link are as they were):
+  - `DIRECT=1`: a call of a function nothing hooks goes to the function
+    itself, so it may be inlined (`tools/direct_calls.py`, on a copy of the
+    generated files): 102,115 of the 106,981 calls of title update 17's
+    multiplayer. The 54 functions the runtime names there keep their weak
+    name and every call of it (28 of them are hooks in that program; the
+    others it only calls, or another title's block names). A hook of a
+    function the library calls directly does not link and the build says
+    which hook; every build with it reads the library's calls too, none of
+    which may go past a weak name; and `tests/direct_calls_test.py` fails
+    when the runtime's sources define a guest function in a way the tool
+    does not read.
+  - `LTO=1`: the generated files are optimised together (ThinLTO: lld
+    makes one object of them, which the usual link takes; the runtime
+    stays devkitA64 GCC's and is not in it). Title update 17: two minutes,
+    under 1 GB, six modules at a time. A sixth of the campaign's calls
+    are gone from the library (88,568 where there were 106,115).
+  - `PGO=generate`, then `PGO=use`: a build that counts what the
+    recompiled code runs and writes it to
+    `sdmc:/aw-nx/pgo/<title>_<n>.profraw` every minute as the game goes
+    (`switch/pgo/counters.cpp`; `MW2_PGO_PERIOD=<seconds>`), and a build
+    optimised with what `switch/pgo/pgo_check.py --merge` makes of those
+    files, once it has checked that the functions a match's time goes to
+    ran in the training and that the profile is of this code. The counting
+    build is slower and is not for playing.
+
+  Title update 17's program is 41.7 MB as it was, 42.3 MB with direct
+  calls and 44.6 MB with ThinLTO as well (the recompiled code itself: 21.2,
+  21.8 and 24.2 MB); the campaign's 40.0, 40.3 and 42.4 MB, and 50.2 MB
+  when it counts. The direct calls, the question asked of a profile and the
+  profile written as the game goes are
+  [bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx)'s
+  ([THIRD_PARTY.md](THIRD_PARTY.md)).
+- **A NaN from a negated multiply-add has the sign the console gives it.**
+  `vnmsubfp`, `fnmsub` and `fnmadd` negate their result unless it is a NaN
+  ("a QNaN result is not negated": AltiVec Technology Programming
+  Environments Manual, `vnmsubfp`). The recompiler's code flipped the sign
+  whatever the value, and the compiler folded that flip into the operations
+  beside it in other places from one build to the next, so two builds of
+  one function left other bytes when a NaN came in, and neither left the
+  console's: found by running title update 17's functions on made-up inputs
+  in a plain and a ThinLTO library (`sub_8229CE78`, `sub_8229D3F8`). The
+  Switch build now compiles those instructions (1,006 in title update 17's
+  multiplayer, 1,060 in the campaign, 1,049 in the disc's multiplayer) with
+  a helper that leaves a NaN as it is (`switch/ppc/guest_fp.h`, written in
+  by `tools/direct_calls.py --fp-exact`; `FP_EXACT=0` builds the code as it
+  was). Every port built with this recompiler has the same code.
+  `FP_AS_WRITTEN=1` compiles the recompiled code with `-frounding-math` as
+  well: the title sets the rounding and the flush-to-zero mode as it goes,
+  and each operation is then compiled where and as it is written. Off
+  unless asked. The helper alone does not make every build leave the same
+  bytes: of 50,058 runs of 6,348 of title update 17's functions on made-up
+  inputs, 1 differed between the plain library and the one with direct
+  calls, 9 between it and the ThinLTO one (`FP_AS_WRITTEN=1` is the switch
+  such a comparison is to be made with next).
 
 - **Clocks: Handheld boost, the graphics chip at 460.8 MHz in the hand (off
   unless you choose it).** In the hand the console gives a game the graphics
