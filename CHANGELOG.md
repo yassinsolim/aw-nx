@@ -7,6 +7,28 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **Decoded XMA frames kept (`MW2_XMA_CACHE`, off by default)**. The XMA decoder
+  runs on the thread that kicks it, the title's sound thread, at about 5 to 6 %
+  of a core named in the console's profile (the study's figure: a ninth of a
+  core, 747 frames a second). A sound the title plays again and again decodes
+  the same frames again and again; Black Ops II's port keeps them
+  (AlvaroEPena/bo2-360-nx, GPL-3.0, [THIRD_PARTY.md](THIRD_PARTY.md): 88 to
+  90 % served, +3.8 % frames a second, their figure). `runtime/apu/xma_frame_cache.h`
+  keys a frame by 128 bits over its packet, the packet this context's decoder
+  was given before it, the rate and the channels, in four-way sets of 2 KB
+  slots, 16 MB (`MW2_XMA_CACHE_MB`), the least recently used of a set out.
+  Always, whatever the switch, the keys are counted against models of 4, 16 and
+  64 MB and an `xma cache:` line every ten seconds says what each would have
+  held. `MW2_XMA_CACHE=verify` decodes every frame and compares a held one with
+  the decoder's (`N frames served, N compared with a fresh decode, 0 differed`);
+  `on` serves it and keeps the frames the decoder was spared (64 a context at
+  most) to give it before the next frame it decodes, so its state is exact
+  whatever the key's depth, decodes one served frame in 1,024 and compares, and
+  stops serving at the first difference; `MW2_XMA_CACHE_TURN=<frames>` takes
+  turns inside one run. A sound served for more than 64 frames pays its decode
+  back in bursts, so the saving is for short sounds. Tested on decoders made
+  in the test (2,039 checks); nothing yet on a console (`CONSOLE-AB-xma.md`).
+
 - **The fastfile stream decoder, written for the host and checked against the
   title's own (`MW2_NATIVE_LZX`, off by default)**. The XDK's LZX decoder is
   5.9 % of the Database thread's samples in a match with six bots on Ascend,
