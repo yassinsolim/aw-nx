@@ -107,6 +107,26 @@ port's changes, which this fork shares its runtime with, are in
     library is 4.0% smaller, and in the console's profile of a match those
     marks are up to 2.4% of the server thread's time and 1.8% of the main
     thread's. Not measured on a console yet.
+  - `MW2_PLAIN_MEMORY`: the loads, and the stores that mark nothing, are no
+    longer volatile, as in bo2-360-nx: the compiler may read once what the
+    code reads twice between two places where it has to take memory as it
+    is, which `switch/mark_stores.sh` names in the tree (every function's
+    start, every label, every `sync`, `lwsync`, `eieio` and `db16cyc`, and
+    the context before a `setjmp`). A store that marks stays volatile, data
+    then mark, and so does a hardware register's. The checks run the same
+    functions in every form and hold what they leave against each other;
+    they found one fault on the way, a context that was not put back after a
+    `longjmp`, which is why a `setjmp` is given the context's address. Worth
+    less here than there: in six files of title update 17 the code is 0.1%
+    larger, 396 functions smaller and 197 larger. Not measured on a console,
+    and not taken by default.
+  - `lwsync` stays `dmb ish`, `sync` `dmb ish` and `eieio` `dmb ishst`.
+    bo2-360-nx drops all three; the Switch's processor is as weakly ordered
+    as the console's, a reader that loads a flag and then its data needs the
+    barrier between them, and the barriers are 0.05% of the time in the
+    title's code in the console's profile.
+  - A design note on bo2-360-nx's coarser write stamps, which could not
+    replace the store's byte as things are.
 
 ## 0.3.1
 

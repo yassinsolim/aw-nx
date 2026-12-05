@@ -18,6 +18,7 @@ asked for, and without them the library is byte for byte what it was (the
 | Definition | What it changes | Section |
 | --- | --- | --- |
 | `MW2_STACK_UNMARKED` | the Switch: a store through the stack pointer no longer clears its page's byte of the memory watch | [The stack's stores](#the-stacks-stores) |
+| `MW2_PLAIN_MEMORY` | the loads, and the stores that mark nothing, are not volatile; the compiler takes guest memory as it is at every label, call and ordering instruction | [Volatile, and what a plain load keeps](#volatile-and-what-a-plain-load-keeps) |
 
 **Building a form.** The definitions are the compiler's, given as `CXXFLAGS`
 when the library's build folder is first configured, and the program is
@@ -143,3 +144,190 @@ page's often are not.
 
 "Up to": the sample after a mark may be the next instruction's own. So one
 to two percent of the two busiest threads, and the code they run is smaller.
+
+## Volatile, and what a plain load keeps
+
+### What volatile gives today
+
+The recompiler's macros make every scalar load and store volatile. To the
+compiler that is: each one is made exactly once, in the width written and in
+the order written with respect to every other; none is merged with another,
+dropped, split, moved out of a loop or moved across a neighbour. (Never
+volatile, today as before: the vector loads and stores, the load of `lwarx`,
+the compare-and-swap of `stwcx.`, `dcbz`.) What the port leans on:
+
+1. **Other threads.** Guest threads are host threads on three or four cores,
+   and the runtime's own threads (the command processor, sound, file reads)
+   write guest memory too. A loop that waits for a flag reads it each time
+   round; a load after a call sees what the call, or anyone meanwhile, wrote.
+2. **Order between threads** where the title asks for it: the code has
+   `lwsync`, `sync` and `eieio` where one thread's accesses must reach
+   another in order (below). Elsewhere the console promised none: PowerPC
+   may let two stores to different addresses be seen in either order, and
+   two loads likewise, exactly as the Switch's processor may.
+3. **`setjmp` and `longjmp`**, which the recompiler turns into the host's:
+   memory written before the `longjmp` is in memory when `setjmp` returns
+   again.
+4. **Hardware registers.** A store followed by `eieio` is
+   `PPC_MM_STORE_U32`: it lands in memory, and the XMA decoder's are told to
+   the runtime as commands. Ten accesses in an executable are at a constant
+   address of the registers (six stores, four loads); here they are memory,
+   and reading one changes nothing.
+5. **What the runtime writes behind the code's back** happens in a call the
+   guest's thread makes, or on another thread. Nothing writes guest memory
+   from a signal on the Switch, where no page of it is ever protected.
+6. **The memory watch**: a store's data is written before its mark.
+
+### What the plain form keeps
+
+With `MW2_PLAIN_MEMORY` a load is an ordinary one, through a type that may
+alias every other at any alignment (the guest reads the same bytes in several
+widths, and the code is compiled with strict aliasing), and so is a store
+that marks nothing. `mark_stores.sh` names the places where the compiler has
+to take memory as it is and have its own stores in it; the rule is
+[bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx)'s
+(`tools/guest_barriers.py`, `app/src/bo2zm_guest_memory.h`), with two
+places added:
+
+| Where | Why |
+| --- | --- |
+| after every label (112,361, 133,347 and 138,022 in the three executables) | every branch target, so every loop goes through one: the trees have no other loop but the recompiler's own `for` of at most 16 bytes, and no `goto` that is not to a label. The wait of point 1 reads its flag each time round |
+| after every `sync`, `lwsync`, `eieio`, `isync`, `db16cyc` (421, 538 and 544) | nothing is merged or moved across the place where the title asked for order (point 2), on a host whose barrier is no instruction too |
+| at every function's start (added) | a function that calls itself as its last act can be made a loop by the compiler, with no label in it |
+| before the context is saved for `setjmp` (added; 29, 24 and 29) | below |
+| every call and return | the compiler's own rule: it cannot see into them |
+
+Between two such places the compiler may read once what the code reads
+twice, take a store's value for the load after it, or leave out a store the
+next one overwrites. Each is what the thread would have seen had no other
+thread's store landed in between, which no thread can rule out; none can
+turn a wait into a loop that never ends, since every loop has a barrier.
+What is given up is the exact count, width and order of the accesses inside
+one such stretch, which only a device that acts on being read could tell.
+
+What stays as it was:
+
+- **A store that marks stays volatile**, data then mark (point 6). So on the
+  Switch the plain stores are the stack's, in a build that also has
+  `MW2_STACK_UNMARKED`; elsewhere every store is plain.
+- **A hardware register's store** is volatile in every form (point 4).
+- **`lwarx` and `stwcx.`** are untouched. A reservation's load may now take
+  the value of a plain load just before it; the compare-and-swap then fails
+  if memory has moved on, and the retry is through a label.
+- **The bank's two windows.** Two addresses of one byte, 0x20000000 apart,
+  can never be an offset from one register (an offset is 16 bits), and no
+  access at a constant address is in the bank in any of the three trees (a
+  scan: 41,739 to 55,676 are in the image, 10 at the registers). So the
+  compiler can prove no two bank addresses different, and keeps their order.
+
+**The context and the barrier.** The barrier is an empty assembly statement
+that may read and write all memory. clang takes that to include the context
+(every call is handed it), and would write the guest's registers out and
+read them back at every label. So in this form the context's parameter is
+declared `noescape` (`PPC_CONTEXT_ATTRIBUTE`, which `mark_stores.sh` makes
+the tree's `ppc_context.h` take, in the declarations and in the type of an
+indirect call): nothing the code calls keeps the context's address, and none
+of the runtime's functions does. Three other barriers were tried and
+refused: bo2-360-nx's memory operand over the whole guest space is what GCC
+wants, and to clang 18 the same as "all memory"; a signal fence
+(`__atomic_signal_fence`) is no barrier at all there, a load is moved out of
+a loop over it; and handing the base through an opaque statement at each
+label makes every guest store a possible store to the context.
+
+**`setjmp`.** The checks found what `noescape` breaks: `setjmp` is the one
+call that is not given the context and yet returns with it changed, since
+its second return follows everything that ran up to the `longjmp`. clang 18
+took the copy that puts the saved context back for a copy that changes
+nothing and left it out (the checks' `setjmp` case, with the stack's stores
+plain: the registers after the `longjmp` were the ones before it). So the
+context's address is handed to a barrier before it is saved
+(`PPC_GUEST_SETJMP()`), and in those functions the context is what it is
+without `noescape`. They stay plain otherwise: both are calls.
+
+**A tree the script has not been through does not build in this form**: a
+plain load compiles only in a function that has its `PPC_GUEST_ENTRY()`.
+
+### What it is worth
+
+Less than on bo2-360-nx, whose notes give 8% smaller code for a typical
+file. Here the compiler cannot tell two guest addresses apart unless they
+are the same expression (an address is a 32-bit sum that may wrap, added to
+the base), so every store ends what it knows of every load: what is left to
+merge is a load repeated with no store between (2,500 to 3,300 pairs in an
+executable, about one load in a hundred, by a scan of the sources) and a
+stack store read back at once. In six files of title update 17 (1,536
+functions) the code is 0.1% larger: 396 functions are smaller, one of them
+by 44% (1,083 instructions to 608, its guest loads 140 to 32), and 197 are
+larger, mostly where a hooked instruction's helper is handed a register of
+the context and the context is therefore written out at each label after
+all. Whether it is faster is the console's to say; it is not taken by
+default.
+
+## `lwsync`, `sync` and `eieio`
+
+The recompiler's header (`patches/xenonrecomp-mw2.patch`) makes them `dmb
+ish`, `dmb ish` and `dmb ishst` on AArch64, and nothing on x86-64. The three
+executables have 354, 449 and 453 `lwsync`, 24 `sync` each, 21, 43 and 45
+`eieio` and 22 `db16cyc`. bo2-360-nx's generator writes all of them as
+nothing (its SDK was written for x86-64, which orders everything but a store
+before a load by itself) and keeps only the compiler's barrier.
+
+That is not open to this port. The Switch's processor is as weakly ordered as
+the console's: without a barrier it may let two loads be satisfied out of
+order and two stores be seen out of order. The title's lock-free code was
+written for exactly that, and says where it must not happen:
+
+| Instruction | Orders, on PowerPC | On AArch64 | Kept as |
+| --- | --- | --- | --- |
+| `lwsync` | a load before a later load or store, a store before a later store; not a store before a later load | `dmb ishld` and `dmb ishst` together are exactly that; `dmb ish` is that and more | `dmb ish` |
+| `sync` | everything, a store before a later load too (two threads that each set a flag and then read the other's) | `dmb ish`, the only barrier that does | `dmb ish` |
+| `eieio` | a store before a later store, for device and ordinary memory | `dmb ishst` | `dmb ishst` |
+
+A reader that does "load the flag, `lwsync`, load the data" is the case a
+dropped `lwsync` breaks first: the second load may be done early, before the
+flag's, and see data older than the flag. So `lwsync` stays a barrier, and
+there is nothing to win by weakening it: in the console's profile (`pq1`) 30
+of the 57,039 samples in the title's code are at a `dmb ish` or just after
+one, 0.05%, at most 0.06% of any thread's time, and none is at an `eieio`'s.
+No build option was made for it.
+
+## Coarser stamps instead of a byte a store: a design note
+
+bo2-360-nx has no mark at its stores. Its renderer keeps a stamp for each
+4 KB page and one for each 64 KB region (`app/src/bo2zm_page_writes.h`), an
+epoch that rises once a frame, and the stamps are set by the code that
+writes in bulk and is native there: the title's copy and fill routines, the
+asset loader's copies, the vertices of immediate draws, the output of the
+CPU skinning hooks, the renderer's memexport. A store nothing hooks is left
+to a sampled check in the renderer, which reads a few places of a range and
+marks its pages as always changing when one differs.
+
+What it would save here is every mark: 3.5 to 6.5% of the time in the
+title's code in the console's profile, of which `MW2_STACK_UNMARKED` takes
+the stack's third.
+
+What it would need, and where it can fail:
+
+- **The writers that matter are not hooked here.** Skinning, the dynamic
+  vertex buffers and the streamed textures' copies are the title's own
+  recompiled code, written with ordinary stores (the native copy,
+  `MW2_NATIVE_COPY`, is a hook on `perf-0.4.0`, off). Without their marks
+  every such range rests on the sampled check alone.
+- **A sample proves a change, never its absence.** A store between the
+  sampled places leaves the copy on the graphics chip as it was: a model that
+  stays in an old pose, a texture that keeps a level it had, one glyph of a
+  font page missing, until the page's turn to be let go (`MW2_WATCH_AGE`).
+  Sampling densely enough to be sure is `MW2_WATCH=0`, 14 to 19 ms of a
+  match's renderer thread.
+- **64 KB regions** make one busy page cost its fifteen neighbours their
+  copies; the watch's 4 KB pages were chosen because the title's dynamic
+  geometry goes round a ring.
+
+So not a replacement as things are. The order it could be done in: the
+native copy and fill on by default and a native skinning path first; then a
+PC build that keeps both and counts every range the stamps call unwritten
+while a byte says written, over the maps of an evening; only at zero the
+marks go. Until then the marks can be made fewer where a store provably
+cannot reach the bank, as the stack's were: a store at a constant address in
+the image is the next such class (10,854, 19,056 and 18,248 stores, a
+twelfth of them; not done here).
