@@ -58,9 +58,12 @@ if [ ! -f "$BUILD/build.ninja" ]; then
 fi
 # With direct calls, a hook of a function the library calls directly is a second
 # definition of it and does not link: say which hook, in plainer words than the
-# linker's, and check every build that did link (tools/direct_calls.py).
+# linker's. And a build that did link is checked whenever the library is an
+# optimised one: every function the runtime defines is a weak symbol of it, and
+# none of its calls goes past a weak name (tools/direct_calls.py).
 hooks_reached() {
-    [ "${DIRECT:-0}" != 1 ] || python3 "$ROOT/tools/direct_calls.py" \
+    [ "${DIRECT:-0}" != 1 ] && [ "${LTO:-0}" != 1 ] && return 0
+    python3 "$ROOT/tools/direct_calls.py" \
         --library "$PPC_BUILD/libppc_$TITLE.a" --objects "$BUILD" --nm aarch64-none-elf-nm
 }
 if ! ninja -C "$BUILD" -j "$JOBS"; then
