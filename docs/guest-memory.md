@@ -136,8 +136,9 @@ So with `MW2_STACK_UNMARKED` those stores write their data and nothing more.
 Title update 17's library is 4.0% smaller for it (21,193,128 bytes of code
 to 20,344,060).
 
-**How much of the time.** No counting build could be run for this (it needs
-the game drawing), but the console's own profile answers it: a match on
+**How much of the time.** No counting build was run for this (it needs the
+game drawing, and a PC has no marks to count: there the watch is the
+system's); the console's own profile answers it: a match on
 Ascend with bots at the console's clocks, 14,965 samples a thread over 220 s
 of play on 4 December (`pq1`), read against a build of the same library
 with line tables, which puts every store's mark at the source line it came
@@ -279,11 +280,18 @@ with six bots on Ascend for two and a half minutes; the same match left by a
 `disconnect`, which goes through the title's error path (`Com_Error`, a
 `longjmp`) back to the lobby, with frames going on; and the campaign's first
 level, then a change of level by the title's console, each to its first
-checkpoint. Both hold 60 frames a second, neither has an error or a crash,
-and no kind of log line is the plain program's alone but reports of timing.
-The campaign's runs are like for like (a console command starts the level):
-782 and 776 draws a frame in the first level, 1,774 and 1,777 in the second,
-and 5.6 to 7.3 s from a level's start to its checkpoint in either. The
+checkpoint (four runs of the volatile program, five of the plain one). Every
+run ends by itself with both levels loaded, neither program has an error or
+a crash, and no kind of log line is the plain program's alone but reports of
+timing. In one of the plain program's campaign runs the window took no
+frame after the 3,471st (`vulkan: the window took no frame in 250 ms`, with
+other programs busy on the PC) and the title went on at 32 frames a second
+through both levels to its end: the renderer finished every frame and the
+window's thread waited for the next one, both of them the runtime's own; it
+did not come again in two more runs. That run aside, the campaign's runs are
+like for like (a console command starts the level): 60 frames a second, 776
+to 795 draws a frame in the first level and 1,774 to 1,777 in the second in
+both, 5.6 to 7.3 s from a level's start to its checkpoint in either. The
 matches are not, frame by frame: the menus come 4 to 47 s into a run (the
 renderer's start-up; short runs of either program spread as widely), and
 from there every run has the same sequence, 24 to 26 s to the lobby and 30
@@ -325,7 +333,14 @@ the functions the console's profile (`pq1`) spends its time in:
 | `MW2_PLAIN_MEMORY` | 20,753,800 | -2.1% | -11.9% | -5.9% |
 | both | 19,853,936 | -6.3% | -14.2% | -8.3% |
 
-(With the limit as clang has it, plain memory was 21,000,972, -0.9%, -10.4%
+The other two libraries move the same way (bytes of code: volatile, then
+the stack's stores unmarked, plain memory, both): title update 0's
+multiplayer 22,304,000, 21,461,128 (-3.8%), 21,795,988 (-2.3%) and
+20,891,832 (-6.3%); the campaign 19,558,608, 18,821,484 (-3.8%),
+19,095,104 (-2.4%) and 18,312,760 (-6.4%).
+
+(With the limit as clang has it, title update 17's with plain memory was
+21,000,972, -0.9%, -10.4%
 and -4.1%.) In those functions, each one's instructions and its loads and
 stores counted against the volatile form's, and the mean taken by the
 functions' samples: what their time would be if a function's time went with
