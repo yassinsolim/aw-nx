@@ -275,9 +275,14 @@ class Packed(unittest.TestCase):
             (base / "stub/main.npdm").write_bytes(npdm())
             (base / "aw-nx.nro").write_bytes(nro())
             keys = base / "throwaway.keys"
-            keys.write_text("header_key = %s\nkey_area_key_application_00 = %s\n" % (os.urandom(32).hex(), os.urandom(16).hex()))
+            header_key, area_key = os.urandom(32), os.urandom(16)
+            keys.write_text("header_key = %s\nkey_area_key_application_00 = %s\n" % (header_key.hex(), area_key.hex()))
             facts = home_tile.build(str(base / "aw-nx.nro"), str(base / "stub"), os.environ["HACBREWPACK"], str(keys),
                                     str(base / "out"), TILE_ID)
+            nsp = Path(facts["nsp"]).read_bytes()
+            self.assertNotIn(header_key, nsp)
+            self.assertNotIn(area_key, nsp)
+            self.assertNotIn(header_key.hex().encode(), nsp)
             read = home_tile.inspect(facts["nsp"], str(keys))
             self.assertEqual({program for _name, _kind, program in read["ncas"]}, {TILE_ID})
             self.assertEqual(sorted(kind for _name, kind, _program in read["ncas"]), [0, 1, 2])
