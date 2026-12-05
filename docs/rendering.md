@@ -1330,6 +1330,18 @@ renderer's locks held, and one answer is good for 64 pipelines
 and for how long. Asked before every record, a player's list of 31,402
 records for 2,861 pipelines was three minutes of every start (4 Dec 2026).
 
+The `M of them compiled by the driver` in that line is a count by time: a
+build that took 3 ms or more. The driver's own word is at the run's end,
+`report: N pipelines built in this run, C of them compiled by the driver and
+H out of the pipeline cache` and `renderer: L shader libraries out of the
+pipeline cache, ...`, and that is the line to read before a driver cache is
+called lost. A build of the frame-rate line made from the draft that asked
+before every record read `2939 recorded pipelines ready in 205409 ms, 2451 of
+them compiled by the driver` on a player's cache, 31,981 walks of 6 ms
+behind which the builds waited, while its report said 0 of 3,244 compiled
+and 3,244 out of the cache (5 Dec 2026). With the walks one for 64 pipelines
+the same cache and list are ready in 930 ms.
+
 While no world is drawn -- a menu, a loading screen -- the draws' threads
 take the warm-up's queue as well, without its pauses. It matters when the
 list is there and the driver's cache is not (another driver chosen, a cache
