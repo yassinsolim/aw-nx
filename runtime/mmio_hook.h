@@ -259,3 +259,11 @@ extern "C" __attribute__((visibility("hidden"))) uint8_t mw2_dirty[];
 // names it in the log's line (memory_watch.cpp, Start). Bit 0: the stores
 // keep the watch. Bit 1: MW2_STACK_UNMARKED. Bit 2: MW2_PLAIN_MEMORY.
 #define MW2_PPC_MEMORY_FORM (1 | MW2_FORM_STACK | MW2_FORM_PLAIN)
+
+// A build that asked for a form (switch/ppc/CMakeLists.txt: AW_NX_STACK_UNMARKED
+// and AW_NX_PLAIN_MEMORY, which give MW2_PPC_FORM_ASKED) and is not given it
+// does not compile: a library must not be the usual one and be taken for
+// another.
+#if defined(MW2_PPC_FORM_ASKED) && (MW2_PPC_FORM_ASKED) != (MW2_PPC_MEMORY_FORM)
+#error "the recompiled code's build asked for one memory form and runtime/mmio_hook.h gives another"
+#endif

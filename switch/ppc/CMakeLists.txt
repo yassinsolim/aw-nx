@@ -49,6 +49,36 @@ set(SIMDE "${AW_ROOT}/XenonRecomp/thirdparty/simde")
 add_library(ppc_recomp STATIC ${PPC_SOURCES})
 target_include_directories(ppc_recomp PRIVATE "${PPC_DIR}" "${SIMDE}" "${SIMDE}/simde")
 target_compile_definitions(ppc_recomp PRIVATE ${TITLE_DEFINITIONS})
+# How the recompiled code reaches guest memory (runtime/mmio_hook.h,
+# docs/guest-memory.md): two forms a build may ask for. A build that asks for
+# one and would not get it stops: here when the header does not know of the
+# form asked for or the tree has not been through this checkout's
+# switch/mark_stores.sh (its library could not say which form it is), and at
+# the first compile when the form mmio_hook.h gives is not the one asked for
+# (MW2_PPC_FORM_ASKED: 1, and 2 and 4 for the two).
+option(AW_NX_STACK_UNMARKED "A store through the guest's stack pointer leaves the memory watch alone (MW2_STACK_UNMARKED)" OFF)
+option(AW_NX_PLAIN_MEMORY "The recompiled code's loads, and the stores that mark nothing, are not volatile (MW2_PLAIN_MEMORY)" OFF)
+set(AW_NX_FORM_ASKED 1)
+if(AW_NX_STACK_UNMARKED)
+    target_compile_definitions(ppc_recomp PRIVATE MW2_STACK_UNMARKED=1)
+    math(EXPR AW_NX_FORM_ASKED "${AW_NX_FORM_ASKED} + 2")
+endif()
+if(AW_NX_PLAIN_MEMORY)
+    target_compile_definitions(ppc_recomp PRIVATE MW2_PLAIN_MEMORY=1)
+    math(EXPR AW_NX_FORM_ASKED "${AW_NX_FORM_ASKED} + 4")
+endif()
+if(NOT AW_NX_FORM_ASKED EQUAL 1)
+    file(STRINGS "${AW_ROOT}/runtime/mmio_hook.h" AW_NX_FORM_READ REGEX "MW2_PPC_FORM_ASKED")
+    if(NOT AW_NX_FORM_READ)
+        message(FATAL_ERROR "A memory form was asked for (AW_NX_STACK_UNMARKED, AW_NX_PLAIN_MEMORY) and runtime/mmio_hook.h does not know of it: the library would be the usual one")
+    endif()
+    file(STRINGS "${PPC_DIR}/ppc_stores_marked.cpp" AW_NX_FORM_CARRIED REGEX "MW2_PPC_MEMORY_FORM")
+    if(NOT AW_NX_FORM_CARRIED)
+        message(FATAL_ERROR "${PPC_DIR} has not been through this checkout's switch/mark_stores.sh: its library could not say which form it is -- run switch/mark_stores.sh ${PPC_DIR}")
+    endif()
+    target_compile_definitions(ppc_recomp PRIVATE MW2_PPC_FORM_ASKED=${AW_NX_FORM_ASKED})
+    message(STATUS "aw-nx recompiled code: memory form ${AW_NX_FORM_ASKED}")
+endif()
 # As the top-level build: machine output, guest arithmetic wraps, and the
 # hardware-register stores go through the XMA hook.
 target_compile_options(ppc_recomp PRIVATE -w -fwrapv
