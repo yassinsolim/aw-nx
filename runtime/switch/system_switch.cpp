@@ -6,6 +6,7 @@
 #include "../log.h"
 #include "../report.h"
 #include "../run.h"
+#include "../graphics_preset.h"
 #include "../online/service.h"
 
 #include <switch.h>
@@ -622,6 +623,20 @@ namespace
 void horizon::ApplyDefaults()
 {
     mkdir(home::At("cache"), 0777);
+    // The graphics level the player chose, if any (graphics_preset.h), is read
+    // here once and owns the rows below that are its; each default after it is
+    // the port's own for a row it does not own, which is how it was before
+    // there were levels. In a networked multiplayer program a level's Sight
+    // rows are not its (graphics_preset.h's Plan).
+#if defined(AW_TITLE_MP)
+    constexpr bool kMultiplayerProgram = true;
+#else
+    constexpr bool kMultiplayerProgram = false;
+#endif
+    const char* const online = std::getenv("MW2_PRESET_ONLINE");
+    const graphics_preset::Plan plan = graphics_preset::Resolve(
+        std::getenv("MW2_PRESET"), std::getenv("MW2_PRESET_TURN"), std::getenv("MW2_NETWORK"),
+        online && *online && std::strcmp(online, "0") != 0, kMultiplayerProgram);
     // Overwrite 0: a line in .env (settings::Load) is already set and wins.
     // The vertex shaders differ with the vertices' byte order and with where
     // they load their float constants from (below), and so do the driver's
@@ -652,8 +667,10 @@ void horizon::ApplyDefaults()
     setenv("MW2_ASYNC_PIPELINES", "1", 0);
     // The graphics chip is the limit in a level: the title's depth of field,
     // glow, veil, chromatic aberration and distortion are 13% of its frame
-    // (gpu/d3d_hooks.cpp). MW2_POST=full keeps them.
-    setenv("MW2_POST", "light", 0);
+    // (gpu/d3d_hooks.cpp). MW2_POST=full keeps them. A graphics level that owns
+    // the screen effects asks for them itself, and gives MW2_POST no default
+    // here, so an MW2_POST left in .env is the player's own word and decides.
+    if (!plan.Owns(graphics_preset::Cut::ScreenEffects)) setenv("MW2_POST", "light", 0);
     // The title's 2x and 4x surfaces at one sample, as on Android; every
     // figure in docs/switches.md was taken so. MW2_NO_MSAA=0 multisamples.
     setenv("MW2_NO_MSAA", "1", 0);
@@ -715,7 +732,15 @@ void horizon::ApplyDefaults()
         nwindowSetModeDimensions(nwindowGetDefault(), width, height, width, height);
     }
 #endif
-    if (std::strcmp(std::getenv("MW2_ADAPTIVE"), "0") != 0)
+    if (plan.Owns(graphics_preset::Cut::ModelDetail))
+    {
+        // The level's own number, whether the frame is adaptive or not; an
+        // MW2_LOD_BIAS left in .env is the more specific word and decides.
+        char bias[16];
+        std::snprintf(bias, sizeof bias, "%g", graphics_preset::DetailAt(plan.level));
+        setenv("MW2_LOD_BIAS", bias, 0);
+    }
+    else if (std::strcmp(std::getenv("MW2_ADAPTIVE"), "0") != 0)
         setenv("MW2_LOD_BIAS", "4", 0);
 #ifndef MW2_SWITCH2
     // What the graphics chip need not be asked for (gpu/draw_cuts.h): this
@@ -737,11 +762,12 @@ void horizon::ApplyDefaults()
         setenv("MW2_SCENE_FLOOR", floor, 0);
 #endif
     LOGI("switch: pipeline cache %s, shader cache %s, async pipelines %s, post effects %s, no MSAA %s, no shadow %s,"
-         " host-order vertices %s, adaptive %s, detail bias %s",
+         " host-order vertices %s, adaptive %s, detail bias %s, graphics level %s",
          std::getenv("MW2_PIPELINE_CACHE"), std::getenv("MW2_SHADER_CACHE"), std::getenv("MW2_ASYNC_PIPELINES"),
-         std::getenv("MW2_POST"), std::getenv("MW2_NO_MSAA"), std::getenv("MW2_NO_SHADOW"),
-         std::getenv("MW2_HOST_ORDER"), std::getenv("MW2_ADAPTIVE"),
-         std::getenv("MW2_LOD_BIAS") ? std::getenv("MW2_LOD_BIAS") : "1");
+         std::getenv("MW2_POST") ? std::getenv("MW2_POST") : "the level's", std::getenv("MW2_NO_MSAA"),
+         std::getenv("MW2_NO_SHADOW"), std::getenv("MW2_HOST_ORDER"), std::getenv("MW2_ADAPTIVE"),
+         std::getenv("MW2_LOD_BIAS") ? std::getenv("MW2_LOD_BIAS") : "1",
+         !plan.active ? "none (the port's own defaults)" : graphics_preset::Info(plan.level).key);
 }
 
 void horizon::SetClocks()

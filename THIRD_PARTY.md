@@ -136,6 +136,19 @@ its `ndk-sysroot` is the NDK's sysroot repackaged, and its clang expects
 Termux's own folder and a dozen shared libraries with versioned names, which
 Android does not unpack from a package.
 
+## bo2-360-nx (the graphics levels)
+
+`runtime/graphics_preset.h` and `graphics_preset.cpp` take the design of the
+graphics levels from [AlvaroEPena/bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx)
+(commit dd18996, GPL-3.0, the licence of this repository; `app/src/bo2zm_preset.cpp`,
+`docs/features.md`): the five levels High, Medium, Low, Very low and Lowest, High
+being the console's own settings, their numbers (draw distance 900, 1200, 1500
+and 2500; dynamic lights 0, 0, 1, 2; texture bias 3, 2, 1; model detail 4, 4,
+2, 1.5, 1; bodies 2, 4, 8), and the way of setting a dvar that carries the cheat
+flag by lifting the flag for the one write. Advanced Warfare's dvar names and
+registrations, the fairness rule, the read-back and the code are this project's,
+written against Advanced Warfare's three executables.
+
 ## Game data
 
 None. Modern Warfare 3 and its executables are Activision's; the player
