@@ -88,6 +88,11 @@ dependencies.
     lowest sample count at that tile and format whose `pitch << samples` spans
     the same row.
 - **Ordinary draws.** Nothing clears through a load op.
+- **What nothing clears.** Advanced Warfare's scene colour surface (tile 98) is never cleared by the title, by a
+  resolve or by the idiom: with `MW2_TRACE_CLEARS=1` on a PC, 4,772 of 4,773 frames of a level began holding the
+  last frame's picture, while its depth began every frame cleared. Its draws alone, the sky's among them, cover every
+  pixel of it, so a pixel they miss shows the last frame (a hall of mirrors) and not a clear colour.
+  `MW2_MARK_UNDRAWN=1` paints the surface as a frame begins, and such a pixel shows.
 
 ## A draw
 
