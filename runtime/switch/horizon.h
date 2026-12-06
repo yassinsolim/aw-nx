@@ -100,11 +100,16 @@ namespace horizon
     [[noreturn]] void CloseNow(const char* why);
 
     // The title asked for another start -- of `xex`, default.xex or
-    // default_mp.xex -- which a homebrew program cannot make itself: hbloader
-    // takes another program only from a process with no other threads, and a
-    // new process starts the homebrew menu. The title is left in next.txt, the
-    // launcher (switch/launcher) starts it when the player opens the game
-    // again, and the player is told so. The caller then ends the process.
+    // default_mp.xex -- which a running program cannot make itself: hbloader
+    // takes another program only from a process with no other threads, and
+    // the game holds 44 of the 96 an application may have (handover.h). The
+    // title is left in next.txt. Where the application is a tile on the HOME
+    // menu that runs the launcher, the system is asked to start the
+    // application again (appletRestartProgram, after the clocks are given
+    // back) and the launcher carries on from next.txt at once; anywhere else
+    // the player is told to open the game again, and the launcher carries on
+    // when they do. Returns only when nothing restarted the application, and
+    // the caller then ends the process.
     void HandOver(const char* xex);
 
     namespace input

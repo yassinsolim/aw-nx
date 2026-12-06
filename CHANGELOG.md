@@ -5,6 +5,25 @@ port's changes, which this fork shares its runtime with, are in
 [docs/CHANGELOG-android.md](docs/CHANGELOG-android.md) and in
 [aw-recomp](https://github.com/yassinsolim/aw-recomp/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+- **Campaign to multiplayer and back, from a HOME tile, by itself.** Choosing
+  Multiplayer in the campaign's menu (or Campaign in the multiplayer's) closed the
+  game with a notice, and the player left, opened the game again and waited for
+  the launcher's countdown. Started from a tile on the HOME menu made with
+  sphaira's Install Forwarder (or the `nx-home-tile`'s), the program now asks the
+  console to restart the application, and the launcher starts the other program
+  at once: one loading screen, nothing to press. The Homebrew Menu route (hold R)
+  cannot: that process is another game's, which a restart would start; the
+  notice says what to do, and the launcher starts the other program at once, with
+  no countdown, when the game is opened again within a minute. A program that
+  asks again and again soon after it starts (an error) waits for the player
+  after three. The close for it leaves the renderer's objects to the console, as
+  the HOME menu's close does (4 to 9 seconds less). `AWNX_HANDOVER=restart|off`
+  in `.env` overrides the launcher's reading of the route. See
+  [docs/switch-handover.md](docs/switch-handover.md). Written on a PC: a console
+  has not run it.
+
 ## 0.3.1
 
 Steadier: no "Lost connection to host" as the next match loads, no closing at a

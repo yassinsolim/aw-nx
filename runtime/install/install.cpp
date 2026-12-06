@@ -1235,6 +1235,7 @@ bool install::CompileShaders(const std::string& device, const std::string& why)
 }
 
 void install::SetNextTitle(const std::string& xex) { g_nextTitle = xex; }
+bool install::NextTitleAsked() { return !g_nextTitle.empty(); }
 
 #if defined(MW2_ANDROID) || defined(MW2_USE_SDL)
 namespace

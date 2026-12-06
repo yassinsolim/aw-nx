@@ -1,9 +1,12 @@
 // The rest of what the runtime needs from Horizon: the start, the end, the
 // applet's messages, the window and the network.
 #include "horizon.h"
+#include "applet_end.h"
 #include "clock_choice.h"
 #include "home.h"
+#include "handover.h"
 #include "../log.h"
+#include "../env.h"
 #include "../run.h"
 #include "../online/service.h"
 
@@ -27,6 +30,7 @@ namespace
     std::atomic<bool> g_focus{ true };
     bool g_sockets = false;
     bool g_nifm = false;
+    u64 g_startTick = 0;    // armGetSystemTick() at Initialise: how long a program ran when it asks for the other one
 
     // Where the game's files, its switches and its logs are kept.
     const char* Home() { return home::At(""); }
@@ -304,6 +308,47 @@ namespace
         }
         if (moved && g_clocksSet.load()) WriteLeft(Holding());
     }
+
+    // Whether this program may ask the system to restart the application at
+    // its end: what the launcher wrote into .env (handover.h), as long as it
+    // is this process's and still true (handover::MayRestart).
+    bool MayRestartApplication(bool& stale)
+    {
+        const char* line = env::Text("MW2_HANDOVER");
+        const char* route = env::Text("MW2_ROUTE");
+        u64 own = 0, program = 0;
+        svcGetProcessId(&own, CUR_PROCESS_HANDLE);
+        svcGetInfo(&program, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
+        const bool may = handover::MayRestart(line ? line : "", route ? route : "", env::Number("MW2_LAUNCHER_PID", 0),
+                                              own, program);
+        stale = line && !may;
+        return may;
+    }
+
+    // What the launcher said of this run's start (handover.h, written into
+    // .env by its Start): the route it came by, whether this program may ask
+    // the system to restart the application, and, when the launcher carried
+    // on from the other program's note, how long ago that program asked.
+    // Logged with the first lines, so a run's log says how it came to be.
+    void LogHandover()
+    {
+        const char* route = env::Text("MW2_ROUTE");
+        const char* read = env::Text("MW2_ROUTE_NOTE");
+        bool stale = false;
+        const bool may = MayRestartApplication(stale);
+        char carried[200] = "";
+        if (const char* ms = env::Text("MW2_HANDOVER_MS"))
+        {
+            const char* count = env::Text("MW2_HANDOVER_COUNT");
+            std::snprintf(carried, sizeof carried,
+                          "; the launcher carried on from the other executable's note %s ms after it was left"
+                          " (hand-over %s in a row)", ms, count ? count : "?");
+        }
+        LOGI("handover: started from the %s route (%s); at its end this program %s the system to restart the"
+             " application%s%s",
+             route ? route : "unknown", read ? read : "the launcher said nothing more", may ? "asks" : "does not ask",
+             stale ? " (the launcher's word in .env is another process's, or no longer true: not trusted)" : "", carried);
+    }
 }
 
 void horizon::ApplyDefaults()
@@ -416,6 +461,7 @@ void horizon::ApplyDefaults()
          std::getenv("MW2_POST"), std::getenv("MW2_NO_MSAA"), std::getenv("MW2_NO_SHADOW"),
          std::getenv("MW2_HOST_ORDER"), std::getenv("MW2_ADAPTIVE"),
          std::getenv("MW2_LOD_BIAS") ? std::getenv("MW2_LOD_BIAS") : "1");
+    LogHandover();
 }
 
 void horizon::SetClocks()
@@ -618,6 +664,7 @@ void horizon::RestoreClocks()
 
 void horizon::Initialise(int, char**)
 {
+    g_startTick = armGetSystemTick();
     // The LAN service's sockets. Without a network it still starts; a game
     // then finds no one.
     g_sockets = R_SUCCEEDED(socketInitializeDefault());
@@ -714,32 +761,134 @@ void horizon::RestartProgram()
     LOGW("the application could not be restarted (result %08X)", unsigned(rc));
 }
 
+extern "C" void aw_nx_report_exit(const char* how, int code);
+
+namespace
+{
+    // Whether what the other executable needs is on the card: its program
+    // and its game file. The launcher asks the same at its Start and says so
+    // on its own screen; asked here too, the player is told before the game
+    // goes, and an application is not restarted into a start that cannot
+    // happen. The name of what is missing, or null.
+    const char* MissingForHandOver(bool multiplayer, const char* xex)
+    {
+        static std::string what;
+        const bool program = multiplayer ? home::HasProgram(handover::NroName(handover::Program::Multiplayer)) ||
+                                           home::HasProgram(handover::NroName(handover::Program::Updated))
+                                         : home::HasProgram(handover::NroName(handover::Program::Campaign));
+        if (!program)
+        {
+            what = multiplayer ? "awmp.nro (or awmp17.nro)" : "aw.nro";
+            return what.c_str();
+        }
+        if (!home::Exists(std::string(home::At("game")) + "/" + xex))
+        {
+            what = std::string("game/") + xex;
+            return what.c_str();
+        }
+        return nullptr;
+    }
+
+    // next.txt: on the card before anything else is asked of the system,
+    // which may end this process at its next call.
+    bool WriteNote(const handover::Note& note)
+    {
+        FILE* file = std::fopen(NextTitleFile(), "w");
+        if (!file)
+        {
+            LOGW("next title: cannot write %s", NextTitleFile());
+            return false;
+        }
+        const std::string text = handover::Write(note);
+        bool ok = std::fwrite(text.data(), 1, text.size(), file) == text.size();
+        ok = std::fflush(file) == 0 && ok;
+        fsync(fileno(file));
+        return std::fclose(file) == 0 && ok;
+    }
+
+    void ShowDialog(const handover::Words& words)
+    {
+        ErrorApplicationConfig config;
+        if (R_SUCCEEDED(errorApplicationCreate(&config, words.title.c_str(), words.details.c_str())))
+            errorApplicationShow(&config);
+    }
+
+    // The system ends this process and starts the application again, and the
+    // launcher carries on from next.txt. The clocks are given back and
+    // exit.txt is written first, because the system may end the process in
+    // the call. Returns only when that did not happen: refused, or not
+    // ended within 20 seconds.
+    //
+    // RestartProgram is the one libnx documents as "relaunches the current
+    // Application". A refusal is tried once more as ExecuteProgram of this
+    // application's own index 0, which AM takes by another command and which
+    // does not return when it works (libnx's infinite sleep). Both results go
+    // to the log, so a console that says no says which way.
+    void RestartApplication()
+    {
+        if (hosversionBefore(5, 0, 0) || appletGetAppletType() != AppletType_Application)
+        {
+            LOGW("handover: this application cannot ask the system to restart it (firmware or applet type)");
+            return;
+        }
+        LOGI("handover: giving the clocks back, then asking the system to restart the application");
+        aw_nx_report_exit("the title handed over to its other executable", 0);
+        std::fflush(nullptr);
+        appletUnlockExit();
+        Result rc = appletRestartProgram(nullptr, 0);
+        if (R_FAILED(rc))
+        {
+            LOGW("handover: the system refused the restart (result %08X); asking for this application's program 0", unsigned(rc));
+            std::fflush(nullptr);
+            rc = appletExecuteProgram(0, nullptr, 0);
+            if (R_FAILED(rc))
+            {
+                LOGW("handover: the system refused that too (result %08X)", unsigned(rc));
+                return;
+            }
+        }
+        LOGI("handover: the system took the restart (result %08X); waiting for it to end this process", unsigned(rc));
+        std::fflush(nullptr);
+        for (int quarters = 0; quarters < 80; ++quarters) svcSleepThread(250'000'000ll);
+        LOGW("handover: this process was still running 20 s after the system took the restart");
+    }
+}
+
 void horizon::HandOver(const char* xex)
 {
-    if (FILE* file = std::fopen(NextTitleFile(), "w"))
+#if defined(AW_TITLE_MP)
+    const bool same = std::strcmp(xex, handover::kMultiplayerXex) == 0;
+#else
+    const bool same = std::strcmp(xex, handover::kCampaignXex) == 0;
+#endif
+    const bool multiplayer = std::strcmp(xex, handover::kMultiplayerXex) == 0;
+    const char* routeText = env::Text("MW2_ROUTE");
+    const handover::Route route = handover::ParseRoute(routeText ? routeText : "");
+    bool stale = false;
+    const bool restart = MayRestartApplication(stale);
+    if (stale) LOGW("handover: the launcher's word in .env is another process's, or no longer true: no restart is asked");
+
+    if (const char* missing = MissingForHandOver(multiplayer, xex))
     {
-        std::fprintf(file, "%s\n", xex);
-        std::fclose(file);
+        LOGE("handover: %s is not there, so the title cannot go on in %s", missing, xex);
+        std::fflush(nullptr);
+        ShowDialog(handover::MissingDialog(xex, missing));
+        return;
     }
-    else LOGW("next title: cannot write %s", NextTitleFile());
+
+    // The launcher carries on from this: the executable, and that it may do
+    // so at once, with when and how many in a row (handover.h).
+    handover::Note note;
+    note.xex = xex;
+    note.go = true;
+    note.tick = armGetSystemTick();
+    const double ran = double(note.tick - g_startTick) / double(armGetSystemTickFreq());
+    note.count = handover::NextCount(uint32_t(env::Number("MW2_HANDOVER_COUNT", 0)), ran);
+    WriteNote(note);
     std::fflush(nullptr);
 
-#if defined(AW_TITLE_MP)
-    const bool same = std::strcmp(xex, "default_mp.xex") == 0;
-#else
-    const bool same = std::strcmp(xex, "default.xex") == 0;
-#endif
-    const bool multiplayer = std::strcmp(xex, "default_mp.xex") == 0;
-    const char* dialog = same ? "Advanced Warfare has to start again."
-                       : multiplayer ? "Advanced Warfare closes to start its multiplayer."
-                                     : "Advanced Warfare closes to start its campaign.";
-    char details[512];
-    std::snprintf(details, sizeof details,
-                  "%s\n\nOpen Advanced Warfare from the Homebrew Menu again (hold R while starting a game) and it "
-                  "carries on %s.",
-                  dialog, same ? "where it left off" : multiplayer ? "in multiplayer" : "in the campaign");
-    ErrorApplicationConfig config;
-    if (R_SUCCEEDED(errorApplicationCreate(&config, dialog, details))) errorApplicationShow(&config);
+    if (restart) RestartApplication();
+    ShowDialog(handover::Dialog(xex, same, route, restart));
 }
 
 // Steam is the PC's. service.cpp asks for it only when told to; here there is
@@ -763,11 +912,7 @@ namespace
         // after the game had exited cleanly (bo2-switch-port met the same).
         // ISelfController's Exit asks, as libnx's own exit does for a program
         // that is the application, and the system ends the process meanwhile.
-        appletUnlockExit();
-        if (R_SUCCEEDED(serviceDispatch(appletGetServiceSession_SelfController(), 0)))
-            svcSleepThread(20'000'000'000ll);
-        svcExitProcess();
-        __builtin_unreachable();
+        applet::EndApplication();
     }
 }
 

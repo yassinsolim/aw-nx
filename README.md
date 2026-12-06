@@ -71,6 +71,18 @@ the game, and the launcher says so. Starting the game's programs, `aw.nro`,
 `awmp.nro` or `awmp17.nro`, straight from the album is not supported: they
 stop at their start.)
 
+**Campaign to multiplayer and back.** Choosing Multiplayer in the campaign's menu
+(or Campaign in the multiplayer's) ends the running program and starts the other.
+Started from a **tile on the HOME menu** made with sphaira's **Install Forwarder**,
+it goes by itself: the console restarts the application, the launcher starts the
+other program at once, and the game's menu is there after one loading screen,
+with nothing to press. Started
+by **holding R on a game** it cannot: that program is another game's, taken over,
+and a restart would start that game. The game says so and closes; open it again
+from the Homebrew Menu within a minute and the launcher starts the other program
+at once, with no countdown. Details and the log lines to look for:
+[docs/switch-handover.md](docs/switch-handover.md).
+
 The launcher's main screen has **Campaign**, **Multiplayer** (it shows which
 version it starts), **Exo Zombies** (with title update 17), **Bots** (left and
 right: how many), **Settings** and **Help and tools**. The first time
@@ -139,7 +151,7 @@ tools, Report a problem** ([Reporting a problem](#reporting-a-problem)).
 | Audio | music, speech and effects, 5.1 mixed to stereo |
 | Controllers | handheld Joy-Cons and up to four controllers; buttons by their letters (A confirms, as the prompts say), or by position in the launcher's **Buttons** setting; rumble |
 | Aim assist | the game's own, as on the console: the controllers go through its gamepad aiming, with its slowdown and lock-on, kept to the console's strength at a wider field of view |
-| Campaign to multiplayer | the game closes with a notice, and opening it again carries on in multiplayer |
+| Campaign to multiplayer | from a sphaira HOME tile the console restarts the game into the other program by itself; from the Homebrew Menu the game closes with a notice, and opening it again within a minute carries on in multiplayer at once |
 
 ## Performance
 
@@ -178,6 +190,11 @@ The original 2017 console tops out at Nintendo's highest.
   at raised clocks, which you choose. This is being worked on.
 - **Start it by holding R on a game.** The album's Homebrew Menu has too little
   memory (the game needs about 3.2 GB).
+- **Choosing Multiplayer or Campaign inside the game** is seamless only from a
+  tile on the HOME menu that runs the launcher (sphaira's Install Forwarder).
+  From the Homebrew Menu the game closes with a notice and you open it again
+  ([docs/switch-handover.md](docs/switch-handover.md)). Untested on a console
+  when this was written (0.3.2, unreleased).
 - **A new player's first visit to a place** draws some surfaces a moment late
   while their shaders compile (they are compiled during the level's load
   where there is time); later visits are quick.

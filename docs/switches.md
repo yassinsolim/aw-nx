@@ -27,7 +27,11 @@ multiplayer programs. The Switch's launcher (`switch/launcher/`) writes `MW2_NAM
 (the Android app's defaults until the player changes them: Online through
 `mw3.yassin.app`, everything unlocked) and its own `AWNX_MULTIPLAYER`, which picks
 the disc's multiplayer or title update 17's; other lines stay. The campaign drops
-the network's switches, as the Android campaign has none.
+the network's switches, as the Android campaign has none. At every start it also
+writes what the programs need to hand over to each other (`MW2_HANDOVER`,
+`MW2_ROUTE`, `MW2_ROUTE_NOTE`, `MW2_LAUNCHER_PID`, and after a hand-over
+`MW2_HANDOVER_COUNT` and `MW2_HANDOVER_MS`: [switch-handover.md](switch-handover.md)),
+and reads `AWNX_HANDOVER` (`restart` or `off`; unset, the launcher reads the route).
 
 A switch is read once, at the start of a run. The Android app's in-game menu
 gives seven of them another value under a running title, without writing the

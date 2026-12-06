@@ -1,15 +1,19 @@
 // The one entry the homebrew menu has for Advanced Warfare. The campaign and
 // the two multiplayer builds are programs of their own in sdmc:/aw-nx/bin/,
-// and a running one cannot start another (horizon::HandOver), so this one
-// starts them: the player's choices go into .env, which the runtime reads at
-// its start, and hbloader is told which program to load once this one
-// returns. A title that asked for the other left next.txt, and the launcher
-// carries on with it. The Android app's start screen and settings, on the
-// libnx console.
+// and a running one cannot chain into another (runtime/switch/handover.h),
+// so this one starts them: the player's choices go into .env, which the
+// runtime reads at its start, and hbloader is told which program to load once
+// this one returns. A title that asked for the other left next.txt; the
+// launcher carries on with it, at once when the program has only just ended
+// (on a HOME tile the system restarts the application, and this is what
+// starts), after a countdown when it ended some time ago. The Android app's
+// start screen and settings, on the libnx console.
 #include "content.h"
 #include "disc.h"
 #include "report.h"
 #include "../../runtime/switch/home.h"
+#include "../../runtime/switch/applet_end.h"
+#include "../../runtime/switch/handover.h"
 #include "third_party/qrcodegen/qrcodegen.h"
 
 #include <dirent.h>
@@ -24,6 +28,11 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <string_view>
+
+// libnx keeps the arguments the loader gave: argv[0] is the NRO's path.
+extern "C" int __system_argc;
+extern "C" char** __system_argv;
 
 #ifndef AW_NX_VERSION
 #define AW_NX_VERSION "0"
@@ -48,32 +57,61 @@ namespace
     constexpr const char* kMultiplayerKey = "AWNX_MULTIPLAYER";
     constexpr const char* kFovKey = "AWNX_FOV";
     constexpr const char* kLogKey = "AWNX_LOG";
+    constexpr const char* kHandoverKey = "AWNX_HANDOVER";
     // Started from the album, homebrew has about 0.4 GB; the game needs a
     // game's memory, 3.2 GB.
     constexpr u64 kLeastMemory = 1536ull << 20;
     constexpr int kWidth = 80;
     constexpr u64 kContinueSeconds = 3;
 
-    enum class Program { Campaign, Multiplayer, Updated };
+    using handover::Program;
 
-    // In the folder's bin; failing that, in the other folder's (the game's
-    // files at the root and its programs beside the launcher, or the reverse).
-    const char* PathOf(Program program)
-    {
-        const char* name = program == Program::Campaign ? "aw.nro"
-                         : program == Program::Multiplayer ? "awmp.nro" : "awmp17.nro";
-        const std::string relative = std::string("bin/") + name;
-        const char* path = home::At(relative.c_str());
-        if (home::Exists(path)) return path;
-        const char* otherFolder = home::Folder() == home::kRoot ? home::kInSwitch : home::kRoot;
-        const std::string elsewhere = std::string(otherFolder) + "/" + relative;
-        return home::Exists(elsewhere) ? home::Kept(elsewhere) : path;
-    }
+    // In the folder's bin; failing that, in the other folder's (home.h).
+    const char* PathOf(Program program) { return home::ProgramPath(handover::NroName(program)); }
 
     bool IsFile(const char* path)
     {
         struct stat st{};
         return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+    }
+
+    // The first 8 bytes of a SHA-256, as sphaira's `hash_data[0]` has them
+    // (handover.h).
+    uint64_t FirstWord(std::string_view text)
+    {
+        u64 digest[4] = {};
+        sha256CalculateHash(digest, text.data(), text.size());
+        return digest[0];
+    }
+
+    // Where this launcher was started from, which decides whether a program
+    // may ask the system to restart the application for the launcher to carry
+    // on (handover.h): the nx-home-tile's id, or a forwarder sphaira made for
+    // this launcher's own path, or neither (the Homebrew Menu opened by
+    // holding R is another title's process, which a restart would start in
+    // place of the game). `note` says what was read, for the log.
+    handover::Route DetectRoute(std::string& note)
+    {
+#if defined(__SWITCH2__)
+        note = "the Switch 2 build starts its programs through its own loader";
+        return handover::Route::Menu;
+#else
+        u64 program = 0;
+        if (R_FAILED(svcGetInfo(&program, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0)))
+        {
+            note = "the program id could not be read";
+            return handover::Route::Menu;
+        }
+        const char* argv0 = __system_argc > 0 && __system_argv && __system_argv[0] ? __system_argv[0] : "";
+        const char* info = envGetLoaderInfo();
+        const std::string loader = info ? std::string(info, strnlen(info, size_t(envGetLoaderInfoSize()))) : std::string();
+        const handover::Route route = handover::Detect(program, loader, argv0, &FirstWord);
+        char text[400];
+        std::snprintf(text, sizeof text, "program %016llX, loader %.40s, argv[0] %.200s",
+                      static_cast<unsigned long long>(program), loader.c_str(), argv0);
+        note = text;
+        return route;
+#endif
     }
 
     bool CopyFile(const std::string& from, const std::string& to)
@@ -308,19 +346,23 @@ namespace
             console = report::Read();
             nickname = Nickname();
             MakeSettings();
-            FILE* file = std::fopen(NextFile(), "r");
-            if (file)
+            route = DetectRoute(routeNote);
+            svcGetProcessId(&processId, CUR_PROCESS_HANDLE);
+            handoverSetting = handover::ParseSetting(env.Get(kHandoverKey, "auto"));
+            if (FILE* file = std::fopen(NextFile(), "r"))
             {
-                char line[64] = {};
-                if (std::fgets(line, sizeof line, file))
-                {
-                    std::string xex = line;
-                    while (!xex.empty() && (xex.back() == '\n' || xex.back() == '\r')) xex.pop_back();
-                    if (xex == "default.xex") { pending = Program::Campaign; continuing = true; }
-                    else if (xex == "default_mp.xex") { pending = MultiplayerProgram(); continuing = true; }
-                }
+                char text[160] = {};
+                const size_t got = std::fread(text, 1, sizeof text - 1, file);
                 std::fclose(file);
-                if (continuing) deadline = armGetSystemTick() + armNsToTicks(kContinueSeconds * 1000000000ull);
+                if (handover::Read(std::string_view(text, got), note))
+                {
+                    pending = note.xex == handover::kMultiplayerXex ? MultiplayerProgram() : Program::Campaign;
+                    continuing = true;
+                    const u64 now = armGetSystemTick(), frequency = armGetSystemTickFreq();
+                    entry = handover::Enter(note, now, frequency);
+                    noteAge = handover::AgeMilliseconds(note, now, frequency);
+                    deadline = now + armNsToTicks(kContinueSeconds * 1000000000ull);
+                }
                 else std::remove(NextFile());
             }
             dirty = true;
@@ -348,6 +390,11 @@ namespace
             return leaving;
         }
 
+        // Where the launcher was started from, and whether a program is set
+        // for hbloader to load next (as opposed to quitting).
+        handover::Route StartedFrom() const { return route; }
+        bool HandedOver() const { return handedOver; }
+
     private:
         enum class Screen { Home, Settings, Tools, Report };
         enum class Action { Campaign, Multiplayer, Zombies, Bots, Settings, Tools, Quit, Install, Upload, Report, Back };
@@ -370,6 +417,14 @@ namespace
         bool continuing = false;
         Program pending = Program::Campaign;
         u64 deadline = 0, shownSeconds = ~0ull;
+        u64 processId = 0;                          // the process this launcher, and the program it starts, run in
+        handover::Route route = handover::Route::Menu;
+        std::string routeNote;                      // what the route was read from
+        handover::Setting handoverSetting = handover::Setting::Auto;
+        handover::Note note;                        // next.txt, when a program left one
+        handover::Entry entry = handover::Entry::Manual;
+        int64_t noteAge = -1;                       // how long ago it was left, in ms, when it says
+        bool handedOver = false;
         std::string status;
         const char* statusStyle = kWarn;
         bool dirty = true;
@@ -533,10 +588,9 @@ namespace
 
         Program MultiplayerProgram() const
         {
-            const std::string mode = env.Get(kMultiplayerKey, "auto");
-            if (mode == "disc") return Program::Multiplayer;
-            if (mode == "update") return Program::Updated;
-            return found.UpdateReady() && IsFile(PathOf(Program::Updated)) ? Program::Updated : Program::Multiplayer;
+            const bool ready = found.UpdateReady();
+            return handover::ChooseMultiplayer(handover::ParseVersion(env.Get(kMultiplayerKey, "auto")), ready,
+                                               ready && IsFile(PathOf(Program::Updated)));
         }
 
         void Say(const char* style, const std::string& text)
@@ -562,6 +616,11 @@ namespace
             {
                 Say(kBad, std::string(path) + " is missing: build the programs (switch/setup.sh on a PC, or "
                                               "aw-nx-builder online) and copy them to sdmc:/aw-nx/bin.");
+                return false;
+            }
+            if (!handover::FitsLoader(path))
+            {
+                Say(kBad, std::string(path) + " is too long a path for the loader to take.");
                 return false;
             }
             if (!envHasNextLoad())
@@ -597,6 +656,18 @@ namespace
                 env.Set("MW2_LOG_APPEND", "");
                 env.Set("MW2_REPORT", "");
             }
+            // What the program may do when the title asks for the other
+            // executable, and the route and the note it carried on from (the
+            // runtime logs them, and report.txt has them with the rest).
+            const handover::Lines lines = handover::StartLines(route, handoverSetting, processId,
+                                                               continuing && entry != handover::Entry::Manual ? &note : nullptr,
+                                                               noteAge);
+            env.Set("MW2_HANDOVER", lines.handover);
+            env.Set("MW2_ROUTE", lines.route);
+            env.Set("MW2_ROUTE_NOTE", routeNote);
+            env.Set("MW2_LAUNCHER_PID", lines.pid);
+            env.Set("MW2_HANDOVER_COUNT", lines.count);
+            env.Set("MW2_HANDOVER_MS", lines.ms);
             env.Save();
             if (launchData)
             {
@@ -608,14 +679,13 @@ namespace
             }
             else if (!continuing) std::remove(LaunchDataFile());
             std::remove(NextFile());
-            char argv[300];
-            std::snprintf(argv, sizeof argv, "\"%s\"", path);
-            if (R_FAILED(envSetNextLoad(path, argv)))
+            const std::string argv = handover::NextLoadArgv(path);
+            if (R_FAILED(envSetNextLoad(path, argv.c_str())))
             {
                 Say(kBad, "hbloader would not take the next program.");
                 return false;
             }
-            leaving = true;
+            handedOver = leaving = true;
             return true;
         }
 
@@ -870,8 +940,9 @@ namespace
         void StepContinue(u64 down)
         {
             const u64 now = armGetSystemTick();
-            const u64 left = now >= deadline ? 0 : armTicksToNs(deadline - now) / 1000000000ull + 1;
-            if (left != shownSeconds) { shownSeconds = left; dirty = true; }
+            const bool counting = entry == handover::Entry::Manual;
+            const u64 left = !counting || now >= deadline ? 0 : armTicksToNs(deadline - now) / 1000000000ull + 1;
+            if (counting && left != shownSeconds) { shownSeconds = left; dirty = true; }
             if (down & HidNpadButton_B)
             {
                 continuing = false;
@@ -880,7 +951,11 @@ namespace
                 Say(kNormal, "Stayed in the launcher.");
                 return;
             }
-            if ((down & HidNpadButton_A) || left == 0)
+            // A note a program has only just left is carried on at once: no
+            // countdown to wait out and no key to press. The countdown is for
+            // a note some time old; the loop guard's note (handover.h) waits
+            // for the A.
+            if ((down & HidNpadButton_A) || entry == handover::Entry::Direct || (counting && left == 0))
                 if (!Start(pending, nullptr)) continuing = false;
         }
 
@@ -1063,11 +1138,22 @@ namespace
         {
             DrawHeader("");
             const bool campaign = pending == Program::Campaign;
+            const char* what = campaign ? "the campaign" : "multiplayer";
             Print(14, 5, kTitle, campaign ? "CARRYING ON IN THE CAMPAIGN" : "CARRYING ON IN MULTIPLAYER");
-            Wrapped(16, 5, kWidth - 10, kNormal,
-                    std::string("The game closed to start ") + (campaign ? "the campaign" : "multiplayer") +
-                        ". It starts in " + std::to_string(shownSeconds) + ".");
-            DrawFooter("A Start now    B Stay in the launcher");
+            if (entry == handover::Entry::Hold)
+            {
+                Wrapped(16, 5, kWidth - 10, kNormal,
+                        std::string("The game has closed to start ") + what + " again and again, each time soon after "
+                            "it started, so it waits for you this time.");
+                DrawFooter("A Start    B Stay in the launcher");
+            }
+            else
+            {
+                Wrapped(16, 5, kWidth - 10, kNormal,
+                        std::string("The game closed to start ") + what + ". It starts in " +
+                            std::to_string(shownSeconds) + ".");
+                DrawFooter("A Start now    B Stay in the launcher");
+            }
         }
     };
 }
@@ -1089,5 +1175,12 @@ int main(int, char**)
         consoleUpdate(nullptr);
     }
     consoleExit(nullptr);
+    // From a HOME tile whose loader would load the launcher again when it
+    // returns (nx-hbloader's forwarder, which the nx-home-tile is), quitting
+    // ends the application, as the game's programs end theirs. sphaira's
+    // loader does that by itself, and the Homebrew Menu is what a return is for.
+#if !defined(__SWITCH2__)
+    if (launcher.StartedFrom() == handover::Route::Tile && !launcher.HandedOver()) applet::EndApplication();
+#endif
     return 0;
 }

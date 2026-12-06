@@ -84,7 +84,17 @@ void crash::RequestExit(const char* why)
         LOGI("exiting: %s", why);
         crash::StopHangMonitor();
         stutters::Ending();
+#ifdef MW2_SWITCH
+        // The title asked for its other executable: the process is about to
+        // be restarted or ended by the system (horizon::HandOver), so the
+        // renderer's objects are left to it as at the HOME menu's close,
+        // which spares the 4 to 9 seconds their destruction takes
+        // (crash.h). A run ended for another reason destroys them as ever.
+        if (install::NextTitleAsked()) gpu::StopForClose(0);
+        else gpu::Shutdown();
+#else
         gpu::Shutdown();
+#endif
         ReportAll();
         install::StartNextTitle();
         std::fflush(nullptr);

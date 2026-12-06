@@ -194,6 +194,20 @@ add_executable(clock-choice-test
 target_include_directories(clock-choice-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME clock-choice COMMAND clock-choice-test)
 
+# ---- the hand-over between the campaign and the multiplayer -------------------
+# The Switch's two programs and what takes the player from one to the other
+# (runtime/switch/handover.h): the note next.txt, when the launcher carries on
+# at once, which start routes the system's restart of the application comes
+# back to the launcher on (and not the Homebrew Menu's), the lines the
+# launcher's Start writes, the words each side says, and the sequences. The
+# system's calls are a console's.
+add_executable(handover-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/handover_test.cpp"
+    "${MW2_RUNTIME}/install/crypto.cpp")
+target_include_directories(handover-test PRIVATE "${MW2_RUNTIME}")
+target_compile_definitions(handover-test PRIVATE AW_SWITCH_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../switch")
+add_test(NAME handover COMMAND handover-test)
+
 # ---- the Switch's zone of large pieces --------------------------------------
 # Where the Switch's large allocations go (runtime/switch/heap_zone.h): from the
 # heap's end downwards in whole granules, a hole taking the next piece of its

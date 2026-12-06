@@ -57,6 +57,24 @@ namespace home
         return Kept(*relative ? Folder() + "/" + relative : Folder());
     }
 
+    // One of the game's programs (aw.nro, awmp.nro, awmp17.nro): in the
+    // folder's bin; failing that, in the other folder's (the game's files at
+    // the root and its programs beside the launcher, or the reverse). Where
+    // neither has it, the first, for the message that names it. The launcher
+    // starts them and a program that is asked for another looks for it with
+    // this, so both look in the same places.
+    inline const char* ProgramPath(const std::string& name)
+    {
+        const std::string relative = "bin/" + name;
+        const char* path = At(relative.c_str());
+        if (Exists(path)) return path;
+        const char* otherFolder = Folder() == kRoot ? kInSwitch : kRoot;
+        const std::string elsewhere = std::string(otherFolder) + "/" + relative;
+        return Exists(elsewhere) ? Kept(elsewhere) : path;
+    }
+
+    inline bool HasProgram(const std::string& name) { return Exists(ProgramPath(name)); }
+
     // A text that names sdmc:/aw-nx, with the folder in use in its place.
     inline std::string Text(std::string text)
     {

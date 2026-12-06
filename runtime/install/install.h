@@ -138,5 +138,11 @@ namespace install
     // name on the disc ("default_mp.xex"), and the start itself, made once
     // this run has let go of the window and the sound.
     void SetNextTitle(const std::string& xex);
+    // Whether the title has asked for another executable (SetNextTitle). A
+    // run that is ending for that reason is not one the player quits: the
+    // Switch leaves the renderer's objects to the system, as at the HOME
+    // menu's close, since the process is about to be ended or restarted
+    // (crash::RequestExit).
+    bool NextTitleAsked();
     void StartNextTitle();
 }
