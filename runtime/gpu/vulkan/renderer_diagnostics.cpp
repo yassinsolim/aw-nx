@@ -1033,6 +1033,7 @@ void vk::renderer::Report()
     ReportVertexWeight();
     ReportPrimitives();
     if constexpr (!diag::kOn) return;
+    ReportFirstUse();
     vk::capture::Report();
     vk::display::Report();
     if (!g.draws && !g.frames) return;

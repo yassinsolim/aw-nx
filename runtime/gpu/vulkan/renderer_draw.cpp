@@ -780,6 +780,12 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
                          depthTarget->stretches;
     colourTarget->drawnWidth = depthTarget->drawnWidth = ofScene ? g.scene.drawnWidth : 0;
     colourTarget->drawnHeight = depthTarget->drawnHeight = ofScene ? g.scene.drawnHeight : 0;
+    if constexpr (diag::kOn)
+    {
+        NoteFirstUse(*colourTarget, colourKey);
+        NoteFirstUse(*depthTarget, depthKey);
+        colourTarget->drawSeq = ++g.markSeq;
+    }
     if (colourTarget->view != g.currentColour || depthTarget->view != g.currentDepth)
     {
         gpu::detail::SetCurrentDrawStage("Draw_BeginRendering");

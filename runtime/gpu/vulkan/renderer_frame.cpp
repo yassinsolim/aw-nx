@@ -273,6 +273,7 @@ namespace vk::renderer::detail
         g.frameCopies.clear();
         g.fetchBlock.valid = g.booleans.valid = g.loops.valid = false;
         g.recording = true;
+        if constexpr (diag::kOn) MarkUndrawnTargets();
         return true;
     }
 

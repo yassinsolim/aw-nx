@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <map>
+#include <tuple>
 
 #ifdef MW2_HAVE_VULKAN
 
@@ -299,11 +301,25 @@ namespace vk::renderer::detail
         }
     }
 
+    // What MW2_MARK_UNDRAWN paints with: MW2_MARK_COLOUR, ARGB in hex (black is 0xFF000000: with it the marker is a
+    // clear of every drawn-on surface at the start of a frame, which the title never asks for).
+    uint32_t MarkColour()
+    {
+        static const uint32_t colour = [] {
+            const char* text = diag::Text("MW2_MARK_COLOUR");
+            return text ? uint32_t(std::strtoul(text, nullptr, 16)) : 0xFFFF00FFu;
+        }();
+        return colour;
+    }
+
     // A colour target filled with one value, outside any pass. `packed` is
     // the colour as the 8_8_8_8 family stores it: ARGB, most significant byte
     // first.
-    void ClearColour(Target& target, uint32_t packed)
+    void ClearColour(Target& target, uint32_t packed, bool marker = false)
     {
+        // MW2_MARK_UNDRAWN=2: the clears the title asks of a surface are magenta as well, so the pixels its
+        // draws of the frame do not reach show it too, where the clear colour it relied on would have hidden them.
+        if (!marker && diag::kOn && diag::Number("MW2_MARK_UNDRAWN") == 2) packed = MarkColour();
         VkClearColorValue value{};
         value.float32[0] = ((packed >> 16) & 0xFF) / 255.0f;
         value.float32[1] = ((packed >>  8) & 0xFF) / 255.0f;
@@ -325,6 +341,83 @@ namespace vk::renderer::detail
                       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                       VK_ACCESS_TRANSFER_WRITE_BIT, kColourAccess,
                       VK_PIPELINE_STAGE_TRANSFER_BIT, kColourStages);
+        target.clearSeq = ++g.markSeq;
+    }
+
+    // MW2_MARK_UNDRAWN=1 (diagnostics): each frame begins with every colour surface that was drawn into and not
+    // cleared by the title since painted in one colour (MW2_MARK_COLOUR, ARGB in hex, magenta unless given), so
+    // a pixel no draw of the frame reaches shows that colour and not the last frame's picture. The title clears
+    // the scene's colour surface never (MW2_TRACE_CLEARS counts it: every frame starts holding the last one's
+    // picture), so what covers every pixel of it is its draws alone, the sky's among them.
+    void MarkUndrawnTargets()
+    {
+        static uint64_t calls = 0;
+        if (++calls % 1200 == 0) ReportFirstUse();
+        static const bool on = diag::Flag("MW2_MARK_UNDRAWN");
+        if (!on) return;
+        bool ended = false;
+        static uint64_t frames = 0, total = 0;
+        uint32_t marked = 0;
+        char names[160]{};
+        for (auto& [key, target] : g.targets)
+        {
+            if (target.depth || target.drawSeq <= target.clearSeq) continue;
+            if (target.format != VK_FORMAT_R8G8B8A8_UNORM && target.format != VK_FORMAT_A2B10G10R10_UNORM_PACK32)
+                continue;
+            if (!ended) { EndPass(); ended = true; }
+            ClearColour(target, MarkColour(), true);
+            if (marked++ < 4)
+                std::snprintf(names + std::strlen(names), sizeof names - std::strlen(names), " %ux%u@%u",
+                              target.width, target.height, key.baseTile);
+        }
+        frames++;
+        total += marked;
+        if (frames <= 3 || frames % 1200 == 0)
+            LOGI("undrawn marker: frame %llu began with %u colour surfaces painted %08X (%llu in all):%s",
+                 (unsigned long long)frames, marked, MarkColour(), (unsigned long long)total, names);
+    }
+
+    namespace
+    {
+        struct FirstUse { uint64_t frames = 0, stale = 0, firstStale = UINT64_MAX, lastStale = 0; uint32_t width = 0, height = 0; };
+        std::map<std::tuple<uint32_t, uint32_t, bool, uint32_t>, FirstUse> g_firstUse;
+        bool TracingClears()
+        {
+            static const bool on = diag::Flag("MW2_TRACE_CLEARS") || diag::Number("MW2_MARK_UNDRAWN") != 0;
+            return on;
+        }
+    }
+
+    void NoteFirstUse(Target& target, const TargetKey& key)
+    {
+        if (!TracingClears() || target.lastUseFrame == g.frames) return;
+        target.lastUseFrame = g.frames;
+        // Colour: drawn into since the title last cleared it (a fresh image is cleared as it is made). Depth: a
+        // rendering instance has been opened on it since the EDRAM clear.
+        const bool stale = target.depth ? !target.depthEmpty : target.drawSeq > target.clearSeq;
+        FirstUse& use = g_firstUse[{ key.baseTile, key.pitch, key.depth, key.scale }];
+        use.frames++;
+        use.width = target.width;
+        use.height = target.height;
+        if (stale)
+        {
+            use.stale++;
+            use.firstStale = std::min<uint64_t>(use.firstStale, g.frames);
+            use.lastStale = g.frames;
+        }
+    }
+
+    void ReportFirstUse()
+    {
+        for (const auto& [key, use] : g_firstUse)
+        {
+            LOGI("clears: %s %ux%u at tile %u (pitch %u, scale %u): %llu frames used it, %llu began with what the last frame left in it",
+                 std::get<2>(key) ? "depth" : "colour", use.width, use.height, std::get<0>(key), std::get<1>(key),
+                 std::get<3>(key), (unsigned long long)use.frames, (unsigned long long)use.stale);
+            if (use.stale)
+                LOGI("clears:   that was first at frame %llu, last at frame %llu",
+                     (unsigned long long)use.firstStale, (unsigned long long)use.lastStale);
+        }
     }
 
     // D3D's Clear of a colour surface is the depth-only idiom too: it
@@ -1012,6 +1105,8 @@ namespace vk::renderer::detail
                 VkClearColorValue value{};
                 value.float32[0] = 0.06f; value.float32[1] = 0.07f;
                 value.float32[2] = 0.10f; value.float32[3] = 1.0f;
+                if (diag::kOn && diag::Flag("MW2_MARK_UNDRAWN"))
+                { value.float32[0] = 1.0f; value.float32[1] = 0.0f; value.float32[2] = 1.0f; }
                 vkCmdClearColorImage(cmd, target.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                      &value, 1, &range);
             }

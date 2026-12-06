@@ -191,6 +191,10 @@ namespace vk::renderer::detail
         // (a blit, filtered for colour), which a resolve out of a scene's
         // surface drawn smaller is.
         bool stretches = false;
+        // MW2_MARK_UNDRAWN (diagnostics): the order of the last draw into a colour surface and of the last clear
+        // the title asked of it. One drawn since its clear begins the next frame holding that picture.
+        uint64_t drawSeq = 0, clearSeq = 0;
+        uint64_t lastUseFrame = UINT64_MAX;   // the presented-frame count at its last use, for NoteFirstUse
     };
 
     struct Shader
@@ -788,6 +792,7 @@ namespace vk::renderer::detail
         uint32_t arenaPeak = 0;
         uint64_t vertsTraced = 0, vertsMatched = 0;
         uint64_t passFrames = 0;
+        uint64_t markSeq = 0;                     // MW2_MARK_UNDRAWN
         std::vector<std::string> targetSummary;   // the report outlives the images
         uint64_t depthResolves = 0, resolveImagesMade = 0;
         // Where a frame's wall clock goes, in nanoseconds. MW2_TIME_RENDER=1.
@@ -1080,6 +1085,12 @@ namespace vk::renderer::detail
     // MW2_ZCULL_TURN's comparison a step (renderer_targets.cpp).
     bool DepthClearsInPass();
     void ZcullFrame(bool world);
+    // MW2_MARK_UNDRAWN: a frame begins with the colour surfaces the title left drawn-on in magenta (renderer_targets.cpp).
+    void MarkUndrawnTargets();
+    // MW2_TRACE_CLEARS=1: at a surface's first use in a frame, whether it holds what the title cleared it to or what
+    // the last frame left in it; the tally is logged every 1200 frames and at the end (renderer_targets.cpp).
+    void NoteFirstUse(Target& target, const TargetKey& key);
+    void ReportFirstUse();
     // A world frame finished, which takes MW2_EARLY_Z_TURN's comparison a
     // step (renderer_draw.cpp).
     void EarlyZFrame(bool world);
