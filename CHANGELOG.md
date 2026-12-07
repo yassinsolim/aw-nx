@@ -51,9 +51,13 @@ as 0.3.1's.
 - **To turn them off**, put `MW2_LOAD_BOOST=0` (both boosts) or
   `MW2_FILM_BOOST=0` (the film's alone) in `sdmc:/aw-nx/.env`.
   `MW2_LOG_QUEUE=0` writes the log the old way.
-- **Not yet tried on a console:** the multiplayer programs with these changes
-  (they raise the processor the same way while a map loads and while a film
-  plays), and docked play.
+- **Multiplayer has been tried on a console:** a title update 17 match on
+  Retreat with six bots (3 minutes), then back to the campaign's menu. No
+  crash. The processor went up only while the game started up and while the
+  map loaded (14.5 s against 21 s with 0.3.1). The match ran at the console's
+  own clocks and at the same frame rate as 0.3.1 (47 fps). The sound mixer
+  was late for 41 s of the match against 82 s with 0.3.1.
+- **Not yet tried on a console:** docked play.
 
 The entries below are the detail behind these, newest first.
 
