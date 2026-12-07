@@ -1,0 +1,160 @@
+// The temporary CPU boost's side of the runtime (load_boost.h): what the
+// title's files and the renderer say, gathered into the signals the rules
+// read, and the poll that carries a decision out.
+//
+// On the Switch the poll is the presenter's, once a pass of its loop
+// (horizon::Pump, through KeepClocks: its clock code is that thread's); the
+// decision is carried out in system_switch.cpp. Elsewhere there is no clock to
+// set: MW2_LOAD_BOOST_LOG=1 runs the same rules on a thread of their own and
+// logs what they decide, so a PC run shows the boost's moments.
+#include "load_boost.h"
+#include "env.h"
+#include "log.h"
+#include "platform.h"
+#if defined(MW2_SWITCH)
+#include "switch/horizon.h"
+#endif
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <mutex>
+#include <thread>
+
+namespace
+{
+    // What has happened, written by whichever thread saw it.
+    std::atomic<uint32_t> g_levelLoads{ 0 }, g_menuMovies{ 0 }, g_soundMovies{ 0 };
+    std::mutex g_worldLock;
+    loadboost::WorldRun g_world;
+
+    loadboost::Machine* g_machine = nullptr;
+    std::atomic<bool> g_stopped{ false };
+    uint32_t g_raises = 0;
+    int64_t g_raisedAt = 0, g_heldMs = 0;
+
+    int64_t NowMs()
+    {
+        static const auto origin = std::chrono::steady_clock::now();
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - origin).count();
+    }
+
+    bool InFront()
+    {
+#if defined(MW2_SWITCH)
+        return horizon::InFocus();
+#else
+        return true;
+#endif
+    }
+
+    bool Raise(loadboost::Reason reason)
+    {
+#if defined(MW2_SWITCH)
+        return horizon::LoadBoost(true, loadboost::RaisedFor(reason), g_raises + 1, 0.0);
+#else
+        LOGI("clocks: raised for %s (raise %u; this build sets no clock)", loadboost::RaisedFor(reason), g_raises + 1);
+        return true;
+#endif
+    }
+
+    void GiveBack(loadboost::Ended ended, int64_t heldMs)
+    {
+#if defined(MW2_SWITCH)
+        horizon::LoadBoost(false, loadboost::GivenBackFor(ended), g_raises, double(heldMs) / 1000.0);
+#else
+        LOGI("clocks: given back, %s (raise %u, held %.1f s; this build sets no clock)", loadboost::GivenBackFor(ended),
+             g_raises, double(heldMs) / 1000.0);
+#endif
+    }
+}
+
+void loadboost::LevelLoading() { g_levelLoads.fetch_add(1, std::memory_order_relaxed); }
+
+void loadboost::MovieOpened(Kind kind)
+{
+    if (kind == Kind::Sound) g_soundMovies.fetch_add(1, std::memory_order_relaxed);
+    else if (kind == Kind::Silent) g_menuMovies.fetch_add(1, std::memory_order_relaxed);
+}
+
+void loadboost::MovieClosed(Kind kind)
+{
+    if (kind != Kind::Sound) return;
+    uint32_t open = g_soundMovies.load(std::memory_order_relaxed);
+    while (open && !g_soundMovies.compare_exchange_weak(open, open - 1, std::memory_order_relaxed)) {}
+}
+
+void loadboost::WorldFrame(bool world)
+{
+    if (!world) return;
+    const int64_t now = NowMs();
+    std::lock_guard lock(g_worldLock);
+    g_world.Frame(now, true);
+}
+
+void loadboost::Begin()
+{
+    if (g_machine) return;
+    g_machine = new Machine(NowMs());
+    Poll();
+}
+
+void loadboost::Stop() { g_stopped.store(true, std::memory_order_relaxed); }
+
+void loadboost::Poll()
+{
+    if (!g_machine || g_stopped.load(std::memory_order_relaxed)) return;
+    Signals signals;
+    signals.now = NowMs();
+    signals.inFocus = InFront();
+    {
+        std::lock_guard lock(g_worldLock);
+        signals.playing = g_world.Playing(signals.now);
+    }
+    signals.movie = g_soundMovies.load(std::memory_order_relaxed) > 0;
+    signals.levelLoads = g_levelLoads.load(std::memory_order_relaxed);
+    signals.menuMovies = g_menuMovies.load(std::memory_order_relaxed);
+
+    const Decision decision = g_machine->Update(signals);
+    if (decision.change == Change::Raise)
+    {
+        if (Raise(decision.reason))
+        {
+            g_raises++;
+            g_raisedAt = signals.now;
+        }
+        else g_machine->Refused();
+    }
+    else if (decision.change == Change::GiveBack)
+    {
+        g_heldMs += decision.heldMs;
+        GiveBack(decision.ended, decision.heldMs);
+    }
+}
+
+void loadboost::Report()
+{
+    if (!g_machine || !g_raises) return;
+    // A raise still held is counted to now: the run is ending.
+    const int64_t held = g_heldMs + (g_machine->Held() ? NowMs() - g_raisedAt : 0);
+    LOGI("clocks: the load boost raised the CPU %u time%s, %.1f s in all", g_raises, g_raises == 1 ? "" : "s",
+         double(held) / 1000.0);
+}
+
+void loadboost::BeginTrace()
+{
+#if !defined(MW2_SWITCH)
+    // MW2_LOAD_BOOST_LOG=1: a build with no clock to set runs the rules and
+    // logs them.
+    if (!env::Flag("MW2_LOAD_BOOST_LOG") || !On(std::getenv("MW2_LOAD_BOOST"))) return;
+    LOGI("clocks: MW2_LOAD_BOOST_LOG=1: the load boost's decisions are logged; this build sets no clock");
+    Begin();
+    platform::StartThread([](void*) {
+        for (;;)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            Poll();
+        }
+    }, nullptr, 64 * 1024, "load boost");
+#endif
+}

@@ -34,6 +34,15 @@ namespace horizon
     void SetClocks();
     void RestoreClocks();
 
+    // The temporary CPU boost (load_boost.h): the CPU alone at Nintendo's
+    // highest while the title starts up, loads a level or plays a movie, and
+    // the console's own again after, through the clock code MW2_CLOCKS=max
+    // uses. `raise` takes the clock and `why` is the log's words for it;
+    // otherwise it gives it back, `seconds` after the raise. `number` counts
+    // the raises. False for a raise not made: Horizon-OC's answers are not
+    // known here, or the CPU override it holds is the player's.
+    bool LoadBoost(bool raise, const char* why, uint32_t number, double seconds);
+
     // The switches the Android app sets for a player, where .env has not:
     // the pipeline and shader caches on the SD card, and pipelines compiled
     // off the renderer's thread. After .env is read, before the renderer.

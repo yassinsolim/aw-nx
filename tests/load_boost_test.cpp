@@ -1,0 +1,745 @@
+// The temporary CPU boost's rules (runtime/load_boost.h), checked on a PC
+// against a console made of three rates, driven the way runtime/load_boost.cpp
+// and runtime/switch/system_switch.cpp drive them.
+//
+//   * A recorded run -- the campaign's Induction as the PC logged it (the log
+//     times are in the comments): the start-up, the logo movie, the start
+//     screen, a level's loading screen with its movie, play with a title card
+//     over it, a cutscene that takes the screen, play, the HOME menu's close --
+//     raises the CPU at the start-up, the load (and on through the title card
+//     over the first world frames) and the cutscene, gives the console's own
+//     back at the menu, at the title card's end and at the cutscene's end, and
+//     does nothing else: not in play.
+//   * It takes the CPU alone, at MW2_CLOCKS=max's rate and no higher; the
+//     graphics chip and the memory are never set.
+//   * A raise lasts two seconds at least, and a movie that ends as the next
+//     begins is one raise. The console's own is back within a second of the
+//     last of what asked for the raise.
+//   * The player's own choice wins: MW2_CLOCKS=max or oc, or MW2_LOAD_BOOST=0,
+//     and no clock is touched. A CPU override of the player's in Horizon-OC
+//     is left alone.
+//   * A start-up with no menu, a load with no play and a movie that does not
+//     end are each held 90 s, 180 s and 180 s at most. The HOME menu in front
+//     gives the clock back. A level load while the last level's frames are
+//     still drawn waits for play to stop and begin again.
+//   * What a movie is: Bink's header, the idle trailer, play counted as the
+//     renderer counts it.
+#include "load_boost.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace
+{
+    int g_failures = 0;
+    int g_checks = 0;
+
+    void Check(bool ok, const std::string& what)
+    {
+        g_checks++;
+        if (ok) return;
+        g_failures++;
+        std::fprintf(stderr, "FAIL: %s\n", what.c_str());
+    }
+
+    using loadboost::Change;
+    using loadboost::Ended;
+    using loadboost::Kind;
+    using loadboost::Reason;
+
+    // A Mariko console without Horizon-OC, in the hand: the system's own
+    // rates, and what a set lands on (the table's highest: Nintendo's).
+    struct Console
+    {
+        uint32_t rate[clocks::kModules] = { 1020000000u, 307200000u, 1331200000u };
+        uint32_t sets[clocks::kModules]{};
+        uint32_t most[clocks::kModules] = { 1785000000u, 921600000u, 1600000000u };
+        void Set(int module, uint32_t hz)
+        {
+            sets[module]++;
+            rate[module] = hz < most[module] ? hz : most[module];
+        }
+        bool CpuOwn() const { return rate[clocks::kCpu] == 1020000000u; }
+        bool Own() const { return CpuOwn() && rate[1] == 307200000u && rate[2] == 1331200000u; }
+        uint32_t Sets() const { return sets[0] + sets[1] + sets[2]; }
+    };
+
+    struct Change_
+    {
+        int64_t ms;
+        bool raise;
+        std::string why;
+    };
+
+    // runtime/load_boost.cpp's Poll and system_switch.cpp's BoostRaise and
+    // BoostGiveBack, on that console: what the runtime knows is set here as the
+    // title and the renderer would set it, and Tick is the presenter's pass.
+    struct Run
+    {
+        Console console;
+        loadboost::Machine machine{ 0 };
+        loadboost::WorldRun world;
+        bool enabled = true;
+        bool refuse = false;           // the CPU override Horizon-OC holds is the player's
+        uint32_t attempts = 0;         // raises asked for, whether made or not
+        bool inFocus = true;
+        int soundMovies = 0;
+        uint32_t levelLoads = 0, menuMovies = 0;
+        bool held = false;
+        uint32_t raises = 0;
+        std::vector<Change_> changes;
+
+        void Tick(int64_t now)
+        {
+            if (!enabled) return;
+            loadboost::Signals s;
+            s.now = now;
+            s.inFocus = inFocus;
+            s.playing = world.Playing(now);
+            s.movie = soundMovies > 0;
+            s.levelLoads = levelLoads;
+            s.menuMovies = menuMovies;
+            const loadboost::Decision d = machine.Update(s);
+            if (d.change == Change::Raise)
+            {
+                attempts++;
+                if (refuse)
+                {
+                    machine.Refused();
+                    return;
+                }
+                console.Set(loadboost::kModule, loadboost::RateHz());
+                held = true;
+                raises++;
+                changes.push_back({ now, true, loadboost::RaisedFor(d.reason) });
+            }
+            else if (d.change == Change::GiveBack)
+            {
+                console.Set(loadboost::kModule, 1020000000u);
+                held = false;
+                changes.push_back({ now, false, loadboost::GivenBackFor(d.ended) });
+            }
+        }
+
+        // The ways out all come to this (horizon::RestoreClocks).
+        void Exit()
+        {
+            if (held) console.Set(loadboost::kModule, 1020000000u);
+            held = false;
+        }
+
+        // The title opens and closes a movie with a picture and a sound track.
+        void MovieOpens(Kind kind)
+        {
+            if (kind == Kind::Sound) soundMovies++;
+            else if (kind == Kind::Silent) menuMovies++;
+        }
+        void MovieCloses(Kind kind)
+        {
+            if (kind == Kind::Sound && soundMovies) soundMovies--;
+        }
+        void LevelLoads() { levelLoads++; }
+    };
+
+    // Time in 1 ms steps: the renderer's world frames at 60 a second while
+    // `world` is on, the presenter's pass every `tickMs` (the Switch's, about
+    // a frame; the PC's trace thread, 100 ms).
+    struct Clock
+    {
+        Run& run;
+        int64_t tickMs;
+        int64_t now = 0;
+        bool world = false;
+        int64_t nextFrame = 0;
+
+        Clock(Run& r, int64_t tick) : run(r), tickMs(tick) {}
+
+        void To(double seconds)
+        {
+            const int64_t until = int64_t(seconds * 1000.0 + 0.5);
+            while (now <= until)
+            {
+                if (world && now >= nextFrame)
+                {
+                    run.world.Frame(now, true);
+                    nextFrame = now + 17;
+                }
+                if (now % tickMs == 0) run.Tick(now);
+                now++;
+            }
+        }
+        void WorldOn(bool on)
+        {
+            world = on;
+            nextFrame = now;
+        }
+    };
+
+    int64_t Ms(double seconds) { return int64_t(seconds * 1000.0 + 0.5); }
+
+    bool At(const Change_& change, double seconds, double within, bool raise, const char* why)
+    {
+        return change.raise == raise && change.why == why && change.ms >= Ms(seconds) && change.ms <= Ms(seconds + within);
+    }
+
+    std::string Said(const Run& run)
+    {
+        std::string text;
+        for (const Change_& c : run.changes)
+            text += (c.raise ? "raise " : "give back ") + c.why + " at " + std::to_string(double(c.ms) / 1000.0) + "; ";
+        return text;
+    }
+
+    // A Bink header as the title reads it first: 44 bytes.
+    std::vector<uint8_t> Bink(const char* marker, uint32_t frames, uint32_t width, uint32_t height, uint32_t tracks)
+    {
+        std::vector<uint8_t> bytes(44, 0);
+        std::memcpy(bytes.data(), marker, 4);
+        const auto put = [&](size_t at, uint32_t v) {
+            for (int i = 0; i < 4; i++) bytes[at + size_t(i)] = uint8_t(v >> (8 * i));
+        };
+        put(4, 1000000);
+        put(8, frames);
+        put(12, 100000);
+        put(16, frames);
+        put(20, width);
+        put(24, height);
+        put(28, 30);
+        put(32, 1);
+        put(36, 0x10);
+        put(40, tracks);
+        return bytes;
+    }
+
+    // ---- the recorded run -------------------------------------------------
+
+    void TheCampaignsInduction(int64_t tickMs)
+    {
+        const std::string name = "Induction, a pass every " + std::to_string(tickMs) + " ms: ";
+        Run run;
+        Clock clock(run, tickMs);
+
+        // 0.000 s: the process begins (the PC log's first line).
+        clock.To(5.5);
+        Check(run.held && run.console.rate[0] == 1785000000u, name + "raised at the start-up");
+        // 5.501 s: the logo's movie, 546 frames of Bink 2 with four sound tracks.
+        run.MovieOpens(Kind::Sound);
+        clock.To(37.896);
+        Check(run.held, name + "held through the logo");
+        // 37.897 s: the logo's movie ends; 37.900 s: the start screen's loop, a
+        // Bink 1 movie with no sound, opens.
+        run.MovieCloses(Kind::Sound);
+        clock.To(37.899);
+        run.MovieOpens(Kind::Silent);
+        clock.To(38.3);
+        Check(run.held, name + "not given back before the quiet is over");
+        clock.To(38.9);
+        Check(!run.held && run.console.CpuOwn(), name + "given back once the menu is up: " + Said(run));
+
+        // 47.574 s: the title asks for "seoul_load.bik": the level's loading
+        // screen and its movie (3269 frames, sound).
+        clock.To(47.5);
+        Check(!run.held && run.raises == 1, name + "nothing raised in the menu");
+        clock.To(47.573);
+        run.LevelLoads();
+        run.MovieOpens(Kind::Sound);
+        clock.To(47.7);
+        Check(run.held, name + "raised for the load");
+        clock.To(56.5);
+        Check(run.held, name + "held through the load");
+        // 56.572 s: the world's first frame (60 a second); 56.586 s: the loading
+        // movie closes; 56.649 s: the mission's title card (270 frames, sound)
+        // opens over the world.
+        clock.To(56.571);
+        clock.WorldOn(true);
+        clock.To(56.585);
+        run.MovieCloses(Kind::Sound);
+        clock.To(56.648);
+        run.MovieOpens(Kind::Sound);
+        // Thirty world frames are play, and the title card, a movie with sound,
+        // is still open over them: the raise goes on for it.
+        clock.To(58.2);
+        Check(run.held && run.raises == 2, name + "held on past play's beginning, for the title card: " + Said(run));
+        // 65.7 s: the title card ends. Play, the world drawn, till 120 s.
+        clock.To(65.69);
+        Check(run.held, name + "held while the title card plays over the world");
+        run.MovieCloses(Kind::Sound);
+        clock.To(66.5);
+        Check(!run.held && run.console.CpuOwn(), name + "given back when the title card ended: " + Said(run));
+        clock.To(120.0);
+        Check(run.raises == 2 && !run.held, name + "play itself raises nothing: " + Said(run));
+
+        // 120.0 s: a cutscene takes the screen: the world's last frame, a movie
+        // with sound.
+        clock.WorldOn(false);
+        clock.To(120.05);
+        run.MovieOpens(Kind::Sound);
+        clock.To(121.0);
+        Check(run.held, name + "raised for the cutscene");
+        clock.To(149.99);
+        Check(run.held, name + "held through the cutscene");
+        // 150.0 s: it ends, the world is back a moment later.
+        run.MovieCloses(Kind::Sound);
+        clock.To(150.2);
+        clock.WorldOn(true);
+        clock.To(150.4);
+        Check(run.held, name + "not given back inside the quiet");
+        clock.To(151.4);
+        Check(!run.held && run.console.CpuOwn(), name + "given back after the cutscene: " + Said(run));
+        clock.To(200.0);
+
+        // 200 s: the HOME menu's Close Software.
+        run.Exit();
+        Check(run.console.Own(), name + "the console's own at exit");
+
+        Check(run.changes.size() == 6, name + "six changes in all: " + Said(run));
+        if (run.changes.size() == 6)
+        {
+            Check(At(run.changes[0], 0.0, 0.05, true, "the start-up"), name + "first: the start-up: " + Said(run));
+            Check(At(run.changes[1], 38.4, 0.2, false, "the menu is up"), name + "second: the menu: " + Said(run));
+            Check(At(run.changes[2], 47.574, 0.2, true, "the loading screen"), name + "third: the loading screen: " + Said(run));
+            Check(At(run.changes[3], 66.1, 0.4, false, "the movie ended"), name + "fourth: the title card ended: " + Said(run));
+            Check(At(run.changes[4], 120.05, 0.2, true, "a movie"), name + "fifth: a movie: " + Said(run));
+            Check(At(run.changes[5], 150.5, 0.3, false, "the movie ended"), name + "sixth: the movie ended: " + Said(run));
+        }
+
+        // Only the CPU was ever set, at Nintendo's highest and no higher, never
+        // Horizon-OC's overclock.
+        Check(run.console.sets[1] == 0 && run.console.sets[2] == 0, name + "the graphics chip and the memory never set");
+        Check(loadboost::RateHz() == 1785000000u && loadboost::RateHz() == clocks::kRows[clocks::kCpu].maxHz &&
+                  loadboost::RateHz() < clocks::kRows[clocks::kCpu].overclockHz,
+              name + "MW2_CLOCKS=max's rate, under the overclock's");
+        Check(loadboost::kModule == clocks::kCpu, name + "the CPU is the clock it takes");
+        Check(run.console.sets[0] == 6, name + "six sets of the CPU, one a change");
+    }
+
+    void TheGiveBackIsWithinASecond()
+    {
+        // A cutscene of any length: the console's own is back less than a
+        // second after the movie ends, at a pass every 100 ms.
+        for (const double length : { 2.5, 12.0, 40.0 })
+        {
+            Run run;
+            // (a Run begins its start-up at 0)
+            Clock clock(run, 100);
+            clock.WorldOn(true);
+            clock.To(70.0);   // started up, in play
+            clock.WorldOn(false);
+            clock.To(70.6);
+            run.MovieOpens(Kind::Sound);
+            clock.To(70.6 + length);
+            run.MovieCloses(Kind::Sound);
+            const int64_t ended = clock.now;
+            clock.To(70.6 + length + 3.0);
+            const Change_* back = nullptr;
+            for (const Change_& c : run.changes)
+                if (!c.raise && c.ms >= ended) back = &c;
+            const std::string name = "a cutscene of " + std::to_string(length) + " s: ";
+            Check(back && back->ms - ended < 1000, name + "given back within a second of its end: " + Said(run));
+            Check(back && back->why == "the movie ended", name + "because the movie ended");
+        }
+    }
+
+    void TheMinimumHold()
+    {
+        // A movie of a third of a second: raised as it opens, and not given
+        // back before two seconds have gone.
+        Run run;
+        Clock clock(run, 16);
+        clock.WorldOn(true);
+        clock.To(70.0);
+        clock.WorldOn(false);
+        clock.To(70.6);
+        run.MovieOpens(Kind::Sound);
+        clock.To(70.9);
+        run.MovieCloses(Kind::Sound);
+        clock.To(75.0);
+        const Change_* raise = nullptr;
+        const Change_* back = nullptr;
+        for (const Change_& c : run.changes)
+            if (c.ms >= Ms(70.0)) (c.raise ? raise : back) = &c;
+        Check(raise && back, "a short movie: one raise and one give-back: " + Said(run));
+        if (raise && back)
+            Check(back->ms - raise->ms >= loadboost::kMinHoldMs && back->ms - raise->ms < loadboost::kMinHoldMs + 40,
+                  "a short movie: held two seconds, no longer: " + std::to_string(back->ms - raise->ms) + " ms");
+    }
+
+    void NoFlapping()
+    {
+        // One movie ends as the next begins, 300 ms apart, a dozen times over:
+        // one raise, one give-back, whatever the movies' lengths.
+        Run run;
+        Clock clock(run, 16);
+        clock.WorldOn(true);
+        clock.To(70.0);
+        clock.WorldOn(false);
+        clock.To(70.6);
+        double at = 70.6;
+        for (int movie = 0; movie < 12; movie++)
+        {
+            run.MovieOpens(Kind::Sound);
+            at += 0.4 + 0.2 * (movie % 3);
+            clock.To(at);
+            run.MovieCloses(Kind::Sound);
+            at += 0.3;
+            clock.To(at);
+        }
+        clock.To(at + 2.0);
+        size_t raises = 0, backs = 0;
+        for (const Change_& c : run.changes)
+            if (c.ms >= Ms(70.0)) (c.raise ? raises : backs)++;
+        Check(raises == 1 && backs == 1, "twelve movies, one after another: one raise, one give-back: " + Said(run));
+
+        // A gap of a second between two is two raises, as it should be.
+        Run second;
+        Clock c2(second, 16);
+        c2.WorldOn(true);
+        c2.To(70.0);
+        c2.WorldOn(false);
+        c2.To(70.6);
+        second.MovieOpens(Kind::Sound);
+        c2.To(75.0);
+        second.MovieCloses(Kind::Sound);
+        c2.To(77.0);
+        second.MovieOpens(Kind::Sound);
+        c2.To(80.0);
+        second.MovieCloses(Kind::Sound);
+        c2.To(83.0);
+        size_t n = 0;
+        for (const Change_& c : second.changes)
+            if (c.ms >= Ms(70.0)) n++;
+        Check(n == 4, "two movies two seconds apart: two raises and two give-backs: " + Said(second));
+    }
+
+    void ThePlayersOwnChoiceWins()
+    {
+        Check(loadboost::Enabled(clocks::Parse(nullptr), nullptr), "the console's own, nothing said: on");
+        Check(loadboost::Enabled(clocks::Parse("console"), ""), "the console's own, MW2_LOAD_BOOST empty: on");
+        Check(loadboost::Enabled(clocks::Parse("0"), "1"), "the console's own, MW2_LOAD_BOOST=1: on");
+        Check(!loadboost::Enabled(clocks::Parse(nullptr), "0"), "MW2_LOAD_BOOST=0: off");
+        Check(!loadboost::Enabled(clocks::Parse("max"), nullptr), "MW2_CLOCKS=max: off");
+        Check(!loadboost::Enabled(clocks::Parse("max"), "1"), "MW2_CLOCKS=max with MW2_LOAD_BOOST=1: off");
+        Check(!loadboost::Enabled(clocks::Parse("oc"), nullptr), "MW2_CLOCKS=oc: off");
+        Check(!loadboost::Enabled(clocks::Parse("oc"), "1"), "MW2_CLOCKS=oc with MW2_LOAD_BOOST=1: off");
+        Check(loadboost::Enabled(clocks::Parse("stock"), nullptr), "0.3.0's stock is the console's own: on");
+        Check(loadboost::On(nullptr) && loadboost::On("") && loadboost::On("1") && loadboost::On("yes") && !loadboost::On("0"),
+              "MW2_LOAD_BOOST: 0 is off, anything else on");
+        Check(loadboost::Known(nullptr) && loadboost::Known("") && loadboost::Known("0") && loadboost::Known("1") &&
+                  !loadboost::Known("yes") && !loadboost::Known("off"),
+              "MW2_LOAD_BOOST: 0 and 1 are choices, the rest are not");
+
+        // The whole run with the boost off, as the game builds it: no clock is
+        // set, however the run goes.
+        for (const bool max : { false, true })
+        {
+            Run run;
+            run.enabled = loadboost::Enabled(clocks::Parse(max ? "max" : nullptr), max ? nullptr : "0");
+            if (max)
+            {
+                // The max choice's own set, as clock_choice_test.cpp has it.
+                for (int m = 0; m < clocks::kModules; m++)
+                    run.console.Set(m, clocks::WantedHz(clocks::Choice::Max, clocks::Module(m), nullptr));
+            }
+            const uint32_t before = run.console.Sets();
+            Clock clock(run, 16);
+            run.LevelLoads();
+            run.MovieOpens(Kind::Sound);
+            clock.To(30.0);
+            clock.WorldOn(true);
+            clock.To(60.0);
+            const std::string name = max ? "MW2_CLOCKS=max, a run: " : "MW2_LOAD_BOOST=0, a run: ";
+            Check(run.console.Sets() == before && run.changes.empty(), name + "no clock touched, no line");
+            Check(!max || run.console.rate[0] == 1785000000u, name + "the choice's rates stay");
+        }
+    }
+
+    void TheCpuOverrideThePlayerHolds()
+    {
+        // Horizon-OC's hoc-clk holds a CPU override the player set: the raise is
+        // refused, once, and not tried again until the load is over; no clock set.
+        Run run;
+        run.refuse = true;
+        Clock clock(run, 16);
+        clock.To(10.0);
+        Check(run.console.Sets() == 0 && !run.held && run.raises == 0, "the player's override: nothing set at the start-up");
+        Check(run.attempts == 1, "the player's override: asked once, not every pass: " + std::to_string(run.attempts));
+        clock.WorldOn(true);
+        clock.To(70.0);
+        run.LevelLoads();
+        clock.WorldOn(false);
+        clock.To(80.0);
+        Check(run.console.Sets() == 0, "the player's override: nothing set at the load either, as it is still his");
+        Check(run.attempts == 2, "the player's override: asked once at the start-up and once at the load, not every pass: " +
+                                     std::to_string(run.attempts));
+        // His override is gone before the next movie: that one is raised.
+        run.refuse = false;
+        clock.WorldOn(true);
+        clock.To(100.0);
+        clock.WorldOn(false);
+        clock.To(100.6);
+        run.MovieOpens(Kind::Sound);
+        clock.To(102.0);
+        Check(run.held && run.console.rate[0] == 1785000000u, "the override gone: the next movie raises it");
+    }
+
+    void TheLimits()
+    {
+        // A start-up that never finds a menu: ninety seconds, then the console's own.
+        {
+            Run run;
+            Clock clock(run, 16);
+            clock.To(89.0);
+            Check(run.held, "no menu: held at 89 s");
+            clock.To(92.0);
+            Check(!run.held && !run.changes.empty() && run.changes.back().why == "it took too long" &&
+                      run.changes.back().ms >= Ms(90.5) && run.changes.back().ms <= Ms(90.7),
+                  "no menu: given back at 90 s, as it took too long: " + Said(run));
+            clock.To(400.0);
+            Check(run.raises == 1, "no menu: not raised again with nothing new");
+        }
+        // A load that never reaches play: a hundred and eighty seconds.
+        {
+            Run run;
+            Clock clock(run, 16);
+            run.menuMovies++;
+            clock.To(40.0);
+            run.LevelLoads();
+            clock.To(41.0);
+            Check(run.held, "a load: held");
+            clock.To(219.0);
+            Check(run.held, "a load: held at 178 s of it");
+            clock.To(223.0);
+            Check(!run.held && run.changes.back().why == "it took too long" && run.changes.back().ms >= Ms(220.5) &&
+                      run.changes.back().ms <= Ms(220.7),
+                  "a load with no play: given back at 180 s: " + Said(run));
+            clock.To(500.0);
+            Check(run.raises == 1, "a load with no play: not raised again with nothing new");
+            // A second load, after: raised.
+            run.LevelLoads();
+            clock.To(502.0);
+            Check(run.held, "a new load after the one given up: raised");
+        }
+        // A movie that does not end.
+        {
+            Run run;
+            Clock clock(run, 16);
+            run.menuMovies++;
+            clock.To(40.0);
+            run.MovieOpens(Kind::Sound);
+            clock.To(41.0);
+            Check(run.held, "a movie: held");
+            clock.To(225.0);
+            Check(!run.held && run.changes.back().why == "it took too long", "a movie that does not end: given back at 180 s: " + Said(run));
+            run.MovieCloses(Kind::Sound);
+            clock.To(230.0);
+            Check(run.raises == 1 && !run.held, "a movie that did not end: no raise again once it has");
+            run.MovieOpens(Kind::Sound);
+            clock.To(233.0);
+            Check(run.held, "the next movie: raised");
+        }
+    }
+
+    void TheHomeMenuInFront()
+    {
+        // The HOME menu over a load: the console's own, and back when the
+        // game is in front again and the load is still on.
+        Run run;
+        Clock clock(run, 16);
+        run.menuMovies++;
+        clock.To(40.0);
+        run.LevelLoads();
+        clock.To(45.0);
+        Check(run.held, "a load: raised");
+        run.inFocus = false;
+        clock.To(46.0);
+        Check(!run.held && run.changes.back().why == "the game is not in front", "HOME over the load: given back: " + Said(run));
+        clock.To(60.0);
+        Check(!run.held, "HOME over the load: still the console's own");
+        run.inFocus = true;
+        clock.To(61.0);
+        Check(run.held && run.changes.back().raise, "back in front, still loading: raised again: " + Said(run));
+        // The HOME menu inside a raise's first two seconds: held its two seconds.
+        Run quick;
+        Clock c2(quick, 16);
+        quick.menuMovies++;
+        c2.To(40.0);
+        quick.LevelLoads();
+        c2.To(40.3);
+        quick.inFocus = false;
+        c2.To(41.0);
+        Check(quick.held, "HOME inside the minimum hold: not yet given back");
+        c2.To(43.0);
+        Check(!quick.held, "HOME inside the minimum hold: given back after it");
+    }
+
+    void ALevelLoadWhileThePlayIsStillDrawn()
+    {
+        // The next level's load is asked for while the last one's world is
+        // still drawn; play has to stop and begin again, or the load would be
+        // over as it began.
+        Run run;
+        Clock clock(run, 16);
+        run.menuMovies++;
+        clock.WorldOn(true);
+        clock.To(60.0);
+        Check(!run.held, "in play: the console's own");
+        run.LevelLoads();
+        clock.To(60.1);
+        clock.WorldOn(false);
+        clock.To(61.0);
+        Check(run.held, "the load asked for as the last frames were drawn: raised");
+        clock.To(70.0);
+        Check(run.held, "held through the load");
+        clock.WorldOn(true);
+        clock.To(71.3);
+        Check(!run.held, "play again: given back: " + Said(run));
+        Check(run.changes.back().why == "play began", "play began");
+    }
+
+    void AMovieOverTheWorld()
+    {
+        // The mission's title card over a level's first seconds, the world
+        // drawn under it: raised, and given back within a second of its end.
+        Run run;
+        Clock clock(run, 16);
+        run.menuMovies++;
+        clock.WorldOn(true);
+        clock.To(60.0);
+        Check(!run.held, "in play: the console's own");
+        run.MovieOpens(Kind::Sound);
+        clock.To(61.0);
+        Check(run.held && run.changes.back().why == "a movie", "a sound movie over the world: raised: " + Said(run));
+        clock.To(80.0);
+        Check(run.held, "held while it plays over the world");
+        run.MovieCloses(Kind::Sound);
+        clock.To(81.2);
+        Check(!run.held && run.changes.back().why == "the movie ended", "its end over the world: given back: " + Said(run));
+        // A silent loop over the world raises nothing.
+        run.MovieOpens(Kind::Silent);
+        clock.To(90.0);
+        Check(!run.held && run.raises == 1, "a silent movie over the world raises nothing");
+    }
+
+    void TheStartUpEnds()
+    {
+        // By the first level load: the start-up's raise goes on as the load's.
+        {
+            Run run;
+            Clock clock(run, 16);
+            clock.To(10.0);
+            run.LevelLoads();
+            clock.To(20.0);
+            Check(run.held && run.changes.size() == 1, "start-up into a load: one raise, held: " + Said(run));
+            // The HOME menu over it and back: the raise that follows is the load's.
+            run.inFocus = false;
+            clock.To(21.0);
+            Check(!run.held, "start-up into a load, HOME in front: given back");
+            run.inFocus = true;
+            clock.To(22.0);
+            Check(run.held && run.changes.back().raise && run.changes.back().why == "the loading screen",
+                  "start-up into a load, HOME gone: raised again, for the loading screen: " + Said(run));
+            clock.WorldOn(true);
+            clock.To(24.0);
+            Check(!run.held && run.changes.back().why == "play began", "start-up into a load into play: given back at play: " + Said(run));
+        }
+        // By the first play, with no menu seen.
+        {
+            Run run;
+            Clock clock(run, 16);
+            clock.To(3.0);
+            clock.WorldOn(true);
+            clock.To(6.0);
+            Check(!run.held && run.changes.back().why == "play began", "start-up into play: given back: " + Said(run));
+        }
+        // A silent movie later in a run ends nothing and raises nothing.
+        {
+            Run run;
+            Clock clock(run, 16);
+            run.menuMovies++;
+            clock.To(10.0);
+            Check(!run.held, "the menu is up: the console's own");
+            run.MovieOpens(Kind::Silent);
+            clock.To(20.0);
+            Check(!run.held && run.raises == 0, "a silent menu movie raises nothing");
+        }
+    }
+
+    void WhatAMovieIs()
+    {
+        // Bink 2 with sound tracks: a logo, a briefing, a cutscene.
+        Check(loadboost::ClassifyMovie(Bink("KB2g", 546, 1280, 720, 4).data(), 44) == Kind::Sound, "Bink 2, 720p, four tracks: a movie with sound");
+        Check(loadboost::ClassifyMovie(Bink("KB2g", 3269, 1280, 720, 1).data(), 44) == Kind::Sound, "Bink 2, 720p, one track: a movie with sound");
+        // Bink 1 with none: the menus' backgrounds.
+        Check(loadboost::ClassifyMovie(Bink("BIKi", 205, 1280, 720, 0).data(), 44) == Kind::Silent, "Bink 1, 720p, no tracks: a silent loop");
+        Check(loadboost::ClassifyMovie(Bink("KB2g", 40, 512, 720, 0).data(), 44) == Kind::Silent, "Bink 2, no tracks: silent");
+        // An intel log: nine tracks and a 16x16 picture.
+        Check(loadboost::ClassifyMovie(Bink("BIKi", 992, 16, 16, 9).data(), 44) == Kind::Other, "a 16x16 picture with sound is no cutscene");
+        Check(loadboost::ClassifyMovie(Bink("KB2g", 270, 319, 720, 1).data(), 44) == Kind::Other, "under 320 wide: not a movie");
+        Check(loadboost::ClassifyMovie(Bink("KB2g", 270, 1280, 179, 1).data(), 44) == Kind::Other, "under 180 high: not a movie");
+        Check(loadboost::ClassifyMovie(Bink("XXXX", 270, 1280, 720, 1).data(), 44) == Kind::Other, "not Bink's marker: not a movie");
+        Check(loadboost::ClassifyMovie(Bink("KB2g", 270, 1280, 720, 65).data(), 44) == Kind::Other, "65 tracks: not Bink's");
+        Check(loadboost::ClassifyMovie(Bink("KB2g", 270, 100000, 720, 1).data(), 44) == Kind::Other, "a width of 100000: not Bink's");
+        const std::vector<uint8_t> whole = Bink("KB2g", 546, 1280, 720, 4);
+        Check(loadboost::ClassifyMovie(whole.data(), 43) == Kind::Other, "43 bytes are not a header");
+        Check(loadboost::ClassifyMovie(nullptr, 44) == Kind::Other, "no bytes");
+        Check(loadboost::ClassifyMovie(whole.data(), 4096) == Kind::Sound, "a longer read begins with the header");
+
+        // The title screen's idle trailer, with sound and no world, is not one.
+        Check(loadboost::Counted(Kind::Sound, "attract") == Kind::Other, "attract: not counted");
+        Check(loadboost::Counted(Kind::Sound, "ATTRACT") == Kind::Other, "ATTRACT: not counted");
+        Check(loadboost::Counted(Kind::Sound, "Attract") == Kind::Other, "Attract: not counted");
+        Check(loadboost::Counted(Kind::Sound, "attract2") == Kind::Sound, "attract2: counted");
+        Check(loadboost::Counted(Kind::Sound, "attrac") == Kind::Sound, "attrac: counted");
+        Check(loadboost::Counted(Kind::Sound, "seoul_load") == Kind::Sound, "seoul_load: counted");
+        Check(loadboost::Counted(Kind::Sound, "SHG_Logo") == Kind::Sound, "SHG_Logo: counted");
+        Check(loadboost::Counted(Kind::Sound, "chyron_text_seoul") == Kind::Sound, "chyron_text_seoul: counted, over the world too");
+        Check(loadboost::Counted(Kind::Silent, "attract") == Kind::Silent, "a silent attract stays silent");
+        Check(loadboost::Counted(Kind::Sound, "") == Kind::Sound, "no name: as it was");
+    }
+
+    void PlayAsTheRendererCountsIt()
+    {
+        loadboost::WorldRun run;
+        for (int frame = 0; frame < 29; frame++) run.Frame(1000 + frame * 17, true);
+        Check(!run.Playing(1000 + 29 * 17), "29 world frames are not play");
+        run.Frame(1000 + 29 * 17, true);
+        Check(run.Playing(1000 + 30 * 17), "thirty are");
+        Check(run.Playing(1000 + 29 * 17 + 499), "play 499 ms after the last frame");
+        Check(!run.Playing(1000 + 29 * 17 + 500), "half a second without a world frame is not");
+        // Frames that draw no world between the world's do not end it.
+        for (int frame = 30; frame < 60; frame++)
+        {
+            run.Frame(1000 + frame * 17, frame % 2 == 0);
+            run.Frame(1000 + frame * 17 + 8, false);
+        }
+        Check(run.Playing(1000 + 59 * 17 + 9), "the interface's frames between the world's");
+        // A gap of 600 ms starts the run again.
+        run.Frame(5000, true);
+        Check(!run.Playing(5001), "after a gap of 600 ms: one frame is not play");
+        for (int frame = 1; frame < 30; frame++) run.Frame(5000 + frame * 17, true);
+        Check(run.Playing(5000 + 29 * 17), "and thirty more are");
+    }
+}
+
+int main()
+{
+    TheCampaignsInduction(16);
+    TheCampaignsInduction(100);
+    TheGiveBackIsWithinASecond();
+    TheMinimumHold();
+    NoFlapping();
+    ThePlayersOwnChoiceWins();
+    TheCpuOverrideThePlayerHolds();
+    TheLimits();
+    TheHomeMenuInFront();
+    ALevelLoadWhileThePlayIsStillDrawn();
+    AMovieOverTheWorld();
+    TheStartUpEnds();
+    WhatAMovieIs();
+    PlayAsTheRendererCountsIt();
+    std::printf("load boost: %d checks, %d failed\n", g_checks, g_failures);
+    return g_failures ? 1 : 0;
+}

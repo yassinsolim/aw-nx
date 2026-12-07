@@ -21,6 +21,7 @@
 #include "../env.h"
 #include "../log.h"
 #include "../movie_trace.h"
+#include "../load_boost.h"
 #if defined(MW2_SWITCH)
 #include "../switch/horizon.h"
 #endif
@@ -80,6 +81,11 @@ namespace
         bool isDirectory = false;
         bool writable = false;
         bool deleteOnClose = false;
+        // What the load boost made of it (runtime/load_boost.h): checked at the
+        // read of a movie's header, and counted while it is open if it has a
+        // picture and a sound track.
+        bool movieChecked = false;
+        loadboost::Kind movie = loadboost::Kind::Other;
         // Xenia exposes Harddisk0\\Partition0 as a zero-length NullDevice;
         // it has a handle but no host FILE* backing it.
         bool nullDevice = false;
@@ -101,6 +107,7 @@ namespace
         const char* TypeName() const override { return "file"; }
         ~FileObject() override
         {
+            if (movie != loadboost::Kind::Other) loadboost::MovieClosed(movie);
             // Writable is only ever true inside a mounted save package -- the
             // disc is read-only and a write anywhere else is discarded before it
             // reaches a handle -- so this is paid on saves and nothing else, and
@@ -209,6 +216,18 @@ namespace
     {
         for (char& c : s) c = char(std::tolower(uint8_t(c)));
         return s;
+    }
+
+    // The name of a Bink movie's file without its folder and extension; empty
+    // for any other file.
+    std::string MovieStem(const fs::path& path)
+    {
+        const std::string name = path.string();
+        const size_t dot = name.rfind('.');
+        if (dot == std::string::npos || Lower(name.substr(dot)) != ".bik") return {};
+        const size_t folder = name.find_last_of("\\/");
+        const size_t from = folder == std::string::npos ? 0 : folder + 1;
+        return from < dot ? name.substr(from, dot - from) : std::string();
     }
 
     // "game:\\zone\\common.ff"        -> device "game",   path "zone\\common.ff"
@@ -402,6 +421,7 @@ namespace
         static const std::string kUpdate = "patch_";
         if (name.size() > kUpdate.size() && name.compare(0, kUpdate.size(), kUpdate) == 0) name.erase(0, kUpdate.size());
         vk::renderer::LevelLoading();
+        loadboost::LevelLoading();
         std::lock_guard lock(g_levelLock);
         if (name == g_level) return;
         g_level = name;
@@ -676,10 +696,12 @@ PPC_FUNC(__imp__NtReadFile)
         thread_local std::vector<uint8_t> bounce;
         if (bounce.size() < length) bounce.resize(length);
         size_t got;
+        uint64_t from;   // where in the file this read begins
         const double began = movies::On() ? movies::Clock() : 0.0;
         if (file->entry)
         {
             const uint64_t at = offset >= 0 ? uint64_t(offset) : file->position;
+            from = at;
             got = file->volume->Read(file->descriptor, *file->entry, at, bounce.data(), length);
             file->position = at + got;
         }
@@ -689,7 +711,21 @@ PPC_FUNC(__imp__NtReadFile)
             // update stream; seeking to where it already is counts as one.
             if (offset >= 0) Seek(file->handle, offset);
             else if (file->writable) std::fseek(file->handle, 0, SEEK_CUR);
+            from = offset >= 0 ? uint64_t(offset) : Tell(file->handle);
             got = std::fread(bounce.data(), 1, length, file->handle);
+        }
+        // A movie's first read is its 44-byte header, which says whether it has
+        // a picture and a sound track: the load boost counts those while they
+        // are open (runtime/load_boost.h), and the file's closing says when it ended.
+        if (from == 0 && !file->movieChecked && got >= loadboost::kBinkHeaderBytes)
+        {
+            file->movieChecked = true;
+            const std::string stem = MovieStem(file->path);
+            if (!stem.empty())
+            {
+                file->movie = loadboost::Counted(loadboost::ClassifyMovie(bounce.data(), got), stem.c_str());
+                loadboost::MovieOpened(file->movie);
+            }
         }
         if (movies::On())
             movies::Read(file->path.filename().string().c_str(), length, offset, movies::Clock() - began);

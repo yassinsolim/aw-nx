@@ -2,6 +2,7 @@
 // applet's messages, the window and the network.
 #include "horizon.h"
 #include "clock_choice.h"
+#include "../load_boost.h"
 #include "home.h"
 #include "../log.h"
 #include "../run.h"
@@ -171,6 +172,128 @@ namespace
         return left;
     }
 
+    // Gives back what the game holds, for the clocks it took: hoc-clk's
+    // override to the one in place before the game's (none, or the player's,
+    // and one the player changed since stays his), a rate set through clkrst
+    // to the system's latest own. A clock it did not take is the system's and
+    // is not touched. False: it held nothing. First on every way out
+    // (RestoreClocks), and when the load boost ends.
+    bool PutClocksBack()
+    {
+        if (!g_clocksSet.exchange(false)) return false;
+        const bool docked = horizon::Docked();
+        u32 now[clocks::kModules]{};
+        const bool read = g_hocOpen && ReadHocOverrides(now);
+        clocks::Left mine = Holding();
+        for (Clock& clock : g_clocks)
+            if (clock.open && clock.held.wanted)
+            {
+                const clocks::Module module = clocks::Module(&clock - g_clocks);
+                u32 before = g_hocBefore[module];
+                if (g_hocOpen)
+                {
+                    if (!read || clocks::UndoHoc(mine, module, now[module], before)) HocOverride(clock, before);
+                }
+                else if (const u32 hz = clocks::GiveBack(clock.held, docked))
+                    clkrstSetClockRate(&clock.session, hz);
+            }
+        std::remove(LeftFile());
+        return true;
+    }
+
+    // The load boost (runtime/load_boost.h): the CPU alone, at Nintendo's
+    // highest, taken and given back with the code above and SetClocks's, so
+    // it is held, kept, written to clocks.txt and given back on every way out
+    // as the max choice's clocks are. It may run when the player left the
+    // clocks to the console; g_clocksEnding: RestoreClocks has run, and
+    // nothing is taken again.
+    bool g_boost = false;
+    std::atomic<bool> g_clocksEnding{ false };
+    bool g_boostHocTried = false, g_boostHeld = false, g_boostDenied = false;
+
+    bool BoostRaise(const char* why, uint32_t number)
+    {
+        Clock& cpu = g_clocks[clocks::kCpu];
+        if (!g_boost || g_clocksEnding.load() || g_clocksSet.load() || !cpu.open) return false;
+        if (!g_boostHocTried)
+        {
+            // Opened when the boost first wants it, not at the start: with
+            // the console's own clocks and no boost the game opens none.
+            g_boostHocTried = true;
+            const char* noHoc = std::getenv("MW2_CLOCKS_NO_HOC");
+            g_hocOpen = !(noHoc && std::strcmp(noHoc, "1") == 0) && HasService("hoc:clk") &&
+                        R_SUCCEEDED(smGetService(&g_hoc, "hoc:clk"));
+        }
+        if (g_hocOpen)
+        {
+            // What hoc-clk holds now is what it gets back; a CPU override that
+            // is there is the player's (his overlay's slider), and stays.
+            u32 held[clocks::kModules]{};
+            if (!ReadHocOverrides(held))
+            {
+                LOGW("clocks: Horizon-OC's hoc-clk answers in a way not known here, so what it holds could not be"
+                     " given back: no load boost");
+                serviceClose(&g_hoc);
+                g_hocOpen = false;
+                g_boost = false;
+                return false;
+            }
+            if (held[clocks::kCpu])
+            {
+                if (!g_boostDenied)
+                    LOGI("clocks: hoc-clk holds a CPU override of %.1f MHz, the player's: the load boost leaves it",
+                         held[clocks::kCpu] / 1e6);
+                g_boostDenied = true;
+                return false;
+            }
+            std::copy(std::begin(held), std::end(held), g_hocBefore);
+        }
+        u32 before = 0;
+        clkrstGetClockRate(&cpu.session, &before);
+        for (Clock& clock : g_clocks) clock.held = clocks::Held{};
+        cpu.before = before;
+        cpu.held.wanted = loadboost::RateHz();
+        cpu.held.system[horizon::Docked()] = before;
+        // Written before anything else can fail: a run the system ends now
+        // leaves the next this to give back.
+        g_clocksSet.store(true);
+        WriteLeft(Holding());
+        if (g_hocOpen) HocOverride(cpu, cpu.held.wanted);
+        else
+        {
+            u32 landed = 0;
+            if (R_SUCCEEDED(clkrstSetClockRate(&cpu.session, cpu.held.wanted))) clkrstGetClockRate(&cpu.session, &landed);
+            // A rate between two of the table's lands on one of them: that is what is kept.
+            if (landed && landed != cpu.held.wanted)
+            {
+                cpu.held.wanted = landed;
+                WriteLeft(Holding());
+            }
+        }
+        g_boostHeld = true;
+        // What the clock then does is logged by KeepClocks if it is not this
+        // (hoc-clk's caps, a clock tool's own).
+        cpu.seen = cpu.held.wanted;
+        g_clockCheck = armGetSystemTick();
+        LOGI("clocks: raised for %s (raise %u): the CPU %.1f -> %.1f MHz%s", why, number, before / 1e6,
+             cpu.held.wanted / 1e6, g_hocOpen ? ", asked of Horizon-OC's hoc-clk" : "");
+        return true;
+    }
+
+    bool BoostGiveBack(const char* why, uint32_t number, double seconds)
+    {
+        if (!g_boostHeld) return false;
+        g_boostHeld = false;
+        Clock& cpu = g_clocks[clocks::kCpu];
+        const bool gave = PutClocksBack();
+        cpu.held = clocks::Held{};
+        cpu.seen = cpu.before;
+        g_clockCheck = armGetSystemTick();
+        LOGI("clocks: given back, %s (raise %u): the CPU's own %.1f MHz again, held %.1f s", why, number,
+             cpu.before / 1e6, seconds);
+        return gave;
+    }
+
     // clocks.txt at the start: the last run changed the clocks and the
     // system ended it before it gave them back. hoc-clk's override goes back
     // to the one before that run's, and a clock set through clkrst to the
@@ -261,10 +384,13 @@ namespace
              charger == PsmChargerType_EnoughPower ? "enough power" : "low power", rates);
     }
 
-    // At most once every two seconds. The console's own rates and hoc-clk's
-    // are only logged as they change; what the system put back over the
-    // game's -- after sleep, or the console docked or taken out -- is set
-    // again, and its rate is the one given back at exit.
+    // The load boost's rules are asked every pass of the presenter's loop
+    // (runtime/load_boost.h); the rest is at most once every two seconds. The
+    // console's own rates and hoc-clk's are only logged as they change; what
+    // the system put back over the game's -- after sleep, or the console
+    // docked or taken out -- is set again, and its rate is the one given back
+    // at exit. A clock the game did not take (the boost holds the CPU alone)
+    // is the system's, and is only followed.
     void KeepClocks()
     {
         if (!g_clkrst) return;
@@ -274,6 +400,7 @@ namespace
             g_powerLast = now;
             LogPower();
         }
+        if (g_boost) loadboost::Poll();
         if (now - g_clockCheck < armNsToTicks(2000000000ull)) return;
         g_clockCheck = now;
         const bool holding = g_clocksSet.load() && !g_hocOpen;
@@ -289,6 +416,11 @@ namespace
                     LOGI("clocks: %s has the %s at %.1f MHz%s", g_hocOpen ? "hoc-clk" : "the console", ClockName(clock),
                          hz / 1e6, ++g_clockChanges == 40 ? " (no more of these are logged)" : "");
                 }
+                clock.seen = hz;
+                continue;
+            }
+            if (!clock.held.wanted)
+            {
                 clock.seen = hz;
                 continue;
             }
@@ -567,36 +699,43 @@ void horizon::SetClocks()
     g_powerEvery = seconds > 0 ? armNsToTicks(u64(seconds) * 1000000000ull) : 0;
     g_powerLast = armGetSystemTick();
     LogPower();
+    // The load boost (runtime/load_boost.h): only where the player left the
+    // clocks to the console, and not told otherwise. The first raise is the
+    // start-up's, now.
+    const char* boost = std::getenv("MW2_LOAD_BOOST");
+    if (!loadboost::Known(boost))
+        LOGW("clocks: MW2_LOAD_BOOST=%s is not 0 or 1: the load boost stays on", boost);
+    g_boost = loadboost::Enabled(g_choice, boost) && g_clocks[clocks::kCpu].open;
+    if (g_boost)
+    {
+        LOGI("clocks: the load boost is on: the CPU goes to %.1f MHz, Nintendo's highest, while the game starts up,"
+             " loads a level or plays a movie, and back to the console's own after (MW2_LOAD_BOOST=0 turns it off)",
+             loadboost::RateHz() / 1e6);
+        loadboost::Begin();
+    }
+    else
+        LOGI("clocks: no load boost (%s)", g_choice != clocks::Choice::Console ? "the clocks were chosen in MW2_CLOCKS"
+                                           : !loadboost::On(boost)               ? "MW2_LOAD_BOOST=0"
+                                                                                 : "the CPU's clock cannot be reached");
 #endif
 }
 
 // First on every way out (crash_switch.cpp), before anything that may fail:
 // hoc-clk's override back to the one in place before the game's (none, or
 // the player's), or the system's latest own rate set again. An override the
-// player changed in the overlay meanwhile is his, and stays.
+// player changed in the overlay meanwhile is his, and stays. What the load
+// boost holds goes back the same way, and it takes nothing again.
 // The sessions stay open; the process is ending.
 void horizon::RestoreClocks()
 {
-    if (!g_clocksSet.exchange(false)) return;
-    const bool docked = Docked();
-    u32 now[clocks::kModules]{};
-    const bool read = g_hocOpen && ReadHocOverrides(now);
-    clocks::Left mine = Holding();
-    for (Clock& clock : g_clocks)
-        if (clock.open)
-        {
-            const clocks::Module module = clocks::Module(&clock - g_clocks);
-            u32 before = g_hocBefore[module];
-            if (g_hocOpen)
-            {
-                if (!read || clocks::UndoHoc(mine, module, now[module], before)) HocOverride(clock, before);
-            }
-            else if (const u32 hz = clocks::GiveBack(clock.held, docked))
-                clkrstSetClockRate(&clock.session, hz);
-        }
-    std::remove(LeftFile());
+    g_clocksEnding.store(true);
+    loadboost::Stop();
+    const bool held = PutClocksBack();
+    loadboost::Report();
+    if (!held) return;
     // Read back for the log. hoc-clk puts its own rates back on its next
     // tick (300 ms): until the CPU leaves the game's rate, a second at most.
+    const bool docked = Docked();
     Clock& cpu = g_clocks[clocks::kCpu];
     for (int wait = 0; g_hocOpen && cpu.open && wait < 20; ++wait)
     {
@@ -614,6 +753,13 @@ void horizon::RestoreClocks()
                             hz / 1e6);
     }
     LOGI("clocks: given back%s: %s MHz (%s)", g_hocOpen ? " to hoc-clk" : "", line, docked ? "docked" : "handheld");
+}
+
+// The load boost's raise and give-back (runtime/load_boost.h), through the
+// clock code the max choice uses.
+bool horizon::LoadBoost(bool raise, const char* why, uint32_t number, double seconds)
+{
+    return raise ? BoostRaise(why, number) : BoostGiveBack(why, number, seconds);
 }
 
 void horizon::Initialise(int, char**)

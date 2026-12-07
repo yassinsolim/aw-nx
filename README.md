@@ -286,12 +286,26 @@ default), make it happen, then make the report.
 
 ## Clocks
 
-**By default the game never changes the console's clocks.** With **Settings,
+**By default the game plays at the console's own clocks.** With **Settings,
 Clocks: Console's own** (the default, `MW2_CLOCKS` unset in `.env`) the CPU
 stays at the 1020 MHz every game gets, and the graphics chip and memory at
-the console's own rates for handheld or docked play. The game opens no clock
-tool's service, so sys-clk, Horizon-OC or any other clock tool keeps whatever
-you set in it.
+the console's own rates for handheld or docked play, for as long as you play.
+Sys-clk, Horizon-OC or any other clock tool keeps whatever you set in it. The
+one exception, a few seconds at a time, is the load boost below.
+
+**The load boost.** While the game starts up, loads a level or plays a movie
+with sound (a logo, a briefing, a cutscene, a mission's title card), it raises
+the CPU, the CPU alone, to 1785 MHz, the highest rate in the console's own
+tables, and
+gives the console's own back half a second after, and never sooner than two
+seconds from the raise. The sound can break up at 1020 MHz while a level loads
+and while a movie plays, which is CPU work; play itself stays at the console's
+own. It is never the graphics chip or the memory, never Horizon-OC's overclock,
+and a CPU override you set in its overlay is left as it is. The log has a line
+each way (`clocks: raised for the loading screen`, `clocks: given back, play
+began`). It is on unless you turn it off with `MW2_LOAD_BOOST=0` in `.env`, and
+it does nothing with **Clocks: Nintendo's highest** or **Overclock** chosen:
+your choice wins.
 
 **Versions 0.1.0 to 0.3.0 raised the clocks by default**, without saying so
 here: to CPU 1963.5 / GPU 1075.2 / memory 1600 MHz where Horizon-OC was
@@ -302,17 +316,19 @@ Nintendo's highest again for 1785.
 
 | Clocks (launcher) | `.env` | CPU / GPU / memory, MHz | |
 | --- | --- | --- | --- |
-| **Console's own** (default) | no `MW2_CLOCKS` line (or `console`, `0`) | 1020 / the console's handheld or docked rate / the console's | the game sets nothing |
+| **Console's own** (default) | no `MW2_CLOCKS` line (or `console`, `0`) | 1020 / the console's handheld or docked rate / the console's | the game sets nothing in play; the CPU only in the load boost's seconds |
 | **Nintendo's highest** | `MW2_CLOCKS=max` | 1785 / 921.6 / 1600 | the highest rates in the console's own tables: more frames, more heat, shorter battery |
 | **Overclock** | `MW2_CLOCKS=oc` | 1963.5 / 1075.2 / 1600 with Horizon-OC; Nintendo's highest without it | about a tenth more frames than Nintendo's highest; needs [Horizon-OC](#overclock-with-horizon-oc) |
 
 With either of the last two, what was there before comes back when the game
 closes: the console's own clocks, or the override you had set in
 Horizon-OC's overlay (a slider you move while the game plays stays yours).
+The load boost's raise comes back the same way, at the end of the loading
+screen or the movie, and at a close from the HOME menu, a sleep or a fault.
 If the system ended the game before it could, that happens at its next
 start (the game keeps `sdmc:/aw-nx/clocks.txt` while it holds the clocks).
-If sys-clk has a profile for this game, leave Clocks at Console's own: the
-two would both set them.
+If sys-clk has a profile for this game, leave Clocks at Console's own and put
+`MW2_LOAD_BOOST=0` in `.env`: the two would both set the CPU.
 
 ### Overclock with Horizon-OC
 
@@ -438,7 +454,8 @@ The online builder's workflow is kept in `switch/builder/` and published as
 | `MW2_SCENE_SHARE=<percent>` | | a fixed smaller 3D scene, HUD and text stay sharp |
 | `MW2_FPS_LIMIT=30` | 60 | an even 30 fps |
 | `MW2_FOV=<degrees>` | | multiplayer's field of view (the launcher's setting) |
-| `MW2_CLOCKS=console\|max\|oc` | unset: the console's own | the launcher's Clocks setting ([Clocks](#clocks)). Unset, `console` or `0` (or anything else): the game changes no clock. `max`: Nintendo's highest, CPU 1785 / GPU 921.6 / memory 1600 MHz. `oc`: CPU 1963.5 / GPU 1075.2 / memory 1600 asked of Horizon-OC's hoc-clk, Nintendo's highest without it. Versions 0.1.0 to 0.3.0 overclocked when it was unset. The console's own are put back at exit |
+| `MW2_CLOCKS=console\|max\|oc` | unset: the console's own | the launcher's Clocks setting ([Clocks](#clocks)). Unset, `console` or `0` (or anything else): the game changes no clock in play (the load boost, below, is the one exception). `max`: Nintendo's highest, CPU 1785 / GPU 921.6 / memory 1600 MHz. `oc`: CPU 1963.5 / GPU 1075.2 / memory 1600 asked of Horizon-OC's hoc-clk, Nintendo's highest without it. Versions 0.1.0 to 0.3.0 overclocked when it was unset. The console's own are put back at exit |
+| `MW2_LOAD_BOOST=0\|1` | unset: on | with the console's own clocks, the CPU alone is raised to 1785 MHz while the game starts up, loads a level or plays a movie, and the console's own comes back after ([Clocks](#clocks)). `0` turns it off. `MW2_CLOCKS=max` or `oc` chosen: it does nothing |
 | `MW2_CPU_MHZ`, `MW2_GPU_MHZ`, `MW2_EMC_MHZ` | | with `max` or `oc` only: a rate of one's own for one clock |
 | `MW2_LOG_FILE=sdmc:/aw-nx/aw.log` | set by the launcher's Log | the runtime's log |
 

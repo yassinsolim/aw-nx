@@ -194,6 +194,19 @@ add_executable(clock-choice-test
 target_include_directories(clock-choice-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME clock-choice COMMAND clock-choice-test)
 
+# ---- the temporary CPU boost -----------------------------------------------
+# When the game takes the Switch's CPU to Nintendo's highest on its own and
+# when it gives the console's own back (runtime/load_boost.h): at the start-up,
+# a level's loading screen and a movie that takes the screen, never in play and
+# never for a movie over the world, two seconds at least, within a second of
+# the end, the CPU alone and never above MW2_CLOCKS=max's rate, nothing with
+# the player's own choice; what a movie is (Bink's header); play as the
+# renderer counts it. A recorded run of the campaign's Induction drives it.
+add_executable(load-boost-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/load_boost_test.cpp")
+target_include_directories(load-boost-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME load-boost COMMAND load-boost-test)
+
 # ---- the Switch's zone of large pieces --------------------------------------
 # Where the Switch's large allocations go (runtime/switch/heap_zone.h): from the
 # heap's end downwards in whole granules, a hole taking the next piece of its
@@ -268,6 +281,7 @@ if(WIN32)
     target_link_options(demonware-aw17-test PRIVATE -static)
     target_link_options(pipeline-cache-test PRIVATE -static)
     target_link_options(clock-choice-test PRIVATE -static)
+    target_link_options(load-boost-test PRIVATE -static)
     target_link_options(heap-zone-test PRIVATE -static)
     target_link_options(stale-disconnect-test PRIVATE -static)
     target_link_options(warmup-floor-test PRIVATE -static)

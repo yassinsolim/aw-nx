@@ -28,6 +28,7 @@
 #include "adaptive.h"
 #include "report.h"
 #include "settings.h"
+#include "load_boost.h"
 #if MW2_SPLIT_GAME
 #include "android/game_library.h"
 #endif
@@ -277,6 +278,10 @@ int mw2::Run(int argc, char** argv)
     horizon::ConfigureHeap();
     horizon::ApplyDefaults();
     horizon::SetClocks();
+#else
+    // Where no clock is set, MW2_LOAD_BOOST_LOG=1 runs the load boost's rules
+    // and logs what they decide (runtime/load_boost.h).
+    loadboost::BeginTrace();
 #endif
     // MW2_DRIVER_ENV="NAME=value;NAME=value": variables for the graphics
     // driver (Mesa's TU_DEBUG, IR3_SHADER_DEBUG, ...), set before Vulkan is.

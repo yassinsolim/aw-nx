@@ -10,6 +10,7 @@
 #include "../../hang_marks.h"
 #include "../../pacing_trace.h"
 #include "../../report.h"
+#include "../../load_boost.h"
 
 #include <algorithm>
 #include <atomic>
@@ -603,6 +604,7 @@ namespace vk::renderer::detail
         report::Frame(worldDrawn);
         LogFrame(worldDrawn);
         NoteFrame(worldDrawn);
+        loadboost::WorldFrame(worldDrawn);
         SceneFrame(worldDrawn);
         ZcullFrame(worldDrawn);
         EarlyZFrame(worldDrawn);
