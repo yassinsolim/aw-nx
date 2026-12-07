@@ -743,6 +743,13 @@
 #define T_DVAR_TYPE               8u
 #define T_DVAR_BOOL               0u
 #define T_DVAR_VALUE              12u
+// And its word for a pause, cl_paused (its name at 82012F00): registered as
+// an integer (sub_8249FAE8, type 5, 0 to 2) by sub_82418030 through the
+// routine above, its value an integer at +12. The pause routines write it
+// (sub_8246D6D0 and sub_8246DBA0 the value of sub_82247C00, 1 unless a flag of
+// the session's is set, as a pause begins, and 0 as it ends) and the client
+// reads it through the pointer it keeps.
+#define T_DVAR_INT                5u
 
 // Not derived for this title: the code that reads each of these checks for zero.
 #define T_DATA_DeviceTable        0u

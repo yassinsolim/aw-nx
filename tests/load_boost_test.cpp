@@ -34,6 +34,9 @@
 //   * An in-engine cutscene is raised for only while the title says one is
 //     on, 240 s at most; a word that stays set is not raised for again until
 //     it has been taken back, and play without the word is never raised for.
+//     A pause over it (the title's pause menu, its save-device box) gives the
+//     CPU back after 3 s, and the cutscene is raised for again when the pause
+//     ends, under the same 240 s cap.
 //   * What a movie is: Bink's header, the idle trailer, play counted as the
 //     renderer counts it.
 #include "load_boost.h"
@@ -119,6 +122,7 @@ namespace
         bool inFocus = true;
         int soundMovies = 0;
         bool cutscene = false;         // the title says an in-engine cutscene has the view
+        bool paused = false;           // the title says the game is paused
         uint32_t levelLoads = 0, menuMovies = 0;
         bool held = false;
         uint32_t raises = 0;
@@ -163,6 +167,7 @@ namespace
             s.playing = world.Playing(now);
             s.movie = soundMovies > 0;
             s.cutscene = cutscene;
+            s.paused = paused;
             s.levelLoads = levelLoads;
             s.menuMovies = menuMovies;
             const loadboost::Decision d = machine.Update(s);
@@ -1182,6 +1187,180 @@ namespace
               "and no other name is it");
     }
 
+    void APauseOverACutscene()
+    {
+        // The pause menu held 30 s over the drop pod: given back 3 s into the
+        // pause (half a second's quiet after the grace), because of it; raised
+        // again as the pause ends, the cutscene still on; given back when the
+        // cutscene ends.
+        for (const int64_t tick : { int64_t(16), int64_t(100) })
+        {
+            const std::string name = "a pause of 30 s over a cutscene, a pass every " + std::to_string(tick) + " ms: ";
+            Run run;
+            Clock clock(run, tick);
+            clock.WorldOn(true);
+            clock.To(70.0);
+            run.cutscene = true;
+            clock.To(80.0);
+            Check(run.held && run.raises == 2, name + "raised for the cutscene: " + Said(run));
+            run.paused = true;
+            const int64_t pausedAt = clock.now;
+            clock.To(82.9);
+            Check(run.held && run.changes.size() == 3, name + "held through the grace: " + Said(run));
+            clock.To(84.5);
+            Check(!run.held && run.changes.size() == 4 && run.changes.back().why == "the game is paused" &&
+                      run.changes.back().ms - pausedAt >= loadboost::kPauseGraceMs &&
+                      run.changes.back().ms - pausedAt < loadboost::kPauseGraceMs + loadboost::kQuietMs + 3 * tick + 1,
+                  name + "given back 3.5 s into the pause, because of it: " + Said(run));
+            Check(run.console.CpuOwn(), name + "the console's own CPU in the pause");
+            clock.To(110.0);
+            Check(!run.held && run.changes.size() == 4, name + "nothing more while the pause lasts: " + Said(run));
+            run.paused = false;
+            const int64_t resumedAt = clock.now;
+            clock.To(110.3);
+            Check(run.held && run.raises == 3 && run.changes.back().why == "an in-engine cutscene" &&
+                      run.changes.back().ms - resumedAt <= tick,
+                  name + "raised again as the pause ends: " + Said(run));
+            Check(!run.console.CpuOwn(), name + "the CPU raised after the pause");
+            clock.To(130.0);
+            run.cutscene = false;
+            clock.To(133.0);
+            Check(!run.held && run.changes.size() == 6 && run.changes.back().why == "the cutscene ended",
+                  name + "given back when the cutscene ends: " + Said(run));
+        }
+        // A pause shorter than the grace, and one that ends in the half
+        // second's quiet after it: no give-back, no second raise.
+        for (const double length : { 1.0, 2.9, 3.3 })
+        {
+            const std::string name = "a pause of " + std::to_string(length) + " s over a cutscene: ";
+            Run run;
+            Clock clock(run, 16);
+            clock.WorldOn(true);
+            clock.To(70.0);
+            run.cutscene = true;
+            clock.To(80.0);
+            run.paused = true;
+            clock.To(80.0 + length);
+            run.paused = false;
+            clock.To(90.0);
+            Check(run.held && run.raises == 2 && run.changes.size() == 3, name + "one raise, held on: " + Said(run));
+        }
+        // The save-device box that stays up after the pod until the game is
+        // closed: the console's own after 3.5 s, not the 111 s to the cap.
+        {
+            Run run;
+            Clock clock(run, 16);
+            clock.WorldOn(true);
+            clock.To(70.0);
+            run.cutscene = true;
+            clock.To(128.0);
+            run.paused = true;
+            clock.To(300.0);
+            Check(!run.held && run.changes.size() == 4 && run.changes.back().why == "the game is paused" &&
+                      run.changes.back().ms < Ms(131.6),
+                  "a box that stays: given back 3.5 s into it, once: " + Said(run));
+            run.inFocus = false;
+            clock.To(305.0);
+            Check(run.changes.size() == 4, "and HOME over it: nothing more: " + Said(run));
+        }
+        // The cap is the same: counted from when the cutscene was first said,
+        // pauses and all. A pause that ends after it raises nothing; one that
+        // ends before it raises again until it.
+        {
+            Run run;
+            Clock clock(run, 16);
+            clock.WorldOn(true);
+            clock.To(70.0);
+            run.cutscene = true;
+            clock.To(100.0);
+            run.paused = true;
+            clock.To(400.0);
+            run.paused = false;
+            clock.To(410.0);
+            Check(!run.held && run.raises == 2 && run.changes.size() == 4,
+                  "a pause that ends after the cutscene's cap: not raised again: " + Said(run));
+        }
+        {
+            Run run;
+            Clock clock(run, 16);
+            clock.WorldOn(true);
+            clock.To(70.0);
+            run.cutscene = true;
+            clock.To(100.0);
+            run.paused = true;
+            clock.To(200.0);
+            run.paused = false;
+            clock.To(309.9);
+            Check(run.held && run.raises == 3, "a pause that ends before the cap: raised again: " + Said(run));
+            clock.To(311.0);
+            Check(!run.held && run.changes.back().why == "it took too long" && run.changes.back().ms < Ms(70.0) + loadboost::kCutsceneMaxMs + 1000,
+                  "and given back at the cap, 240 s from when it was first said: " + Said(run));
+        }
+        // A pause in play, over a loading screen, over a movie: nothing
+        // changes. The pause is the cutscene's alone.
+        {
+            Run run;
+            Clock clock(run, 16);
+            clock.WorldOn(true);
+            clock.To(70.0);
+            run.paused = true;
+            clock.To(130.0);
+            Check(run.raises == 1 && !run.held && run.changes.size() == 2, "a pause in play: nothing: " + Said(run));
+            run.MovieOpens(Kind::Sound);
+            clock.To(160.0);
+            Check(run.held && run.changes.back().why == "a movie", "a movie under a pause: raised and held: " + Said(run));
+            run.MovieCloses(Kind::Sound);
+            run.paused = false;
+        }
+        {
+            Run run;
+            Clock clock(run, 16);
+            run.menuMovies++;
+            clock.To(40.0);
+            run.LevelLoads();
+            run.paused = true;
+            clock.To(60.0);
+            Check(run.held && run.changes.size() == 1, "a pause said over a loading screen: the load's raise held: " + Said(run));
+        }
+        // A pause the title says before the cutscene begins (the scene's
+        // first lines under the menu): not raised for until the pause ends.
+        {
+            Run run;
+            Clock clock(run, 16);
+            clock.WorldOn(true);
+            clock.To(70.0);
+            run.paused = true;
+            clock.To(80.0);
+            run.cutscene = true;
+            clock.To(90.0);
+            Check(!run.held && run.raises == 1, "a cutscene said under a pause: not raised for: " + Said(run));
+            run.paused = false;
+            clock.To(90.2);
+            Check(run.held && run.raises == 2 && run.changes.back().why == "an in-engine cutscene",
+                  "the pause over: raised: " + Said(run));
+        }
+        // The boost off: a pause and a cutscene touch nothing.
+        {
+            Run run;
+            run.enabled = loadboost::Enabled(clocks::Parse(nullptr), "0");
+            Clock clock(run, 16);
+            clock.WorldOn(true);
+            run.cutscene = true;
+            clock.To(30.0);
+            run.paused = true;
+            clock.To(40.0);
+            run.paused = false;
+            clock.To(50.0);
+            Check(run.console.Sets() == 0 && run.changes.empty(), "MW2_LOAD_BOOST=0, a pause over a cutscene: no clock touched");
+        }
+        Check(loadboost::kPauseGraceMs == 3000, "a pause's grace is 3 s");
+        Check(std::string(loadboost::GivenBackFor(Ended::Paused)) == "the game is paused", "the log's words for a pause");
+        Check(loadboost::SameName("cl_paused", loadboost::kPausedDvar) && loadboost::SameName("CL_PAUSED", loadboost::kPausedDvar) &&
+                  !loadboost::SameName("cl_paused_", loadboost::kPausedDvar) && !loadboost::SameName("cl_force_paused", loadboost::kPausedDvar) &&
+                  !loadboost::SameName("sv_paused", loadboost::kPausedDvar),
+              "the pause's dvar is found by its name, and no other name is it");
+    }
+
     // ---- the film boost ----------------------------------------------------
 
     std::string FilmSaid(const Run& run)
@@ -1514,6 +1693,7 @@ int main()
     WhatAMovieIs();
     PlayAsTheRendererCountsIt();
     AnInEngineCutscene();
+    APauseOverACutscene();
     ALevelRightAfterTheMenu();
     TheBoostsOwnRateIsNotThePlayers();
     TheFilmBoostInInduction(16);

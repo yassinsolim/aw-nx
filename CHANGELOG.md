@@ -155,12 +155,22 @@ port's changes, which this fork shares its runtime with, are in
   left as it is. It is held two seconds at least, and the console's own comes
   back half a second after the loading screen, the movie or the cutscene is
   over; in play
-  the CPU stays at 1020 MHz. What a player may notice: a warmer console while
+  the CPU stays at 1020 MHz. A pause over a cutscene (the pause menu, or a
+  box of the game's that holds the level, such as the save-device box after
+  the drop pod, which held the raise for 111 s on the console) gives the CPU
+  back once it has lasted 3 s, by the game's own `cl_paused`, and the
+  cutscene is raised for again when the pause ends, under the same four
+  minutes from when it began. On the console (Induction with the player's
+  own keys, the pause menu held 30 s over the drop pod): the CPU was given
+  back 3.5 s into the pause, `power:` read 1020 MHz through it and 1785 MHz
+  again from the second the pod went on, and the save-device box after the
+  pod gave it back 3.5 s after it came up. What a player may notice: a warmer console while
   they last and,
   the aim of it, the sound whole where it broke up (neither run on a console
   yet). The log has a line each way (`clocks: raised for the loading screen`,
   `clocks: raised for an in-engine cutscene`, `clocks: given back, the
-  cutscene ended`, `clocks: given back, play began`). `MW2_LOAD_BOOST=0` in
+  cutscene ended`, `clocks: given back, the game is paused`, `clocks: given
+  back, play began`). `MW2_LOAD_BOOST=0` in
   `.env` turns it off; with **Clocks: Nintendo's highest** or **Overclock**
   chosen it does nothing. The multiplayer has no scripted scenes and none is
   looked for there. Written on a PC, where a run of Induction shows the raise

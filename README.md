@@ -304,7 +304,9 @@ gives the console's own back half a second after, and never sooner than two
 seconds from the raise. The sound can break up at 1020 MHz while a level loads,
 while a movie plays and through a scripted scene, which is CPU work; play
 itself stays at the console's
-own. It is never Horizon-OC's overclock,
+own. A pause menu, or a box of the game's that holds the level, over such a
+scene gives the CPU back once it has stood 3 seconds, and the scene is raised
+for again when it goes on. It is never Horizon-OC's overclock,
 and a CPU override you set in its overlay is left as it is. The log has a line
 each way (`clocks: raised for the loading screen`, `clocks: raised for an
 in-engine cutscene`, `clocks: given back, play began`). It is on unless you

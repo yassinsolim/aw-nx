@@ -1,7 +1,7 @@
 // The temporary CPU boost's side of the runtime (load_boost.h), and the film
 // boost's beside it: what the title's files, the renderer and, in the
-// campaign, the title's own cutscene dvar say, gathered into the signals the
-// rules read, and the poll that carries a decision out.
+// campaign, the title's own cutscene and pause dvars say, gathered into the
+// signals the rules read, and the poll that carries a decision out.
 //
 // On the Switch the poll is the presenter's, once a pass of its loop
 // (horizon::Pump, through KeepClocks: its clock code is that thread's); the
@@ -16,8 +16,9 @@
 #include "switch/horizon.h"
 #endif
 #if defined(AW_TITLE)
-// The campaign's word for an in-engine cutscene is one of the title's dvars,
-// kept as the title registers it (the hook at the foot of this file).
+// The campaign's words for an in-engine cutscene and for a pause are two of
+// the title's dvars: the first kept as the title registers it, the second's
+// value as the title writes it (the hooks at the foot of this file).
 #include <ppc_recomp_shared.h>
 #include "title.h"
 #include "guest.h"
@@ -63,6 +64,29 @@ namespace
                  loadboost::kCutsceneDvar);
         }
         return *GuestPtr<uint8_t>(dvar + T_DVAR_TYPE) == T_DVAR_BOOL && *GuestPtr<uint8_t>(dvar + T_DVAR_VALUE) != 0;
+#else
+        return false;
+#endif
+    }
+
+    // The dvar that says the game is paused (load_boost.h's kPausedDvar),
+    // kept the same way.
+    std::atomic<uint32_t> g_pausedDvar{ 0 };
+
+    bool PauseSaid()
+    {
+#if defined(T_Dvar_Register) && defined(T_DVAR_INT)
+        const uint32_t dvar = g_pausedDvar.load(std::memory_order_acquire);
+        if (!dvar) return false;
+        static bool found = false;   // the poll's thread only
+        if (!found)
+        {
+            found = true;
+            LOGI("clocks: the load boost reads the title's %s: a pause of %.0f s over an in-engine cutscene gives the "
+                 "CPU back until the pause is over",
+                 loadboost::kPausedDvar, double(loadboost::kPauseGraceMs) / 1000.0);
+        }
+        return *GuestPtr<uint8_t>(dvar + T_DVAR_TYPE) == T_DVAR_INT && *GuestPtr<be32>(dvar + T_DVAR_VALUE) != 0;
 #else
         return false;
 #endif
@@ -178,6 +202,7 @@ void loadboost::Poll()
     }
     signals.movie = g_soundMovies.load(std::memory_order_relaxed) > 0;
     signals.cutscene = CutsceneSaid();
+    signals.paused = PauseSaid();
     signals.levelLoads = g_levelLoads.load(std::memory_order_relaxed);
     signals.menuMovies = g_menuMovies.load(std::memory_order_relaxed);
 
@@ -258,14 +283,18 @@ void loadboost::BeginTrace()
 
 #if defined(T_Dvar_Register)
 // The title registers a dvar (every registration goes through this routine):
-// the one that is the cutscene's word is kept as it goes by.
+// the ones that are the cutscene's and the pause's words are kept as they go
+// by.
 GUEST_HOOK(T_Dvar_Register)
 {
     const uint32_t name = ctx.r3.u32;
     GUEST_ORIG(T_Dvar_Register)(ctx, base);
     const uint32_t dvar = ctx.r3.u32;
     if (!name || !dvar) return;
-    if (loadboost::SameName(GuestPtr<const char>(name), loadboost::kCutsceneDvar))
+    const char* text = GuestPtr<const char>(name);
+    if (loadboost::SameName(text, loadboost::kCutsceneDvar))
         g_cutsceneDvar.store(dvar, std::memory_order_release);
+    else if (loadboost::SameName(text, loadboost::kPausedDvar))
+        g_pausedDvar.store(dvar, std::memory_order_release);
 }
 #endif

@@ -43,7 +43,14 @@
 //     long as it says so and kCutsceneMaxMs at most. The drop pod of the
 //     campaign's first level is one: the world is drawn, no movie is open,
 //     and on the console the mixer was late through it at the console's own
-//     clocks (about 125-142 s and 155-202 s of a launch).
+//     clocks (about 125-142 s and 155-202 s of a launch). A pause over it --
+//     the title's pause menu, or a box of its own that holds the level, such
+//     as the save device's -- is no cutscene once it has lasted
+//     kPauseGraceMs: the scene stands still under it and the world drawn is
+//     one view over and over. On the console the CPU was held through the
+//     checkpoint's save-device box after the pod for 111 s. When the pause
+//     ends and the title still says a cutscene is on, it counts again, under
+//     the same cap from when it was first said.
 // Bink's own header says what a movie is: the 44 bytes the title reads first.
 //
 // The film boost (MW2_FILM_BOOST): while a movie with sound counts, the
@@ -105,6 +112,12 @@ namespace loadboost
     // ammunition counter hidden). load_boost.cpp keeps the dvar as the title
     // registers it and reads its value at each pass.
     inline constexpr char kCutsceneDvar[] = "ammoCounterHide";
+
+    // The title's word that the game is paused, in the campaign: the dvar it
+    // writes through its set-an-integer-by-name routine as its pause menu, or
+    // a box of its own that holds the level, opens (not 0) and closes (0).
+    // load_boost.cpp keeps the last value written and hands it to the rules.
+    inline constexpr char kPausedDvar[] = "cl_paused";
 
     // A dvar's name is found whatever its case, as the title finds it.
     inline bool SameName(const char* a, const char* b)
@@ -232,10 +245,14 @@ namespace loadboost
     // level whose script leaves the word set is play, and is not raised for
     // past this).
     inline constexpr int64_t kCutsceneMaxMs = 240'000;
+    // A pause over an in-engine cutscene: this long, then the cutscene no
+    // longer counts until the pause is over (a menu opened and closed again
+    // at once is no give-back and raise again).
+    inline constexpr int64_t kPauseGraceMs = 3000;
 
     enum class Reason : uint8_t { None, Start, Loading, Movie, Cutscene };
     enum class Change : uint8_t { None, Raise, GiveBack };
-    enum class Ended : uint8_t { PlayBegan, MenuUp, MovieEnded, TookTooLong, OutOfFocus, CutsceneEnded, Docked };
+    enum class Ended : uint8_t { PlayBegan, MenuUp, MovieEnded, TookTooLong, OutOfFocus, CutsceneEnded, Docked, Paused };
 
     // The words of the log: "clocks: raised for the loading screen", "clocks:
     // given back, play began".
@@ -258,6 +275,7 @@ namespace loadboost
             case Ended::MenuUp: return "the menu is up";
             case Ended::MovieEnded: return "the movie ended";
             case Ended::CutsceneEnded: return "the cutscene ended";
+            case Ended::Paused: return "the game is paused";
             case Ended::TookTooLong: return "it took too long";
             case Ended::Docked: return "the console was docked";
             default: return "the game is not in front";
@@ -275,6 +293,7 @@ namespace loadboost
         bool playing = false;      // WorldRun::Playing
         bool movie = false;        // a movie with a picture and a sound track is open
         bool cutscene = false;     // the title says an in-engine cutscene has the view
+        bool paused = false;       // the title says the game is paused (its pause menu, a box that holds the level)
         uint32_t levelLoads = 0;   // level loading screens opened so far
         uint32_t menuMovies = 0;   // silent movies opened so far
     };
@@ -331,7 +350,9 @@ namespace loadboost
             // An in-engine cutscene: the title's word for it over a world
             // that is drawn (the word left set in a menu is no cutscene),
             // kCutsceneMaxMs at most from when it was first said; a word that
-            // stays is not counted again until it has been taken back.
+            // stays is not counted again until it has been taken back. A
+            // pause that has lasted kPauseGraceMs takes it away until the
+            // pause is over.
             if (!s.cutscene)
             {
                 cutsceneAt_ = -1;
@@ -346,8 +367,11 @@ namespace loadboost
                     if (cutsceneNow_) ended_ = Ended::TookTooLong;
                 }
             }
-            const bool cutscene = s.cutscene && s.playing && !cutsceneIgnored_;
-            if (cutsceneNow_ && !cutscene && !cutsceneIgnored_) ended_ = Ended::CutsceneEnded;
+            if (!s.paused) pausedAt_ = -1;
+            else if (pausedAt_ < 0) pausedAt_ = s.now;
+            const bool said = s.cutscene && s.playing && !cutsceneIgnored_;
+            const bool cutscene = said && (pausedAt_ < 0 || s.now - pausedAt_ < kPauseGraceMs);
+            if (cutsceneNow_ && !cutscene && !cutsceneIgnored_) ended_ = said ? Ended::Paused : Ended::CutsceneEnded;
             cutsceneNow_ = cutscene;
 
             // The film boost: the graphics chip and the memory as well while a
@@ -478,7 +502,7 @@ namespace loadboost
         bool movieNow_ = false, movieIgnored_ = false;
         int64_t movieAt_ = -1, overAt_ = -1;
         bool cutsceneNow_ = false, cutsceneIgnored_ = false;
-        int64_t cutsceneAt_ = -1;
+        int64_t cutsceneAt_ = -1, pausedAt_ = -1;
         bool held_ = false, refused_ = false, menuQuiet_ = false;
         int64_t raisedAt_ = 0, quietFrom_ = -1;
         Ended ended_ = Ended::PlayBegan;
