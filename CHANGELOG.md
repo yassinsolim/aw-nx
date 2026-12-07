@@ -7,6 +7,56 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+The sound of the loading films and of the campaign's cutscenes no longer
+breaks up, and the first mission loads in about 23 seconds instead of 38.
+For those moments only -- the game starting, a level loading, a film with
+sound, a cutscene the game draws itself -- the processor is raised, and in
+the hand the graphics chip and the memory while a film plays; the console's
+own clocks come back as soon as they are over, and play itself stays at the
+console's own clocks, as in 0.3.1.
+
+**To update**, build the three programs again from your discs, as for 0.3.1
+(`git pull` and `switch/setup.sh` on a PC, or your builder's workflow again),
+and copy them over the old ones in `sdmc:/aw-nx/bin`. The launcher is the same
+as 0.3.1's.
+
+- **The first mission loads faster.** Induction's loading screen took 23 s on
+  the console against 38 s with 0.3.1 (the same console and settings). The
+  processor runs at 1785 MHz, Nintendo's highest rate, while the game starts
+  up, while a level loads, while a film with sound plays and through the
+  campaign's cutscenes, instead of the 1020 MHz every game gets.
+- **No more choppy sound in the loading films and the cutscenes.** With 0.3.1
+  the game's sound mixer ran late through the whole of the first loading
+  screen, the mission's title card and most of the drop pod, about two
+  minutes of a launch; now it is on time throughout (1 late sound frame in a
+  launch, against 1,220). Three faults were behind it: the films' decoders ran
+  at the sound's own priority and pushed the mixer aside, the films played at
+  15 to 25 frames a second instead of 30 because the graphics chip is slow at
+  the console's own clock, and every thread that wrote a line to the game's
+  log could wait up to half a second for the SD card. The second mission's
+  loading film now plays through with at most one short break in the whole
+  film (five launches).
+- **The clocks go up only while you wait or watch.** The processor is back at
+  1020 MHz half a second after the loading screen, the film or the cutscene
+  ends. In the hand the graphics chip (921.6 MHz) and the memory (1600 MHz)
+  are raised only while a film with sound plays; docked they are never
+  raised. A pause menu, or one of the game's boxes that holds the level, over
+  a cutscene gives the processor back after 3 seconds and raises it again
+  when the cutscene goes on. An override you set in Horizon-OC's overlay is
+  left as it is, and with **Clocks: Nintendo's highest** or **Overclock**
+  chosen your choice wins and neither boost runs.
+- **A little warmer while they last.** The chip peaked at 45 to 47 °C in these
+  launches, against 43 °C with 0.3.1. What the raises take of the battery was
+  not measured: the console was on its charger.
+- **To turn them off**, put `MW2_LOAD_BOOST=0` (both boosts) or
+  `MW2_FILM_BOOST=0` (the film's alone) in `sdmc:/aw-nx/.env`.
+  `MW2_LOG_QUEUE=0` writes the log the old way.
+- **Not yet tried on a console:** the multiplayer programs with these changes
+  (they raise the processor the same way while a map loads and while a film
+  plays), and docked play.
+
+The entries below are the detail behind these, newest first.
+
 - **The second mission's loading film no longer breaks up: no thread waits
   for the SD card to write a line of the log (`MW2_LOG_QUEUE`, on).** The
   audio mixer's callbacks of 50 to 515 ms in Atlas's loading film were not
@@ -169,18 +219,19 @@ port's changes, which this fork shares its runtime with, are in
   own keys, the pause menu held 30 s over the drop pod): the CPU was given
   back 3.5 s into the pause, `power:` read 1020 MHz through it and 1785 MHz
   again from the second the pod went on, and the save-device box after the
-  pod gave it back 3.5 s after it came up. What a player may notice: a warmer console while
-  they last and,
-  the aim of it, the sound whole where it broke up (neither run on a console
-  yet). The log has a line each way (`clocks: raised for the loading screen`,
+  pod gave it back 3.5 s after it came up. What a player may notice: a warmer
+  console while they last (the chip at most 45 to 47 C against 43), and the
+  sound whole where it broke up: on the console, Induction with the player's
+  own keys, the mixer was late for 0 s of the launch against 119 s with 0.3.1,
+  1 frame late against 1,220, and the load took 22.7 s against 38.2. The log
+  has a line each way (`clocks: raised for the loading screen`,
   `clocks: raised for an in-engine cutscene`, `clocks: given back, the
   cutscene ended`, `clocks: given back, the game is paused`, `clocks: given
   back, play began`). `MW2_LOAD_BOOST=0` in
   `.env` turns it off; with **Clocks: Nintendo's highest** or **Overclock**
   chosen it does nothing. The multiplayer has no scripted scenes and none is
-  looked for there. Written on a PC, where a run of Induction shows the raise
-  held from the loading screen through the drop pod and given back as play
-  begins; a console has not run it. (`runtime/load_boost.h`,
+  looked for there; its loads and films are raised for as the campaign's are,
+  which no console has run yet. (`runtime/load_boost.h`,
   `docs/switches.md`.)
 
 ## 0.3.1
