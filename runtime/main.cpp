@@ -67,6 +67,17 @@ static void ReportAll()
     apu::audio::Report();
 }
 
+// Before every way out that skips exit()'s own flushes (_exit): what stdio
+// holds, and on the Switch what the log holds in memory for its writer
+// (switch/log_switch.cpp), which _exit would not wait for.
+static void FlushAll()
+{
+#if defined(MW2_SWITCH)
+    horizon::LogDirect();
+#endif
+    std::fflush(nullptr);
+}
+
 void crash::OnFault() { ReportAll(); }
 
 namespace
@@ -88,7 +99,7 @@ void crash::RequestExit(const char* why)
         gpu::Shutdown();
         ReportAll();
         install::StartNextTitle();
-        std::fflush(nullptr);
+        FlushAll();
         _exit(0);
     }).detach();
 }
@@ -129,7 +140,7 @@ void crash::RequestClose(const char* why)
              " instance are left for the system to take back",
              since(asked), unsigned(took.consumer), unsigned(took.presenter), unsigned(took.renderer),
              unsigned(took.shaderList), unsigned(took.pipelineCache), reported, since(report));
-        std::fflush(nullptr);
+        FlushAll();
         _exit(0);
     }).detach();
 }
@@ -238,7 +249,15 @@ int mw2::Run(int argc, char** argv)
             std::filesystem::create_directories(folder, ignored);
         // A title the other one started (from its menus) carries on in the
         // log of the run it belongs to.
-        if (!std::freopen(logPath, env::Flag("MW2_LOG_APPEND") ? "a" : "w", stderr))
+        const bool append = env::Flag("MW2_LOG_APPEND");
+#if defined(MW2_SWITCH)
+        // An SD card write takes milliseconds, sometimes hundreds while the
+        // game reads its zones, and no thread that logs may wait for one: the
+        // lines go through memory to a thread of the log's (switch/log_switch.cpp).
+        if (!horizon::OpenLog(logPath, append))
+            std::fprintf(stdout, "could not open %s for the log\n", logPath);
+#else
+        if (!std::freopen(logPath, append ? "a" : "w", stderr))
             std::fprintf(stdout, "could not open %s for the log\n", logPath);
         // A line at a time, as stderr is to a terminal: the file is read while
         // the run goes on, and a line held back is a line a watcher never sees.
@@ -247,26 +266,9 @@ int mw2::Run(int argc, char** argv)
         else
 #ifdef _WIN32
             std::setvbuf(stderr, nullptr, _IONBF, 0);
-#elif defined(MW2_SWITCH)
-        {
-            // An SD card write takes milliseconds, sometimes hundreds while
-            // the game reads its zones, and it was made on whichever thread
-            // logged the line -- the main thread, the ring consumer. So 64 KB
-            // at a time, written by a thread of its own under the game's
-            // twice a second, and at a fault or the exit, which flush.
-            static char buffer[64 * 1024];
-            std::setvbuf(stderr, buffer, _IOFBF, sizeof buffer);
-            platform::StartThread([](void*) {
-                platform::LowerThreadPriority();
-                for (;;)
-                {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                    std::fflush(stderr);
-                }
-            }, nullptr, 64 * 1024, "log writer");
-        }
 #else
             std::setvbuf(stderr, nullptr, _IOLBF, 0);
+#endif
 #endif
     }
 #endif  // MW2_ANDROID
@@ -313,7 +315,7 @@ int mw2::Run(int argc, char** argv)
     // the game's on the way out.
     if (int exitCode = 0; !online::EnterServiceNamespace(exitCode))
     {
-        std::fflush(nullptr);
+        FlushAll();
         _exit(exitCode);
     }
 
@@ -391,7 +393,7 @@ int mw2::Run(int argc, char** argv)
     if (std::string why, device; playerStart && !vk::renderer::CompiledShaders(why, device) &&
                                   install::CompileShaders(device, why))
     {
-        std::fflush(nullptr);
+        FlushAll();
         _exit(0);
     }
     vk::ShowWindow();

@@ -265,8 +265,11 @@ void kernel::DispatcherMutex::LockSlow()
     // nobody has in between.
     if (word_.exchange(2, std::memory_order_acquire) == 0) return;
     const Clock::time_point slept = Clock::now();
-    do svcWaitForAddress(&word_, ArbitrationType_WaitIfEqual, 2, -1);
-    while (word_.exchange(2, std::memory_order_acquire) != 0);
+    {
+        const horizon::MixerStep sleeping(horizon::MixerStepId::kLockSleep);
+        do svcWaitForAddress(&word_, ArbitrationType_WaitIfEqual, 2, -1);
+        while (word_.exchange(2, std::memory_order_acquire) != 0);
+    }
     NoteLockSleep(SinceNs(slept));
 }
 
@@ -545,7 +548,10 @@ uint32_t kernel::Wait(Dispatcher* const* objects, uint32_t count, bool all,
                                  : -1;
         const Clock::time_point slept = Clock::now();
         horizon::CoreTraceMark();
-        svcWaitForAddress(&block.woken, ArbitrationType_WaitIfEqual, 0, ns);
+        {
+            const horizon::MixerStep sleeping(horizon::MixerStepId::kWaitSleep);
+            svcWaitForAddress(&block.woken, ArbitrationType_WaitIfEqual, 0, ns);
+        }
         t_waitSleptNs += SinceNs(slept);
         held.lock();
 #else
@@ -644,7 +650,15 @@ bool kernel::CloseHandle(uint32_t handle)
 std::shared_ptr<Dispatcher> kernel::ObjectAt(uint32_t guestAddress)
 {
     if (!guestAddress) return nullptr;
+#ifdef MW2_SWITCH
+    {
+        const horizon::MixerStep locking(horizon::MixerStepId::kHeaderLock);
+        g_headerLock.lock();
+    }
+    std::lock_guard held(g_headerLock, std::adopt_lock);
+#else
     std::lock_guard held(g_headerLock);
+#endif
     if (uint32_t(*GuestPtr<be32>(guestAddress + 12)) == kSignature)
     {
         auto it = g_byHeader.find(*GuestPtr<be32>(guestAddress + 8));

@@ -760,6 +760,7 @@ PPC_FUNC(__imp__NtReadFile)
         const double began = movies::On() ? movies::Clock() : 0.0;
 #if defined(MW2_SWITCH)
         const uint64_t traced = horizon::CoreTraceReadBegin();
+        const uint64_t mixerTraced = horizon::MixerTraceIoBegin();
 #endif
         // A film read ahead (MW2_FILM_READAHEAD): what the window holds comes
         // from memory, the rest from the card as before.
@@ -785,6 +786,9 @@ PPC_FUNC(__imp__NtReadFile)
         }
 #if defined(MW2_SWITCH)
         horizon::CoreTraceReadEnd(traced, got, file->movie != loadboost::Kind::Sound ? 0 : fromMemory ? 2 : 1);
+        if (!fromMemory)
+            horizon::MixerTraceIoEnd(mixerTraced, got, file->movie == loadboost::Kind::Sound ? horizon::kIoFilmRead
+                                                                                                : horizon::kIoTitleRead);
 #endif
         // A movie's first read is its 44-byte header, which says whether it has
         // a picture and a sound track: the load boost counts those while they

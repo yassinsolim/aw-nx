@@ -228,6 +228,17 @@ add_executable(film-ahead-test
 target_include_directories(film-ahead-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME film-ahead COMMAND film-ahead-test)
 
+# ---- the log's queue to the card ---------------------------------------------
+# MW2_LOG_QUEUE (runtime/log_queue.h): the lines a thread logs go to memory and
+# a thread of the log's writes them out; what is put comes out whole and in
+# order round the ring's end, a put that does not fit is left out whole and
+# counted, the room comes back only once the writer has the bytes, and a
+# thread putting while another takes loses no line and cuts none.
+add_executable(log-queue-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/log_queue_test.cpp")
+target_include_directories(log-queue-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME log-queue COMMAND log-queue-test)
+
 # ---- the Switch's zone of large pieces --------------------------------------
 # Where the Switch's large allocations go (runtime/switch/heap_zone.h): from the
 # heap's end downwards in whole granules, a hole taking the next piece of its
@@ -279,6 +290,7 @@ if(Threads_FOUND)
     target_link_libraries(warmup-floor-test PRIVATE Threads::Threads)
     target_link_libraries(warmup-list-test PRIVATE Threads::Threads)
     target_link_libraries(film-ahead-test PRIVATE Threads::Threads)
+    target_link_libraries(log-queue-test PRIVATE Threads::Threads)
 endif()
 add_test(NAME warmup-list-there COMMAND warmup-list-test there)
 add_test(NAME warmup-list-player COMMAND warmup-list-test player)
@@ -310,4 +322,5 @@ if(WIN32)
     target_link_options(warmup-floor-test PRIVATE -static)
     target_link_options(warmup-list-test PRIVATE -static)
     target_link_options(film-ahead-test PRIVATE -static)
+    target_link_options(log-queue-test PRIVATE -static)
 endif()

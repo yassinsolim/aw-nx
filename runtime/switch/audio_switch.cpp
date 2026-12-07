@@ -54,7 +54,12 @@ namespace
         {
             AudioOutBuffer* released = nullptr;
             u32 count = 0;
-            if (R_FAILED(audoutGetReleasedAudioOutBuffer(&released, &count)) || !count || !released) break;
+            Result rc;
+            {
+                const horizon::MixerStep asking(horizon::MixerStepId::kReleased);
+                rc = audoutGetReleasedAudioOutBuffer(&released, &count);
+            }
+            if (R_FAILED(rc) || !count || !released) break;
             g_free[g_freeCount++] = released;
             if (g_queued) g_queued--;
         }
@@ -64,8 +69,18 @@ namespace
             g_dry = true;
             const uint64_t n = g_underruns.fetch_add(1, std::memory_order_relaxed) + 1;
             if (n <= 40 || (n & (n - 1)) == 0)
+            {
+                const horizon::MixerStep line(horizon::MixerStepId::kDryLine);
                 LOGW("audout: nothing left to play (%llu time%s)", (unsigned long long)n, n == 1 ? "" : "s");
+            }
         }
+    }
+
+    // The sink's lock, its wait timed (MW2_MIXER_TRACE).
+    std::unique_lock<std::mutex> Hold()
+    {
+        const horizon::MixerStep locking(horizon::MixerStepId::kSinkLock);
+        return std::unique_lock<std::mutex>(g_lock);
     }
 
     // How late the mixer has been finishing its frames, in its frames: the
@@ -125,7 +140,8 @@ bool horizon::audio::Open()
 
 void horizon::audio::Write(const float* samples, uint32_t frames)
 {
-    std::lock_guard g(g_lock);
+    const horizon::MixerStep writing(horizon::MixerStepId::kAudoutWrite);
+    const auto held = Hold();
     if (!g_open) return;
     Reclaim();
     constexpr float kCentre = 0.7071f, kSurround = 0.7071f, kLfe = 0.5f;
@@ -146,7 +162,11 @@ void horizon::audio::Write(const float* samples, uint32_t frames)
         }
         buffer->data_size = count * 2 * sizeof(int16_t);
         armDCacheFlush(buffer->buffer, buffer->data_size);
-        const Result rc = audoutAppendAudioOutBuffer(buffer);
+        Result rc;
+        {
+            const horizon::MixerStep appending(horizon::MixerStepId::kAppend);
+            rc = audoutAppendAudioOutBuffer(buffer);
+        }
         if (R_SUCCEEDED(rc)) { g_queued++; g_dry = false; continue; }
         g_free[g_freeCount++] = buffer;
         if (!g_warnedAppend)
@@ -159,7 +179,8 @@ void horizon::audio::Write(const float* samples, uint32_t frames)
 
 uint32_t horizon::audio::QueuedFrames()
 {
-    std::lock_guard g(g_lock);
+    const horizon::MixerStep counting(horizon::MixerStepId::kAudoutHeld);
+    const auto held = Hold();
     if (!g_open) return 0;
     Reclaim();
     return g_queued;

@@ -9,6 +9,9 @@
 #include "../log.h"
 #include "../crash.h"
 #include "../diagnostics.h"
+#ifdef MW2_SWITCH
+#include "../switch/horizon.h"
+#endif
 #include <atomic>
 #include <cstdio>
 #include <mutex>
@@ -297,6 +300,9 @@ PPC_FUNC(__imp__NtWaitForMultipleObjectsEx)
 
 PPC_FUNC(__imp__KeSetEvent)
 {
+#ifdef MW2_SWITCH
+    const horizon::MixerStep step(horizon::MixerStepId::kSetEvent);
+#endif
     // (Event, Increment, Wait): returns the previous state.
     auto event = ObjectAtAs<Event>(ctx.r3.u32);
     ctx.r3.u64 = event && event->Set(crash::CurrentThreadName(), uint32_t(ctx.lr)) ? 1 : 0;
@@ -328,6 +334,9 @@ PPC_FUNC(__imp__KeWaitForSingleObject)
 // either "done" or "stop", so the wait type and the index returned both matter.
 PPC_FUNC(__imp__KeWaitForMultipleObjects)
 {
+#ifdef MW2_SWITCH
+    const horizon::MixerStep step(horizon::MixerStepId::kWaitObjects);
+#endif
     const uint32_t count = ctx.r3.u32;
     auto* objects = GuestPtr<be32>(ctx.r4.u32);
     if (ctx.r8.u32 && kernel::DeliverUserApcs(ctx)) { ctx.r3.u64 = X_STATUS_USER_APC; return; }

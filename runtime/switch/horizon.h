@@ -3,6 +3,8 @@
 // without libnx's headers: <switch.h> brings u8/u32/Result/BIT and the like
 // into every file that includes it, and the runtime's sources have names of
 // their own. Everything here is defined in runtime/switch/.
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 
 namespace horizon
@@ -82,7 +84,8 @@ namespace horizon
     // begun on core `began`, `cpuNs` of it on a core, `waitNs` waiting for the
     // title's objects and `otherNs` the title's other ways (kernel's
     // OtherSleptNanoseconds): logged when it was long, the rest of it being
-    // time it was ready and not run.
+    // time off its core that none of those counts -- ready and not run, or
+    // asleep in a host lock or a system request (MW2_MIXER_TRACE says which).
     void CoreTraceStart();
     void CoreTraceThread(const char* name);
     void CoreTraceThreadEnded();
@@ -93,6 +96,77 @@ namespace horizon
     void CoreTraceStep(double decodeMs);
     int CoreTraceCore();
     void CoreTraceMixer(int began, uint64_t tookNs, uint64_t cpuNs, uint64_t waitNs, uint64_t otherNs);
+    // The registered thread whose handle this is, as the `cores:` line names
+    // it ("Database#13", "audio worker@42"); false for a thread not registered.
+    bool ThreadLabel(uint32_t handle, char* out, size_t size);
+
+    // MW2_MIXER_TRACE=1 (switch/mixer_trace.cpp): where a long callback of the
+    // audio mixer's spends its time and what holds it. MixerTraceStart: once
+    // the switches are read. MixerTraceThread: the mixer's thread, as it
+    // starts. MixerTraceCallback: around the title's callback (`tookNs` at its
+    // end). MixerStep: a host step the callback takes, timed on the mixer's
+    // thread and nowhere else (the kinds below). MixerTraceIoBegin / End: a
+    // read of the title's files or a write of the log's to the card, on any
+    // thread (0 when off). MixerTraceNameThread: a thread of the runtime's that
+    // crash::RegisterThread does not know (the log's writer). MixerTraceReport:
+    // the totals by step, at the run's end.
+    enum class MixerStepId : uint8_t
+    {
+        kSetEvent,        // KeSetEvent: XAudio2's thread woken
+        kWaitObjects,     // KeWaitForMultipleObjects: XAudio2's thread waited for
+        kHeaderLock,      // the kernel objects' header lock (kernel::ObjectAt)
+        kLockSleep,       // asleep for the dispatcher lock
+        kWaitSleep,       // asleep in the wait itself
+        kSubmit,          // XAudioSubmitRenderDriverFrame
+        kSoundLine,       // MW2_TRACE_MOVIES's line for the frame: a log line
+        kAudoutHeld,      // what audout holds (horizon::audio::QueuedFrames)
+        kAudoutWrite,     // the frame to audout (horizon::audio::Write)
+        kVoice,           // the other players' voices mixed in
+        kSinkLock,        // the sink's lock
+        kReleased,        // audoutGetReleasedAudioOutBuffer
+        kAppend,          // audoutAppendAudioOutBuffer
+        kDryLine,         // "audout: nothing left to play": a log line
+        kCount
+    };
+    enum : int { kIoTitleRead = 0, kIoFilmRead = 1, kIoLogFlush = 2, kIoLogWrite = 3 };
+    extern std::atomic<bool> g_mixerTraceOn;
+    void MixerTraceStart();
+    void MixerTraceThread();
+    void MixerTraceCallback(bool begins, uint64_t tookNs);
+    bool MixerStepBegin(MixerStepId id);
+    void MixerStepEnd();
+    class MixerStep
+    {
+    public:
+        explicit MixerStep(MixerStepId id)
+        {
+            if (g_mixerTraceOn.load(std::memory_order_relaxed)) on_ = MixerStepBegin(id);
+        }
+        ~MixerStep()
+        {
+            if (on_) MixerStepEnd();
+        }
+        MixerStep(const MixerStep&) = delete;
+        MixerStep& operator=(const MixerStep&) = delete;
+
+    private:
+        bool on_ = false;
+    };
+    uint64_t MixerTraceIoBegin();
+    void MixerTraceIoEnd(uint64_t began, uint64_t bytes, int kind);
+    void MixerTraceNameThread(const char* name);
+    void MixerTraceReport();
+
+    // The log (MW2_LOG_FILE; switch/log_switch.cpp): stderr to `path`. With
+    // MW2_LOG_QUEUE (on unless 0) a logging thread hands its line to memory
+    // and a thread of the log's writes it to the card, so that no thread waits
+    // for the card to log; 0, the old way (stdio's 64 KB buffer, written with
+    // stderr's lock held). False when the file cannot be opened. LogDirect:
+    // what the log holds goes to the card now, and every line after it waits
+    // for no thread but for the next LogDirect or exit's flushes -- at a fault
+    // and on every way out.
+    bool OpenLog(const char* path, bool append);
+    void LogDirect();
 
     // What malloc can still give, in bytes. The process takes all of its
     // memory at the start, so this, not the system's figure, is what is left:

@@ -362,6 +362,7 @@ namespace
         // of its priority is ready: this one goes ahead of all of them, or
         // where MW2_MIXER_PRIORITY and MW2_MIXER_CORE put it.
         horizon::RaiseMixerPriority();
+        horizon::MixerTraceThread();
         Clock::time_point due{};
 #endif
 
@@ -475,10 +476,16 @@ namespace
                            traceOther0 = core0 >= 0 ? kernel::OtherSleptNanoseconds() : 0;
 #endif
             // The callback takes the context it registered: the title's own object.
+#ifdef MW2_SWITCH
+            horizon::MixerTraceCallback(true, 0);
+#endif
             const auto began = Clock::now();
             caller.Call(callback, context);
             const auto ended = Clock::now();
             const uint64_t tookNs = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(ended - began).count());
+#ifdef MW2_SWITCH
+            horizon::MixerTraceCallback(false, tookNs);
+#endif
             g_callbackNs.fetch_add(tookNs, std::memory_order_relaxed);
             if (tookNs > g_callbackMostNs.load(std::memory_order_relaxed))
                 g_callbackMostNs.store(tookNs, std::memory_order_relaxed);
@@ -568,6 +575,9 @@ void apu::audio::SubmitFrame(uint32_t handle, uint32_t samplesGuestAddress)
 {
     const uint32_t i = handle & 0xFFFF;
     if ((handle & 0xFFFF0000u) != kHandleTag || i >= kMaxClients || !samplesGuestAddress) return;
+#ifdef MW2_SWITCH
+    const horizon::MixerStep submitting(horizon::MixerStepId::kSubmit);
+#endif
     g_frames++;
     Dump(samplesGuestAddress);
     if (movies::On())
@@ -579,6 +589,7 @@ void apu::audio::SubmitFrame(uint32_t handle, uint32_t samplesGuestAddress)
         underruns = android::audio::Underruns();
 #elif defined(MW2_SWITCH)
         underruns = horizon::audio::Underruns();
+        const horizon::MixerStep line(horizon::MixerStepId::kSoundLine);
 #endif
         movies::Sound(queuedMs, deviceMs, underruns);
     }
@@ -623,7 +634,13 @@ void apu::audio::SubmitFrame(uint32_t handle, uint32_t samplesGuestAddress)
         // The other players' voices are no part of the title's mix: the
         // console sent them to the headset (kernel/voice.cpp). Into the
         // first client's frames only, or two clients would play them twice.
-        if (i == 0) kernel::voice::Mix(out, kSamplesPerChannel, kChannels);
+        if (i == 0)
+        {
+#ifdef MW2_SWITCH
+            const horizon::MixerStep voices(horizon::MixerStepId::kVoice);
+#endif
+            kernel::voice::Mix(out, kSamplesPerChannel, kChannels);
+        }
         sink::Write(out, kSamplesPerChannel);
     }
     return;
@@ -677,5 +694,6 @@ void apu::audio::Report()
     // Read from another thread while the mixer may still run: a figure or two
     // of the last frame may be off by one.
     if (MixerLogLevel() > 0) LOGI("%s", mixer_timing::TotalText(g_mixerLog.run, g_mixerLog.Seconds()).c_str());
+    horizon::MixerTraceReport();
 #endif
 }

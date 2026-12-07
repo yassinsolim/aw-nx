@@ -7,6 +7,40 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **The second mission's loading film no longer breaks up: no thread waits
+  for the SD card to write a line of the log (`MW2_LOG_QUEUE`, on).** The
+  audio mixer's callbacks of 50 to 515 ms in Atlas's loading film were not
+  ready and not run, as the line said: `MW2_MIXER_TRACE=1` (diagnostics),
+  which times every host step inside the callback and pauses the mixer every
+  2 ms to see where it sits, found 77 of its 79 callbacks of 20 ms or more
+  (12.9 s of the 13.0) in one step, a log line -- the movie trace's line for
+  every sixteenth frame, written from inside the callback -- asleep in
+  `svcArbitrateLock` for stderr's lock (`mutexLock` < `rmutexLock` <
+  `_vfprintf_r` < `mw2log::Write`), in 3788 of 3857 samples held by the log's
+  own writer, which sat in the file system's `fsdev_write` under `fflush`: the
+  log's lines gathered in 64 KB of stdio's buffer, written to the card twice a
+  second with stderr's lock held, and a write of 2 to 19 KB took 200 to 600 ms
+  while the level loaded. Every thread that logged a line meanwhile waited
+  that long: the film's own thread (its steps), the level's loader (its slow
+  reads). Now stderr is a device whose write copies the line
+  into 1 MB of memory (`runtime/log_queue.h`) and returns, and a thread of the
+  log's writes it to the card through a file of its own; a line that finds the
+  memory full is left out and counted in its place, and at a fault and on
+  every way out the rest goes to the card at once (`horizon::LogDirect`).
+  `MW2_LOG_QUEUE=0` is the old way. On the console, Atlas from its load with
+  the measuring keys (`MW2_LOG_ALL`, `MW2_MIXER_LOG`, `MW2_TRACE_MOVIES`), two
+  launches an arm (one of each traced): the loading film broke 0.02 and 0.02
+  times a second against 2.01 and 2.15 the old way, its mixer frames late 0
+  and 42 against 1,085 and 1,011, the film stepped 29.3 and 29.2 frames a
+  second with 0 and 1 stalls against 23.3 and 22.0 with 65 and 69, the load
+  took 61.8 and 65.9 s against 68.9 and 79.3, SoC and board at most 46 and
+  48 C in both; the traced launch had no callback of 20 ms or more, against
+  79. The `cores:` line no longer calls such time "ready and not run".
+  (`runtime/switch/log_switch.cpp`, `runtime/log_queue.h`,
+  `runtime/switch/mixer_trace.cpp`, `runtime/main.cpp`,
+  `runtime/switch/crash_switch.cpp`, `tests/log_queue_test.cpp`,
+  `docs/switches.md`.)
+
 - **The second mission's loading film: where its breaks come from, and two
   switches (off).** Atlas's loading film (`recovery_load.bik`, read out of the
   install disc's package on the SD card) broke up 2.1-2.3 times a second with

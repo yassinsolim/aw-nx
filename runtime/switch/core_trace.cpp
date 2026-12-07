@@ -409,17 +409,35 @@ int horizon::CoreTraceCore()
     return g_on.load(std::memory_order_relaxed) ? int(svcGetCurrentProcessorNumber() & (kCores - 1)) : -1;
 }
 
+// The rest of a long callback's time is not "ready and not run" alone, as this
+// line said up to 7 Dec: a sleep for a lock of the host's (stdio's, malloc's)
+// or in a request to a system service is counted by none of the three, and
+// in the second mission's loading film that was all of it (MW2_MIXER_TRACE).
 void horizon::CoreTraceMixer(int began, uint64_t tookNs, uint64_t cpuNs, uint64_t waitNs, uint64_t otherNs)
 {
     if (began < 0 || tookNs < 20'000'000ull) return;
     const uint64_t accounted = cpuNs + waitNs + otherNs;
     std::fprintf(stderr,
                  "%s[i] cores: the mixer's callback took %.1f ms: %.1f on a core, %.1f waiting for the title's objects,"
-                 " %.1f in its spin locks, delays and the decoder's lock, %.1f ready and not run; begun on core %d,"
+                 " %.1f in its spin locks, delays and the decoder's lock, %.1f off its core otherwise (ready and not"
+                 " run, or asleep in a host lock or a system request; MW2_MIXER_TRACE says which); begun on core %d,"
                  " ended on core %u\n",
                  mw2log::Stamp(), double(tookNs) / 1e6, double(cpuNs) / 1e6, double(waitNs) / 1e6,
                  double(otherNs) / 1e6, double(tookNs > accounted ? tookNs - accounted : 0) / 1e6, began,
                  unsigned(svcGetCurrentProcessorNumber() & (kCores - 1)));
+}
+
+bool horizon::ThreadLabel(uint32_t handle, char* out, size_t size)
+{
+    const uint32_t used = std::min(g_used.load(std::memory_order_acquire), kSlots);
+    for (uint32_t i = 0; i < used; i++)
+    {
+        const Slot& slot = g_slots[i];
+        if (slot.handle != handle || !slot.live.load(std::memory_order_acquire)) continue;
+        std::snprintf(out, size, "%s", Label(slot, i).c_str());
+        return true;
+    }
+    return false;
 }
 #else
 void horizon::CoreTraceStart() {}
@@ -432,4 +450,5 @@ void horizon::CoreTraceReadEnd(uint64_t, uint64_t, int) {}
 void horizon::CoreTraceStep(double) {}
 int horizon::CoreTraceCore() { return -1; }
 void horizon::CoreTraceMixer(int, uint64_t, uint64_t, uint64_t, uint64_t) {}
+bool horizon::ThreadLabel(uint32_t, char*, size_t) { return false; }
 #endif
