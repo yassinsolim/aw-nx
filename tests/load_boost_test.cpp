@@ -623,6 +623,34 @@ namespace
         Check(!run.held && run.raises == 1, "a silent movie over the world raises nothing");
     }
 
+    void AMovieThatStaysOverTheWorld()
+    {
+        // A title card the title leaves open over a world that is drawn: held
+        // 40 s, then the console's own, and not raised again until the next
+        // movie.
+        Run run;
+        Clock clock(run, 16);
+        run.menuMovies++;
+        clock.WorldOn(true);
+        clock.To(60.0);
+        run.MovieOpens(Kind::Sound);
+        clock.To(61.0);
+        Check(run.held, "an open title card: raised");
+        clock.To(98.0);
+        Check(run.held, "an open title card: held at 38 s of it");
+        clock.To(102.0);
+        Check(!run.held && run.changes.back().why == "it took too long" && run.changes.back().ms >= Ms(100.4) &&
+                  run.changes.back().ms <= Ms(100.7),
+              "an open title card: given back at 40 s over the world: " + Said(run));
+        clock.To(200.0);
+        Check(run.raises == 1 && !run.held, "an open title card: not raised again");
+        run.MovieCloses(Kind::Sound);
+        clock.To(201.0);
+        run.MovieOpens(Kind::Sound);
+        clock.To(202.0);
+        Check(run.held, "the next movie: raised");
+    }
+
     void TheStartUpEnds()
     {
         // By the first level load: the start-up's raise goes on as the load's.
@@ -737,6 +765,7 @@ int main()
     TheHomeMenuInFront();
     ALevelLoadWhileThePlayIsStillDrawn();
     AMovieOverTheWorld();
+    AMovieThatStaysOverTheWorld();
     TheStartUpEnds();
     WhatAMovieIs();
     PlayAsTheRendererCountsIt();

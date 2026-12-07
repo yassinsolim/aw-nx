@@ -156,6 +156,10 @@ namespace loadboost
     inline constexpr int64_t kStartMaxMs = 90'000;
     inline constexpr int64_t kLoadMaxMs = 180'000;
     inline constexpr int64_t kMovieMaxMs = 180'000;
+    // A movie that stays open over a world being drawn -- a title card the
+    // title leaves open after its last frame, or one a stalled game never
+    // finishes -- is held this long at most (the console's own card: 22 s).
+    inline constexpr int64_t kOverWorldMaxMs = 40'000;
 
     enum class Reason : uint8_t { None, Start, Loading, Movie };
     enum class Change : uint8_t { None, Raise, GiveBack };
@@ -215,17 +219,24 @@ namespace loadboost
         Decision Update(const Signals& s)
         {
             // A movie with a sound track counts whether or not the world is
-            // drawn under it: the same decode, the same mixer.
+            // drawn under it: the same decode, the same mixer. Over a world
+            // being drawn it is held kOverWorldMaxMs at most.
             if (!s.movie)
             {
                 movieAt_ = -1;
+                overAt_ = -1;
                 movieIgnored_ = false;
             }
-            else if (movieAt_ < 0) movieAt_ = s.now;
-            else if (!movieIgnored_ && s.now - movieAt_ >= kMovieMaxMs)
+            else
             {
-                movieIgnored_ = true;
-                ended_ = Ended::TookTooLong;
+                if (movieAt_ < 0) movieAt_ = s.now;
+                if (!s.playing) overAt_ = -1;
+                else if (overAt_ < 0) overAt_ = s.now;
+                if (!movieIgnored_ && (s.now - movieAt_ >= kMovieMaxMs || (overAt_ >= 0 && s.now - overAt_ >= kOverWorldMaxMs)))
+                {
+                    movieIgnored_ = true;
+                    ended_ = Ended::TookTooLong;
+                }
             }
             const bool movie = s.movie && !movieIgnored_;
             // It stopped being wanted. What comes after this in the same pass
@@ -307,7 +318,7 @@ namespace loadboost
         int64_t loadAt_ = 0;
         uint32_t loads_ = 0, menus_ = 0;
         bool movieNow_ = false, movieIgnored_ = false;
-        int64_t movieAt_ = -1;
+        int64_t movieAt_ = -1, overAt_ = -1;
         bool held_ = false, refused_ = false;
         int64_t raisedAt_ = 0, quietFrom_ = -1;
         Ended ended_ = Ended::PlayBegan;
