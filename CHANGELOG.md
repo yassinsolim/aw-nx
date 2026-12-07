@@ -28,8 +28,8 @@ as 0.3.1's.
 - **No more choppy sound in the loading films and the cutscenes.** With 0.3.1
   the game's sound mixer ran late through the whole of the first loading
   screen, the mission's title card and most of the drop pod, about two
-  minutes of a launch; now it is on time throughout (1 late sound frame in a
-  launch, against 1,220). Three faults were behind it: the films' decoders ran
+  minutes of a launch; now it is on time throughout (1 to 4 late sound frames
+  in a launch, against 1,220). Three faults were behind it: the films' decoders ran
   at the sound's own priority and pushed the mixer aside, the films played at
   15 to 25 frames a second instead of 30 because the graphics chip is slow at
   the console's own clock, and every thread that wrote a line to the game's
