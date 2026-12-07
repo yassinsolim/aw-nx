@@ -709,7 +709,8 @@ void horizon::SetClocks()
     if (g_boost)
     {
         LOGI("clocks: the load boost is on: the CPU goes to %.1f MHz, Nintendo's highest, while the game starts up,"
-             " loads a level or plays a movie, and back to the console's own after (MW2_LOAD_BOOST=0 turns it off)",
+             " loads a level, plays a movie or shows an in-engine cutscene, and back to the console's own after"
+             " (MW2_LOAD_BOOST=0 turns it off)",
              loadboost::RateHz() / 1e6);
         loadboost::Begin();
     }

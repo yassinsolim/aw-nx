@@ -14,23 +14,30 @@ port's changes, which this fork shares its runtime with, are in
   Induction (the loading screen and the opening's first 38 s), in 0.3.0 and
   0.3.1 alike at those clocks, and the sound broke up. 0.3.0 had run that load
   at 1963.5 MHz. Now, while the game starts up (until its first menu), loads a
-  level (from the level's loading screen until play begins) or plays a movie
-  with sound (a logo, a briefing, a cutscene, the mission's title card), the
-  CPU alone is
+  level (from the level's loading screen until play begins), plays a movie
+  with sound (a logo, a briefing, a cutscene, the mission's title card) or, in
+  the campaign, shows a cutscene that the engine draws itself (Induction's
+  drop pod, where the mixer was late too: the game's own word for a scripted
+  scene, its `ammoCounterHide`, for as long as it is set over a world that is
+  drawn, four minutes at most), the CPU alone is
   raised to 1785 MHz, Nintendo's highest rate, through the code **Clocks:
   Nintendo's highest** uses; it is never the graphics chip or the memory,
   never Horizon-OC's overclock, and a CPU override you set in its overlay is
   left as it is. It is held two seconds at least, and the console's own comes
-  back half a second after the loading screen or the movie is over; in play
+  back half a second after the loading screen, the movie or the cutscene is
+  over; in play
   the CPU stays at 1020 MHz. What a player may notice: a warmer console while
   they last and,
   the aim of it, the sound whole where it broke up (neither run on a console
   yet). The log has a line each way (`clocks: raised for the loading screen`,
-  `clocks: given back, play began`). `MW2_LOAD_BOOST=0` in `.env` turns it off;
-  with **Clocks: Nintendo's highest** or **Overclock** chosen it does nothing.
-  The cutscenes that the engine draws itself, such as Induction's drop pod,
-  are play to the game's frames and are not raised for. Written on a PC; a
-  console has not run it. (`runtime/load_boost.h`, `docs/switches.md`.)
+  `clocks: raised for an in-engine cutscene`, `clocks: given back, the
+  cutscene ended`, `clocks: given back, play began`). `MW2_LOAD_BOOST=0` in
+  `.env` turns it off; with **Clocks: Nintendo's highest** or **Overclock**
+  chosen it does nothing. The multiplayer has no scripted scenes and none is
+  looked for there. Written on a PC, where a run of Induction shows the raise
+  held from the loading screen through the drop pod and given back as play
+  begins; a console has not run it. (`runtime/load_boost.h`,
+  `docs/switches.md`.)
 
 ## 0.3.1
 

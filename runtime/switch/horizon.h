@@ -35,7 +35,8 @@ namespace horizon
     void RestoreClocks();
 
     // The temporary CPU boost (load_boost.h): the CPU alone at Nintendo's
-    // highest while the title starts up, loads a level or plays a movie, and
+    // highest while the title starts up, loads a level, plays a movie or
+    // shows an in-engine cutscene, and
     // the console's own again after, through the clock code MW2_CLOCKS=max
     // uses. `raise` takes the clock and `why` is the log's words for it;
     // otherwise it gives it back, `seconds` after the raise. `number` counts

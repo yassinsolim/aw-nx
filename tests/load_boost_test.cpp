@@ -5,11 +5,12 @@
 //   * A recorded run -- the campaign's Induction as the PC logged it (the log
 //     times are in the comments): the start-up, the logo movie, the start
 //     screen, a level's loading screen with its movie, play with a title card
-//     over it, a cutscene that takes the screen, play, the HOME menu's close --
-//     raises the CPU at the start-up, the load (and on through the title card
-//     over the first world frames) and the cutscene, gives the console's own
-//     back at the menu, at the title card's end and at the cutscene's end, and
-//     does nothing else: not in play.
+//     over it, an in-engine cutscene (the world drawn, no movie: the title's
+//     own word), a cutscene that takes the screen, play, the HOME menu's
+//     close -- raises the CPU at the start-up, the load (and on through the
+//     title card over the first world frames), the in-engine cutscene and the
+//     movie, gives the console's own back at the menu, at the title card's
+//     end and at each cutscene's end, and does nothing else: not in play.
 //   * It takes the CPU alone, at MW2_CLOCKS=max's rate and no higher; the
 //     graphics chip and the memory are never set.
 //   * A raise lasts two seconds at least, and a movie that ends as the next
@@ -22,6 +23,9 @@
 //     end are each held 90 s, 180 s and 180 s at most. The HOME menu in front
 //     gives the clock back. A level load while the last level's frames are
 //     still drawn waits for play to stop and begin again.
+//   * An in-engine cutscene is raised for only while the title says one is
+//     on, 240 s at most; a word that stays set is not raised for again until
+//     it has been taken back, and play without the word is never raised for.
 //   * What a movie is: Bink's header, the idle trailer, play counted as the
 //     renderer counts it.
 #include "load_boost.h"
@@ -87,6 +91,7 @@ namespace
         uint32_t attempts = 0;         // raises asked for, whether made or not
         bool inFocus = true;
         int soundMovies = 0;
+        bool cutscene = false;         // the title says an in-engine cutscene has the view
         uint32_t levelLoads = 0, menuMovies = 0;
         bool held = false;
         uint32_t raises = 0;
@@ -100,6 +105,7 @@ namespace
             s.inFocus = inFocus;
             s.playing = world.Playing(now);
             s.movie = soundMovies > 0;
+            s.cutscene = cutscene;
             s.levelLoads = levelLoads;
             s.menuMovies = menuMovies;
             const loadboost::Decision d = machine.Update(s);
@@ -269,8 +275,22 @@ namespace
         run.MovieCloses(Kind::Sound);
         clock.To(66.5);
         Check(!run.held && run.console.CpuOwn(), name + "given back when the title card ended: " + Said(run));
+        // 70.0 s: the title says an in-engine cutscene has the view (the drop
+        // pod: the world drawn, no movie open); 110.0 s: it says play.
+        clock.To(69.99);
+        Check(run.raises == 2 && !run.held, name + "play before the cutscene raises nothing: " + Said(run));
+        run.cutscene = true;
+        clock.To(70.3);
+        Check(run.held && run.raises == 3 && run.console.rate[0] == 1785000000u, name + "raised for the in-engine cutscene: " + Said(run));
+        clock.To(109.99);
+        Check(run.held && run.raises == 3, name + "held through the in-engine cutscene");
+        run.cutscene = false;
+        clock.To(110.3);
+        Check(run.held, name + "the in-engine cutscene: not given back inside the quiet");
+        clock.To(111.0);
+        Check(!run.held && run.console.CpuOwn(), name + "given back when the in-engine cutscene ended: " + Said(run));
         clock.To(120.0);
-        Check(run.raises == 2 && !run.held, name + "play itself raises nothing: " + Said(run));
+        Check(run.raises == 3 && !run.held, name + "play itself raises nothing: " + Said(run));
 
         // 120.0 s: a cutscene takes the screen: the world's last frame, a movie
         // with sound.
@@ -295,15 +315,17 @@ namespace
         run.Exit();
         Check(run.console.Own(), name + "the console's own at exit");
 
-        Check(run.changes.size() == 6, name + "six changes in all: " + Said(run));
-        if (run.changes.size() == 6)
+        Check(run.changes.size() == 8, name + "eight changes in all: " + Said(run));
+        if (run.changes.size() == 8)
         {
             Check(At(run.changes[0], 0.0, 0.05, true, "the start-up"), name + "first: the start-up: " + Said(run));
             Check(At(run.changes[1], 38.4, 0.2, false, "the menu is up"), name + "second: the menu: " + Said(run));
             Check(At(run.changes[2], 47.574, 0.2, true, "the loading screen"), name + "third: the loading screen: " + Said(run));
             Check(At(run.changes[3], 66.1, 0.4, false, "the movie ended"), name + "fourth: the title card ended: " + Said(run));
-            Check(At(run.changes[4], 120.05, 0.2, true, "a movie"), name + "fifth: a movie: " + Said(run));
-            Check(At(run.changes[5], 150.5, 0.3, false, "the movie ended"), name + "sixth: the movie ended: " + Said(run));
+            Check(At(run.changes[4], 70.0, 0.2, true, "an in-engine cutscene"), name + "fifth: an in-engine cutscene: " + Said(run));
+            Check(At(run.changes[5], 110.5, 0.3, false, "the cutscene ended"), name + "sixth: the cutscene ended: " + Said(run));
+            Check(At(run.changes[6], 120.05, 0.2, true, "a movie"), name + "seventh: a movie: " + Said(run));
+            Check(At(run.changes[7], 150.5, 0.3, false, "the movie ended"), name + "eighth: the movie ended: " + Said(run));
         }
 
         // Only the CPU was ever set, at Nintendo's highest and no higher, never
@@ -313,7 +335,7 @@ namespace
                   loadboost::RateHz() < clocks::kRows[clocks::kCpu].overclockHz,
               name + "MW2_CLOCKS=max's rate, under the overclock's");
         Check(loadboost::kModule == clocks::kCpu, name + "the CPU is the clock it takes");
-        Check(run.console.sets[0] == 6, name + "six sets of the CPU, one a change");
+        Check(run.console.sets[0] == 8, name + "eight sets of the CPU, one a change");
     }
 
     void TheGiveBackIsWithinASecond()
@@ -750,6 +772,209 @@ namespace
         for (int frame = 1; frame < 30; frame++) run.Frame(5000 + frame * 17, true);
         Check(run.Playing(5000 + 29 * 17), "and thirty more are");
     }
+
+    void AnInEngineCutscene()
+    {
+        // Play with no word from the title, ten minutes of it: nothing.
+        {
+            Run run;
+            Clock clock(run, 16);
+            clock.WorldOn(true);
+            clock.To(600.0);
+            Check(run.raises == 1 && !run.held, "ten minutes of play, no cutscene said: only the start-up's raise: " + Said(run));
+        }
+        // Each length: raised as the title says it, given back within a second
+        // of the title saying play, and for that reason.
+        for (const double length : { 2.5, 47.0, 200.0 })
+        {
+            Run run;
+            Clock clock(run, 100);
+            clock.WorldOn(true);
+            clock.To(70.0);
+            run.cutscene = true;
+            clock.To(70.2);
+            const std::string name = "an in-engine cutscene of " + std::to_string(length) + " s: ";
+            Check(run.held && run.changes.back().why == "an in-engine cutscene", name + "raised within 0.2 s, and said so: " + Said(run));
+            clock.To(70.0 + length);
+            Check(run.held, name + "held to its end");
+            run.cutscene = false;
+            const int64_t ended = clock.now;
+            clock.To(70.0 + length + 3.0);
+            Check(!run.held && !run.changes.back().raise && run.changes.back().ms - ended < 1000 &&
+                      run.changes.back().why == "the cutscene ended",
+                  name + "given back within a second of its end, because it ended: " + Said(run));
+            clock.To(70.0 + length + 120.0);
+            Check(run.raises == 2 && !run.held, name + "the play after it raises nothing: " + Said(run));
+        }
+        // A word the title never takes back (a level whose script leaves it
+        // set): 240 s, then the console's own for as long as it stays; raised
+        // again only for a cutscene said after it was taken back.
+        {
+            Run run;
+            Clock clock(run, 16);
+            clock.WorldOn(true);
+            clock.To(70.0);
+            run.cutscene = true;
+            clock.To(309.9);
+            Check(run.held, "a cutscene that does not end: still held at 239.9 s");
+            clock.To(311.0);
+            Check(!run.held && run.changes.back().why == "it took too long" &&
+                      run.changes.back().ms - Ms(70.0) >= loadboost::kCutsceneMaxMs &&
+                      run.changes.back().ms - Ms(70.0) < loadboost::kCutsceneMaxMs + 1000,
+                  "a cutscene that does not end: given back at 240 s: " + Said(run));
+            clock.To(900.0);
+            Check(run.raises == 2 && !run.held, "the word still set, ten minutes on: no raise again: " + Said(run));
+            run.cutscene = false;
+            clock.To(905.0);
+            Check(run.raises == 2 && !run.held, "the word taken back: nothing");
+            run.cutscene = true;
+            clock.To(906.0);
+            Check(run.raises == 3 && run.held, "the next cutscene: raised: " + Said(run));
+        }
+        // The word taken back for 300 ms between two shots: one raise. A gap
+        // of two seconds: two.
+        {
+            Run run;
+            Clock clock(run, 16);
+            clock.WorldOn(true);
+            clock.To(70.0);
+            run.cutscene = true;
+            clock.To(80.0);
+            run.cutscene = false;
+            clock.To(80.3);
+            run.cutscene = true;
+            clock.To(90.0);
+            run.cutscene = false;
+            clock.To(92.0);
+            Check(run.raises == 2 && run.changes.size() == 4, "a 300 ms gap in a cutscene: one raise, one give-back: " + Said(run));
+            run.cutscene = true;
+            clock.To(95.0);
+            run.cutscene = false;
+            clock.To(98.0);
+            Check(run.raises == 3 && run.changes.size() == 6, "a cutscene two seconds after another: its own raise: " + Said(run));
+        }
+        // A cutscene of a third of a second is held two seconds, no longer.
+        {
+            Run run;
+            Clock clock(run, 16);
+            clock.WorldOn(true);
+            clock.To(70.0);
+            run.cutscene = true;
+            clock.To(70.3);
+            run.cutscene = false;
+            clock.To(75.0);
+            const int64_t held = run.changes.size() == 4 ? run.changes[3].ms - run.changes[2].ms : -1;
+            Check(held >= loadboost::kMinHoldMs && held < loadboost::kMinHoldMs + 40,
+                  "a short cutscene: held two seconds, no longer: " + std::to_string(held) + " ms");
+        }
+        // A level that begins in a cutscene: the load's raise goes on through
+        // it, one raise, and ends with the cutscene. A movie inside a cutscene
+        // is the same raise too.
+        {
+            Run run;
+            Clock clock(run, 16);
+            run.menuMovies++;
+            clock.To(40.0);
+            run.LevelLoads();
+            clock.To(50.0);
+            run.cutscene = true;       // the script's first lines, the world not yet drawn
+            clock.To(52.0);
+            clock.WorldOn(true);
+            clock.To(60.0);
+            Check(run.held && run.raises == 1 && run.changes.size() == 1,
+                  "a level that begins in a cutscene: the load's raise goes on: " + Said(run));
+            run.MovieOpens(Kind::Sound);
+            clock.To(70.0);
+            run.MovieCloses(Kind::Sound);
+            clock.To(100.0);
+            Check(run.held && run.raises == 1 && run.changes.size() == 1, "a movie inside the cutscene: the same raise: " + Said(run));
+            run.cutscene = false;
+            clock.To(101.0);
+            Check(!run.held && run.raises == 1 && run.changes.size() == 2 && run.changes.back().why == "the cutscene ended",
+                  "a level that begins in a cutscene: given back when the cutscene ended: " + Said(run));
+        }
+        // The word left set where no world is drawn (the player quit to the
+        // menus in a cutscene): no cutscene, nothing raised; and once it has
+        // stood 240 s it is not raised for when a world is drawn under it.
+        {
+            Run run;
+            Clock clock(run, 16);
+            run.menuMovies++;
+            clock.To(10.0);
+            run.cutscene = true;
+            clock.To(100.0);
+            Check(run.raises == 0 && run.changes.empty(), "the word set in the menus, no world drawn: nothing raised: " + Said(run));
+            clock.WorldOn(true);
+            clock.To(105.0);
+            Check(run.raises == 1 && run.held, "the word set and the world drawn again: raised: " + Said(run));
+            clock.WorldOn(false);
+            clock.To(107.0);
+            Check(!run.held && run.changes.back().why == "the cutscene ended", "the world no longer drawn: given back: " + Said(run));
+            clock.To(260.0);
+            clock.WorldOn(true);
+            clock.To(300.0);
+            Check(run.raises == 1 && !run.held, "a word that has stood 240 s: not raised for under a new world: " + Said(run));
+        }
+        // The HOME menu over a cutscene: the console's own, and raised again
+        // when the game is back in front and the cutscene still on.
+        {
+            Run run;
+            Clock clock(run, 16);
+            clock.WorldOn(true);
+            clock.To(70.0);
+            run.cutscene = true;
+            clock.To(75.0);
+            run.inFocus = false;
+            clock.To(76.0);
+            Check(!run.held && run.changes.back().why == "the game is not in front", "HOME over a cutscene: given back: " + Said(run));
+            run.inFocus = true;
+            clock.To(77.0);
+            Check(run.held && run.changes.back().why == "an in-engine cutscene", "back in front, the cutscene still on: raised: " + Said(run));
+        }
+        // The boost off, or the player's own clocks: a cutscene touches nothing.
+        {
+            Run run;
+            run.enabled = loadboost::Enabled(clocks::Parse(nullptr), "0");
+            Clock clock(run, 16);
+            clock.WorldOn(true);
+            run.cutscene = true;
+            clock.To(60.0);
+            Check(run.console.Sets() == 0 && run.changes.empty(), "MW2_LOAD_BOOST=0, a cutscene: no clock touched, no line");
+        }
+        // The player's CPU override in Horizon-OC: asked once for a cutscene,
+        // not every pass, and again for the next.
+        {
+            Run run;
+            Clock clock(run, 16);
+            clock.WorldOn(true);
+            clock.To(70.0);
+            run.refuse = true;
+            const uint32_t before = run.attempts;
+            run.cutscene = true;
+            clock.To(100.0);
+            Check(run.attempts == before + 1 && !run.held, "the player's override, a cutscene: asked once: " + std::to_string(run.attempts - before));
+            run.cutscene = false;
+            clock.To(105.0);
+            run.cutscene = true;
+            clock.To(110.0);
+            Check(run.attempts == before + 2 && !run.held, "the player's override, the next cutscene: asked once more");
+        }
+        Check(loadboost::kCutsceneMaxMs == 240'000, "an in-engine cutscene's cap is 240 s");
+        Check(std::string(loadboost::RaisedFor(Reason::Cutscene)) == "an in-engine cutscene" &&
+                  std::string(loadboost::GivenBackFor(Ended::CutsceneEnded)) == "the cutscene ended",
+              "the log's words for a cutscene");
+        // The title's word is found by its name, whatever the case, and by
+        // nothing that only begins or ends like it.
+        Check(loadboost::SameName("ammoCounterHide", loadboost::kCutsceneDvar) &&
+                  loadboost::SameName("ammocounterhide", loadboost::kCutsceneDvar) &&
+                  loadboost::SameName("AMMOCOUNTERHIDE", loadboost::kCutsceneDvar),
+              "the cutscene's dvar is found by its name in any case");
+        Check(!loadboost::SameName("ammoCounterHideX", loadboost::kCutsceneDvar) &&
+                  !loadboost::SameName("ammoCounter", loadboost::kCutsceneDvar) &&
+                  !loadboost::SameName("actionSlotsHide", loadboost::kCutsceneDvar) &&
+                  !loadboost::SameName("", loadboost::kCutsceneDvar) && !loadboost::SameName(nullptr, loadboost::kCutsceneDvar),
+              "and no other name is it");
+    }
 }
 
 int main()
@@ -769,6 +994,7 @@ int main()
     TheStartUpEnds();
     WhatAMovieIs();
     PlayAsTheRendererCountsIt();
+    AnInEngineCutscene();
     std::printf("load boost: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

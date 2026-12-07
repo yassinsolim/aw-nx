@@ -1,6 +1,7 @@
 // The temporary CPU boost's side of the runtime (load_boost.h): what the
-// title's files and the renderer say, gathered into the signals the rules
-// read, and the poll that carries a decision out.
+// title's files, the renderer and, in the campaign, the title's own cutscene
+// dvar say, gathered into the signals the rules read, and the poll that
+// carries a decision out.
 //
 // On the Switch the poll is the presenter's, once a pass of its loop
 // (horizon::Pump, through KeepClocks: its clock code is that thread's); the
@@ -13,6 +14,13 @@
 #include "platform.h"
 #if defined(MW2_SWITCH)
 #include "switch/horizon.h"
+#endif
+#if defined(AW_TITLE)
+// The campaign's word for an in-engine cutscene is one of the title's dvars,
+// kept as the title registers it (the hook at the foot of this file).
+#include <ppc_recomp_shared.h>
+#include "title.h"
+#include "guest.h"
 #endif
 
 #include <atomic>
@@ -32,6 +40,29 @@ namespace
     std::atomic<bool> g_stopped{ false };
     uint32_t g_raises = 0;
     int64_t g_raisedAt = 0, g_heldMs = 0;
+
+    // The dvar that says an in-engine cutscene has the view (load_boost.h's
+    // kCutsceneDvar), once the title has registered it; 0 until then, and in
+    // an executable whose registrations are not hooked.
+    std::atomic<uint32_t> g_cutsceneDvar{ 0 };
+
+    bool CutsceneSaid()
+    {
+#if defined(T_Dvar_Register)
+        const uint32_t dvar = g_cutsceneDvar.load(std::memory_order_acquire);
+        if (!dvar) return false;
+        static bool found = false;   // the poll's thread only
+        if (!found)
+        {
+            found = true;
+            LOGI("clocks: the load boost reads the title's %s: 1 over a world that is drawn is an in-engine cutscene",
+                 loadboost::kCutsceneDvar);
+        }
+        return *GuestPtr<uint8_t>(dvar + T_DVAR_TYPE) == T_DVAR_BOOL && *GuestPtr<uint8_t>(dvar + T_DVAR_VALUE) != 0;
+#else
+        return false;
+#endif
+    }
 
     int64_t NowMs()
     {
@@ -112,6 +143,7 @@ void loadboost::Poll()
         signals.playing = g_world.Playing(signals.now);
     }
     signals.movie = g_soundMovies.load(std::memory_order_relaxed) > 0;
+    signals.cutscene = CutsceneSaid();
     signals.levelLoads = g_levelLoads.load(std::memory_order_relaxed);
     signals.menuMovies = g_menuMovies.load(std::memory_order_relaxed);
 
@@ -158,3 +190,17 @@ void loadboost::BeginTrace()
     }, nullptr, 64 * 1024, "load boost");
 #endif
 }
+
+#if defined(T_Dvar_Register)
+// The title registers a dvar (every registration goes through this routine):
+// the one that is the cutscene's word is kept as it goes by.
+GUEST_HOOK(T_Dvar_Register)
+{
+    const uint32_t name = ctx.r3.u32;
+    GUEST_ORIG(T_Dvar_Register)(ctx, base);
+    const uint32_t dvar = ctx.r3.u32;
+    if (!name || !dvar) return;
+    if (loadboost::SameName(GuestPtr<const char>(name), loadboost::kCutsceneDvar))
+        g_cutsceneDvar.store(dvar, std::memory_order_release);
+}
+#endif

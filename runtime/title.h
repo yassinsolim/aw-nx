@@ -717,6 +717,21 @@
 #define T_DATA_CgFovDvar          0x828FD160u
 #define T_DVAR_REAL               12u
 
+// ---- the load boost's in-engine cutscene (load_boost.cpp) ----
+// The one routine every dvar's registration goes through, (name r3, type r4,
+// flags r5, ...) -> the dvar: find by name, then make or merge; the
+// campaign's typed routines (a bool's sub_8249FAA0, an int's sub_8249FAE8, a
+// float's sub_8249FB28) call it. A dvar has its name's pointer at +0, its
+// type's byte at +8 (0 a bool) and its current value at +12 (a bool's is one
+// byte). The level scripts' SetSavedDvar writes the same dvar, so the pointer
+// kept at its registration is where its value is read. The same routine is
+// sub_823846C8 in the disc's multiplayer and sub_82366E48 in title update
+// 17's, which are not hooked: the multiplayer has no scripted scenes.
+#define T_Dvar_Register        8249FA18
+#define T_DVAR_TYPE               8u
+#define T_DVAR_BOOL               0u
+#define T_DVAR_VALUE              12u
+
 // Not derived for this title: the code that reads each of these checks for zero.
 #define T_DATA_DeviceTable        0u
 #define T_DATA_ClientStates       0u

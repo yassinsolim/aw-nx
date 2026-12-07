@@ -20,9 +20,10 @@
 // MHz, and the console's own comes back when it is over. Play itself stays at
 // the console's own clocks.
 //
-// What counts, from what the runtime already knows (nothing here is a hook
-// into the title, so it is the same in the campaign, the disc's multiplayer
-// and title update 17's):
+// What counts, from what the runtime already knows (the first three are no
+// hook into the title, so they are the same in the campaign, the disc's
+// multiplayer and title update 17's; the fourth reads one of the title's own
+// settings and is the campaign's):
 //   * the start-up: from the process's start until the title's first menu (a
 //     silent menu movie opening, the front end's background), its first level
 //     load or its first play, whichever comes first;
@@ -35,6 +36,12 @@
 //     within a second of the mixer being on time again in most of 40 launches).
 //     Not the front end's idle trailer (attract.bik), which only a player left
 //     at the title screen sees, and not an intel log (16x16).
+//   * an in-engine cutscene: the title's own word that a scripted scene has
+//     the view (load_boost.cpp says which word and where it is read), for as
+//     long as it says so and kCutsceneMaxMs at most. The drop pod of the
+//     campaign's first level is one: the world is drawn, no movie is open,
+//     and on the console the mixer was late through it at the console's own
+//     clocks (about 125-142 s and 155-202 s of a launch).
 // Bink's own header says what a movie is: the 44 bytes the title reads first.
 //
 // The player's own choice wins: with MW2_CLOCKS=max or oc nothing here runs,
@@ -61,6 +68,28 @@ namespace loadboost
     inline bool Enabled(clocks::Choice choice, const char* setting)
     {
         return choice == clocks::Choice::Console && On(setting);
+    }
+
+    // ---- what an in-engine cutscene is ------------------------------------
+
+    // The title's own word for it, in the campaign: the dvar its level
+    // scripts set while a scripted scene has the view and the player has no
+    // weapon to show a count for, and clear when play begins (a bool: the HUD's
+    // ammunition counter hidden). load_boost.cpp keeps the dvar as the title
+    // registers it and reads its value at each pass.
+    inline constexpr char kCutsceneDvar[] = "ammoCounterHide";
+
+    // A dvar's name is found whatever its case, as the title finds it.
+    inline bool SameName(const char* a, const char* b)
+    {
+        if (!a || !b) return false;
+        for (;; a++, b++)
+        {
+            const char x = *a >= 'A' && *a <= 'Z' ? char(*a + 32) : *a;
+            const char y = *b >= 'A' && *b <= 'Z' ? char(*b + 32) : *b;
+            if (x != y) return false;
+            if (!x) return true;
+        }
     }
 
     // The one clock it takes, and the rate: MW2_CLOCKS=max's, whatever
@@ -160,10 +189,15 @@ namespace loadboost
     // title leaves open after its last frame, or one a stalled game never
     // finishes -- is held this long at most (the console's own card: 22 s).
     inline constexpr int64_t kOverWorldMaxMs = 40'000;
+    // An in-engine cutscene: as long as the title says one is on, and this
+    // long at most (the campaign's longest scenes are two to three minutes; a
+    // level whose script leaves the word set is play, and is not raised for
+    // past this).
+    inline constexpr int64_t kCutsceneMaxMs = 240'000;
 
-    enum class Reason : uint8_t { None, Start, Loading, Movie };
+    enum class Reason : uint8_t { None, Start, Loading, Movie, Cutscene };
     enum class Change : uint8_t { None, Raise, GiveBack };
-    enum class Ended : uint8_t { PlayBegan, MenuUp, MovieEnded, TookTooLong, OutOfFocus };
+    enum class Ended : uint8_t { PlayBegan, MenuUp, MovieEnded, TookTooLong, OutOfFocus, CutsceneEnded };
 
     // The words of the log: "clocks: raised for the loading screen", "clocks:
     // given back, play began".
@@ -174,6 +208,7 @@ namespace loadboost
             case Reason::Start: return "the start-up";
             case Reason::Loading: return "the loading screen";
             case Reason::Movie: return "a movie";
+            case Reason::Cutscene: return "an in-engine cutscene";
             default: return "nothing";
         }
     }
@@ -184,6 +219,7 @@ namespace loadboost
             case Ended::PlayBegan: return "play began";
             case Ended::MenuUp: return "the menu is up";
             case Ended::MovieEnded: return "the movie ended";
+            case Ended::CutsceneEnded: return "the cutscene ended";
             case Ended::TookTooLong: return "it took too long";
             default: return "the game is not in front";
         }
@@ -198,6 +234,7 @@ namespace loadboost
         bool inFocus = true;       // the game is in front (not behind the HOME menu)
         bool playing = false;      // WorldRun::Playing
         bool movie = false;        // a movie with a picture and a sound track is open
+        bool cutscene = false;     // the title says an in-engine cutscene has the view
         uint32_t levelLoads = 0;   // level loading screens opened so far
         uint32_t menuMovies = 0;   // silent movies opened so far
     };
@@ -245,6 +282,28 @@ namespace loadboost
             if (movieNow_ && !movie && !movieIgnored_) ended_ = Ended::MovieEnded;
             movieNow_ = movie;
 
+            // An in-engine cutscene: the title's word for it over a world
+            // that is drawn (the word left set in a menu is no cutscene),
+            // kCutsceneMaxMs at most from when it was first said; a word that
+            // stays is not counted again until it has been taken back.
+            if (!s.cutscene)
+            {
+                cutsceneAt_ = -1;
+                cutsceneIgnored_ = false;
+            }
+            else
+            {
+                if (cutsceneAt_ < 0) cutsceneAt_ = s.now;
+                if (!cutsceneIgnored_ && s.now - cutsceneAt_ >= kCutsceneMaxMs)
+                {
+                    cutsceneIgnored_ = true;
+                    if (cutsceneNow_) ended_ = Ended::TookTooLong;
+                }
+            }
+            const bool cutscene = s.cutscene && s.playing && !cutsceneIgnored_;
+            if (cutsceneNow_ && !cutscene && !cutsceneIgnored_) ended_ = Ended::CutsceneEnded;
+            cutsceneNow_ = cutscene;
+
             if (s.levelLoads != loads_)
             {
                 loads_ = s.levelLoads;
@@ -270,7 +329,7 @@ namespace loadboost
             if (loading_ && s.now - loadAt_ >= kLoadMaxMs) { loading_ = false; ended_ = Ended::TookTooLong; }
 
             const Reason reason = start_ ? Reason::Start : loading_ ? Reason::Loading
-                                : movieNow_ ? Reason::Movie : Reason::None;
+                                : movieNow_ ? Reason::Movie : cutsceneNow_ ? Reason::Cutscene : Reason::None;
             // A raise that could not be carried out is not tried again until
             // what asked for it is over.
             if (reason == Reason::None) refused_ = false;
@@ -319,6 +378,8 @@ namespace loadboost
         uint32_t loads_ = 0, menus_ = 0;
         bool movieNow_ = false, movieIgnored_ = false;
         int64_t movieAt_ = -1, overAt_ = -1;
+        bool cutsceneNow_ = false, cutsceneIgnored_ = false;
+        int64_t cutsceneAt_ = -1;
         bool held_ = false, refused_ = false;
         int64_t raisedAt_ = 0, quietFrom_ = -1;
         Ended ended_ = Ended::PlayBegan;
