@@ -685,6 +685,18 @@
 #define T_Bink_DoFrameAsync       82714718   // (bink, first thread, second thread)
 #define T_Bink_DoFrameAsyncWait   82714570   // (bink, microseconds): nonzero once decoded
 #define T_Bink_NextFrame          82713AF0
+// The renderer's frame begins (film_pace.cpp, MW2_FILM_PACE): it sleeps a
+// millisecond at a time while the frames begun (849907B0) are more than two
+// ahead of the frames swapped (849907AC, which the swap callback sub_825ABC20
+// counts), then counts one more begun and hands the number to the backend
+// (+6364 of the structure at 84A01534), where the cinematic's draw
+// (sub_8258ACA0) records it beside the movie frame buffer it shows. The
+// cinematic's update decodes into that buffer again only once the frames
+// swapped have reached the record. Its callers are the three frame starts
+// (sub_825ACCF0, sub_825C3130, sub_825E4690).
+#define T_R_BeginFrame            825AC2E8
+#define T_DATA_FramesSwapped      0x849907ACu
+#define T_DATA_FramesBegun        0x849907B0u
 
 // the kernel's data imports, as the multiplayer's
 #define T_DATA_TimeStampBundlePtr 0x82000874u   // the KeTimeStampBundle import record
@@ -716,6 +728,28 @@
 #define T_FX_PlayOnTag         822F4A80
 #define T_DATA_CgFovDvar          0x828FD160u
 #define T_DVAR_REAL               12u
+
+// ---- the load boost's in-engine cutscene (load_boost.cpp) ----
+// The one routine every dvar's registration goes through, (name r3, type r4,
+// flags r5, ...) -> the dvar: find by name, then make or merge; the
+// campaign's typed routines (a bool's sub_8249FAA0, an int's sub_8249FAE8, a
+// float's sub_8249FB28) call it. A dvar has its name's pointer at +0, its
+// type's byte at +8 (0 a bool) and its current value at +12 (a bool's is one
+// byte). The level scripts' SetSavedDvar writes the same dvar, so the pointer
+// kept at its registration is where its value is read. The same routine is
+// sub_823846C8 in the disc's multiplayer and sub_82366E48 in title update
+// 17's, which are not hooked: the multiplayer has no scripted scenes.
+#define T_Dvar_Register        8249FA18
+#define T_DVAR_TYPE               8u
+#define T_DVAR_BOOL               0u
+#define T_DVAR_VALUE              12u
+// And its word for a pause, cl_paused (its name at 82012F00): registered as
+// an integer (sub_8249FAE8, type 5, 0 to 2) by sub_82418030 through the
+// routine above, its value an integer at +12. The pause routines write it
+// (sub_8246D6D0 and sub_8246DBA0 the value of sub_82247C00, 1 unless a flag of
+// the session's is set, as a pause begins, and 0 as it ends) and the client
+// reads it through the pointer it keeps.
+#define T_DVAR_INT                5u
 
 // Not derived for this title: the code that reads each of these checks for zero.
 #define T_DATA_DeviceTable        0u

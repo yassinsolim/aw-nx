@@ -5,9 +5,13 @@
 #include "kernel.h"
 #include "objects.h"
 #include "../guest.h"
+#include "../env.h"
 #include "../log.h"
 #include "../crash.h"
 #include "../diagnostics.h"
+#ifdef MW2_SWITCH
+#include "../switch/horizon.h"
+#endif
 #include <atomic>
 #include <cstdio>
 #include <mutex>
@@ -296,6 +300,9 @@ PPC_FUNC(__imp__NtWaitForMultipleObjectsEx)
 
 PPC_FUNC(__imp__KeSetEvent)
 {
+#ifdef MW2_SWITCH
+    const horizon::MixerStep step(horizon::MixerStepId::kSetEvent);
+#endif
     // (Event, Increment, Wait): returns the previous state.
     auto event = ObjectAtAs<Event>(ctx.r3.u32);
     ctx.r3.u64 = event && event->Set(crash::CurrentThreadName(), uint32_t(ctx.lr)) ? 1 : 0;
@@ -327,6 +334,9 @@ PPC_FUNC(__imp__KeWaitForSingleObject)
 // either "done" or "stop", so the wait type and the index returned both matter.
 PPC_FUNC(__imp__KeWaitForMultipleObjects)
 {
+#ifdef MW2_SWITCH
+    const horizon::MixerStep step(horizon::MixerStepId::kWaitObjects);
+#endif
     const uint32_t count = ctx.r3.u32;
     auto* objects = GuestPtr<be32>(ctx.r4.u32);
     if (ctx.r8.u32 && kernel::DeliverUserApcs(ctx)) { ctx.r3.u64 = X_STATUS_USER_APC; return; }
@@ -435,12 +445,40 @@ PPC_FUNC(__imp__ObReferenceObjectByHandle)
     // (Handle, ObjectType, Object*): the object's dispatcher header, which the
     // Ke* calls take. The title references each thread it creates this way to
     // set its priority and start it.
+    //
+    // The title's GetCurrentThread() is (HANDLE)-2, NT's own name for the
+    // calling thread (-1 is the process's), and Bink asks it for the priority
+    // of the thread that opens a film, to set its own threads' relative to it.
+    // Unanswered, GetThreadPriority says 0x7FFFFFFF (its error) and Bink's
+    // sums come out as the extremes: its film decoders ("BinkAsy2", "BinkAsy5")
+    // at time critical, the sound's own priority on Horizon, where on the cores
+    // they share with the audio mixer the mixer started its frames 8 to 12 ms
+    // late while a film played (Induction's loading screen and title card);
+    // "Bink Snd" and "Bink IO", the threads that carry a film's sound and read
+    // its file, at the lowest priority the game has, under the loader. So -2
+    // is answered as the calling thread: every title call that names its own
+    // thread by it takes effect, and the film's threads sit one step above the
+    // title's others, under the runtime's. MW2_SELF_HANDLE=0 leaves it
+    // unanswered, as before. Said once either way, the first time it is asked.
+    //
+    // -1, the process's, has always been answered here as the calling thread
+    // (the two were taken for each other), and still is.
+    static const bool selfHandle = [] {
+        const char* asked = env::Text("MW2_SELF_HANDLE");
+        return !(asked && asked[0] == '0' && !asked[1]);
+    }();
     auto* out = GuestPtr<be32>(ctx.r5.u32);
     uint32_t header = 0;
-    if (ctx.r3.u32 == kCurrentThreadHandle)
+    const bool self = ctx.r3.u32 == kCurrentThreadHandle;
+    if (ctx.r3.u32 == kCurrentProcessHandle || (selfHandle && self))
         header = *GuestPtr<be32>(ctx.r13.u32 + 256);   // KPCR.CurrentThread
     else
         header = HeaderOf(LookupHandle(ctx.r3.u32));
+    static std::atomic<bool> s_said{ false };
+    if (self && !s_said.exchange(true, std::memory_order_relaxed))
+        LOGI("kernel: the title names its own thread by (HANDLE)-2 (from %08X): %s", uint32_t(ctx.lr),
+             selfHandle ? "answered as the calling thread (MW2_SELF_HANDLE=0 leaves it unanswered)"
+                        : "not answered (MW2_SELF_HANDLE=0)");
     if (out) *out = header;
     ctx.r3.u64 = header ? X_STATUS_SUCCESS : X_STATUS_INVALID_HANDLE;
 }

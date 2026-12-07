@@ -5,6 +5,179 @@ port's changes, which this fork shares its runtime with, are in
 [docs/CHANGELOG-android.md](docs/CHANGELOG-android.md) and in
 [aw-recomp](https://github.com/yassinsolim/aw-recomp/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+- **The second mission's loading film no longer breaks up: no thread waits
+  for the SD card to write a line of the log (`MW2_LOG_QUEUE`, on).** The
+  audio mixer's callbacks of 50 to 515 ms in Atlas's loading film were not
+  ready and not run, as the line said: `MW2_MIXER_TRACE=1` (diagnostics),
+  which times every host step inside the callback and pauses the mixer every
+  2 ms to see where it sits, found 77 of its 79 callbacks of 20 ms or more
+  (12.9 s of the 13.0) in one step, a log line -- the movie trace's line for
+  every sixteenth frame, written from inside the callback -- asleep in
+  `svcArbitrateLock` for stderr's lock (`mutexLock` < `rmutexLock` <
+  `_vfprintf_r` < `mw2log::Write`), in 3788 of 3857 samples held by the log's
+  own writer, which sat in the file system's `fsdev_write` under `fflush`: the
+  log's lines gathered in 64 KB of stdio's buffer, written to the card twice a
+  second with stderr's lock held, and a write of 2 to 19 KB took 200 to 600 ms
+  while the level loaded. Every thread that logged a line meanwhile waited
+  that long: the film's own thread (its steps), the level's loader (its slow
+  reads). Now stderr is a device whose write copies the line
+  into 1 MB of memory (`runtime/log_queue.h`) and returns, and a thread of the
+  log's writes it to the card through a file of its own; a line that finds the
+  memory full is left out and counted in its place, and at a fault and on
+  every way out the rest goes to the card at once (`horizon::LogDirect`).
+  `MW2_LOG_QUEUE=0` is the old way. On the console, Atlas from its load with
+  the measuring keys (`MW2_LOG_ALL`, `MW2_MIXER_LOG`, `MW2_TRACE_MOVIES`), two
+  launches an arm (one of each traced): the loading film broke 0.02 and 0.02
+  times a second against 2.01 and 2.15 the old way, its mixer frames late 0
+  and 42 against 1,085 and 1,011, the film stepped 29.3 and 29.2 frames a
+  second with 0 and 1 stalls against 23.3 and 22.0 with 65 and 69, the load
+  took 61.8 and 65.9 s against 68.9 and 79.3, SoC and board at most 46 and
+  48 C in both; the traced launch had no callback of 20 ms or more, against
+  79. The `cores:` line no longer calls such time "ready and not run".
+  (`runtime/switch/log_switch.cpp`, `runtime/log_queue.h`,
+  `runtime/switch/mixer_trace.cpp`, `runtime/main.cpp`,
+  `runtime/switch/crash_switch.cpp`, `tests/log_queue_test.cpp`,
+  `docs/switches.md`.)
+
+- **The second mission's loading film: where its breaks come from, and two
+  switches (off).** Atlas's loading film (`recovery_load.bik`, read out of the
+  install disc's package on the SD card) broke up 2.1-2.3 times a second with
+  the film boost and 6.7-7.6 without. It is not the processor: with
+  `MW2_CORE_TRACE=1` the four cores were 43, 41, 27 and 53 % busy through the
+  load (the system's share of the fourth among them), no core was ever over
+  90 % in a second, and the game's threads together used 1.2 cores; Bink's
+  two decoders took 23 % of a core each at 13.5 ms a frame, as in Induction.
+  The level's load waits for the card (its loader, `Database`, reads 256 KB
+  at a time, one at a time, 2.9 MB a second), and the film stood still 55 to
+  80 times for 0.1 to 1 s: where its own 128 KB reads waited 100 to 180 ms
+  behind the level's, and where the audio mixer's callback, ready to run on
+  the first two cores, did not run for 50 to 515 ms (not on a core, not
+  waiting for the title's objects, its spin locks or its delays).
+  `MW2_FILM_READAHEAD=<MB>` reads a film with sound ahead of the title on a
+  thread of its own, 512 KB at a time, that many megabytes ahead: on the
+  console (one launch, 8 MB) 268 of the film's 273 reads came from memory,
+  the film stood still 55 times instead of 70-80 and its load took 64.7 s
+  against 72.5-79.5 with the boost, but the breaks stayed at 2.3 a second, so
+  it stays off. `MW2_CORE_TRACE=1` (diagnostics) writes a `cores:` line a
+  second: each core's busy share, the game's threads' shares, cores,
+  priorities, masks and file reads, the card's reads and the film's steps; and
+  a mixer callback over 20 ms with where its time went.
+  (`runtime/film_ahead.h`, `runtime/kernel/files.cpp`,
+  `runtime/switch/core_trace.cpp`, `tests/film_ahead_test.cpp`,
+  `docs/switches.md`.)
+
+- **The sound of the first loading screen and the mission's title card no
+  longer breaks off: while a movie with sound plays in the hand, the graphics
+  chip and the memory are raised too.** The game shows a movie one frame for
+  every two frames it draws, and Bink hands the movie's sound over with its
+  frames. At the console's own graphics clock (307.2 MHz in the hand)
+  Induction's loading screen draws 52 frames a second and its title card 30,
+  so the films played at 25 and 15 frames a second instead of 30 and their
+  sound broke off 6 and 12 to 13 times a second. Now, where the load boost
+  runs, the film boost raises the GPU to 921.6 MHz and the memory to 1600 MHz
+  (Nintendo's highest, `MW2_CLOCKS=max`'s) for as long as such a movie counts
+  for the load boost, and gives them back half a second after it ends: on the
+  console (two launches against two) the loading screen then drew 60 frames a
+  second, the films played at 28, and the breaks fell to 0.04-0.27 a second on
+  the loading screen and 0.08-0.15 on the title card; the chip peaked at 45-46
+  C against 42-44, the board at 47-48 against 45-47. The in-engine drop pod,
+  where no film with sound plays, and play itself are not raised for. Docked, the
+  console's own rates (768 and 1600 MHz) are left as they are, and docking
+  during a movie gives them back at once. An override the player holds in
+  Horizon-OC is left as it is, for each clock on its own, as the CPU's is
+  (the load boost's rule for `hoc-clk`'s lag now covers all three clocks).
+  `MW2_FILM_BOOST=0` turns it off. `MW2_FILM_PACE=1`, a test, begins the
+  title's frames with one frame fewer in flight while a movie plays, which
+  was to let a movie step at every frame: on the console it changed nothing.
+  (`runtime/load_boost.h`, `runtime/switch/system_switch.cpp`,
+  `runtime/film_pace.cpp`, `tests/load_boost_test.cpp`.)
+
+- **The load boost no longer leaves a level's load at the console's own
+  clocks when the load follows the menu at once.** On the console the boost
+  gave the CPU back as the start-up ended at the title's first menu, the
+  level's load began 70 ms later, and Horizon-OC's `hoc-clk`, which takes an
+  override at its next tick, still showed the boost's own 1785 MHz: the boost
+  took that for an override of the player's, left it alone, and the whole
+  load ran at 1020 MHz (37.4 s instead of 26.9). Now the player's override is
+  the one `hoc-clk` held before the boost raised anything, or one he has set
+  since; the boost's own rate shown before its give-back has landed is not
+  his. And the start-up's raise is held three seconds at the first menu
+  instead of half a second, so a level opened from the menu at once loads at
+  the start-up's raise instead of being handed back a moment before it.
+  (`runtime/load_boost.h`, `tests/load_boost_test.cpp`: the console's launch
+  replayed, and `hoc-clk`'s lag.)
+
+- **The sound while a film plays: the mixer is on time.** On Induction's
+  first loading screen and its title card the audio mixer started its frames
+  8 to 12 ms late: the title's `GetCurrentThread()` is `(HANDLE)-2`, which the
+  runtime did not answer, and with that Bink's sums put its film decoders at
+  time critical, the sound's own priority, on the cores the mixer runs on,
+  where Horizon lets the first of a priority keep its core. It is now
+  answered as the calling thread (`MW2_SELF_HANDLE=0` leaves it as it was):
+  in six launches of Induction with the load boost on, 1 to 7 frames of five
+  minutes were late and the mixer was never late for long, against 441 to
+  462 without it; the load took as long. Two more calls of the campaign's
+  name their own thread this way and now take effect (`docs/switches.md`).
+  While a film plays, its sound still has short silences, 6 a second on the
+  loading screen and 10 on the title card: they are not in the films (their
+  sound tracks have none) and not the threads' priorities
+  (`MW2_BINK_PRIORITY=1`, a test, puts the film's sound and file threads
+  above everything but the sound and leaves them as they are). The title
+  steps a film one frame for every two frames it draws, and Bink hands its
+  sound over at the film's pace; at the console's own graphics clock the
+  loading screen runs at 52 fps and the title card at 37, so the films play
+  at 26 and 18 frames a second instead of 30 and their sound runs short.
+  `MW2_MIXER_LOG=1|2` says the mixer's frames, where a late one's time went
+  and the gaps in the mix. `MW2_MIXER_PRIORITY` and `MW2_MIXER_CORE` were
+  tried and were no better or worse; `MW2_AUDIO_LOAD_CUSHION` and
+  `MW2_DISPATCH_INHERIT` are built and not yet tried on the console. The log
+  now says each priority a thread asks for, four at most a thread, where it
+  said the first 64 asks of a run.
+
+- **The sound on the first loading screen and in cutscenes: the CPU is raised
+  while they last, and play stays at the console's own clocks.** At the
+  console's own 1020 MHz, which 0.3.1 made the default, the mixer finished its
+  frames late over the campaign's first load: from 61 to 142 s of a launch of
+  Induction (the loading screen and the opening's first 38 s), in 0.3.0 and
+  0.3.1 alike at those clocks, and the sound broke up. 0.3.0 had run that load
+  at 1963.5 MHz. Now, while the game starts up (until its first menu), loads a
+  level (from the level's loading screen until play begins), plays a movie
+  with sound (a logo, a briefing, a cutscene, the mission's title card) or, in
+  the campaign, shows a cutscene that the engine draws itself (Induction's
+  drop pod, where the mixer was late too: the game's own word for a scripted
+  scene, its `ammoCounterHide`, for as long as it is set over a world that is
+  drawn, four minutes at most), the CPU alone is
+  raised to 1785 MHz, Nintendo's highest rate, through the code **Clocks:
+  Nintendo's highest** uses; it is never the graphics chip or the memory,
+  never Horizon-OC's overclock, and a CPU override you set in its overlay is
+  left as it is. It is held two seconds at least, and the console's own comes
+  back half a second after the loading screen, the movie or the cutscene is
+  over; in play
+  the CPU stays at 1020 MHz. A pause over a cutscene (the pause menu, or a
+  box of the game's that holds the level, such as the save-device box after
+  the drop pod, which held the raise for 111 s on the console) gives the CPU
+  back once it has lasted 3 s, by the game's own `cl_paused`, and the
+  cutscene is raised for again when the pause ends, under the same four
+  minutes from when it began. On the console (Induction with the player's
+  own keys, the pause menu held 30 s over the drop pod): the CPU was given
+  back 3.5 s into the pause, `power:` read 1020 MHz through it and 1785 MHz
+  again from the second the pod went on, and the save-device box after the
+  pod gave it back 3.5 s after it came up. What a player may notice: a warmer console while
+  they last and,
+  the aim of it, the sound whole where it broke up (neither run on a console
+  yet). The log has a line each way (`clocks: raised for the loading screen`,
+  `clocks: raised for an in-engine cutscene`, `clocks: given back, the
+  cutscene ended`, `clocks: given back, the game is paused`, `clocks: given
+  back, play began`). `MW2_LOAD_BOOST=0` in
+  `.env` turns it off; with **Clocks: Nintendo's highest** or **Overclock**
+  chosen it does nothing. The multiplayer has no scripted scenes and none is
+  looked for there. Written on a PC, where a run of Induction shows the raise
+  held from the loading screen through the drop pod and given back as play
+  begins; a console has not run it. (`runtime/load_boost.h`,
+  `docs/switches.md`.)
+
 ## 0.3.1
 
 Steadier: no "Lost connection to host" as the next match loads, no closing at a

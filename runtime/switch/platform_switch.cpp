@@ -3,6 +3,7 @@
 #include "../platform.h"
 #include "../log.h"
 #include "../heap_owner.h"
+#include "../mixer_timing.h"
 #include "horizon.h"
 #include <switch.h>
 #include <pthread.h>
@@ -59,14 +60,39 @@ namespace
     // texture readers: off the ring consumer's core.
     u32 PerformanceCores() { return AllCores() & ~0b100u; }
 
+    // MW2_MIXER_CORE=<n>: the audio mixer alone on core n, the sound's other
+    // threads kept off it (SoundCores); -1, unset: it runs where they do. Not
+    // the ring consumer's core, and not the last core the others would have.
+    s32 MixerCore()
+    {
+        static const s32 core = [] {
+            const char* text = std::getenv("MW2_MIXER_CORE");
+            const mixer_timing::Asked asked = mixer_timing::ParseCore(text, AllCores(), 0b100u);
+            if (asked.asked && !asked.valid)
+                LOGW("switch: MW2_MIXER_CORE=%s is not a core the mixer may have to itself (one of 0x%X, not the ring "
+                     "consumer's 2, one left for the sound's other threads): the mixer runs where they do",
+                     text, unsigned(PerformanceCores()));
+            return s32(asked.value);
+        }();
+        return core;
+    }
+
     // The sound's threads, raised above the ring consumer, kept off its core:
     // there a millisecond of theirs every 5.333 stopped the one stage every
-    // frame passes through. The ideal core has to be in the mask at every
-    // step (SetThreadAffinity).
+    // frame passes through; and off the mixer's, where it has one of its own.
+    u32 SoundCores()
+    {
+        const s32 mixer = MixerCore();
+        return mixer >= 0 ? PerformanceCores() & ~(1u << mixer) : PerformanceCores();
+    }
+
+    // The ideal core has to be in the mask at every step (SetThreadAffinity):
+    // the mask's first core.
     void KeepOffConsumerCore(Handle thread)
     {
+        const u32 cores = SoundCores();
         svcSetThreadCoreMask(thread, -1, AllCores());
-        svcSetThreadCoreMask(thread, 0, PerformanceCores());
+        svcSetThreadCoreMask(thread, s32(__builtin_ctz(cores)), cores);
     }
 
     // Priorities: 0 is the highest an application may have, 0x3F the lowest
@@ -101,6 +127,28 @@ namespace
     // XAudio2's thread waited behind the game's own and the mixer ran at 86%
     // of real time in the campaign.
     constexpr s32 kAudioPriority  = 0x2A;
+    // A film's sound and file threads (FilmThreadPriority): one step under
+    // the sound's, above the runtime's own threads and the film's decoders.
+    constexpr s32 kFilmPriority   = 0x2B;
+
+    // MW2_MIXER_PRIORITY=<n>: the audio mixer's own, above the sound's other
+    // threads where n is less than 0x2A. Horizon gives a core to a thread of
+    // the same priority only when the one on it waits, and moves a ready
+    // thread only to a core with nothing to run: at 0x2A the mixer waits out
+    // any thread of the sound's priority on the core it was last on, whatever
+    // the other cores run. 0x1C to 0x3B (hbloader's NPDM); unset, 0x2A.
+    s32 MixerPriority()
+    {
+        static const s32 priority = [] {
+            const char* text = std::getenv("MW2_MIXER_PRIORITY");
+            const mixer_timing::Asked asked = mixer_timing::ParsePriority(text, kAudioPriority);
+            if (asked.asked && !asked.valid)
+                LOGW("switch: MW2_MIXER_PRIORITY=%s is not a priority from 0x1C to 0x3B: the mixer runs at 0x%X", text,
+                     unsigned(kAudioPriority));
+            return s32(asked.value);
+        }();
+        return priority;
+    }
 }
 
 // Every thread libnx's pthread makes, std::thread's too, goes through here.
@@ -141,6 +189,24 @@ void horizon::RaiseAudioPriority()
          unsigned(kAudioPriority), R_SUCCEEDED(rc) ? "" : " -- refused");
 }
 
+void horizon::RaiseMixerPriority()
+{
+    const s32 priority = MixerPriority(), core = MixerCore();
+    const Result rc = svcSetThreadPriority(CUR_THREAD_HANDLE, priority);
+    u32 cores = SoundCores();
+    if (core >= 0)
+    {
+        cores = 1u << core;
+        svcSetThreadCoreMask(CUR_THREAD_HANDLE, -1, AllCores());
+        svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, cores);
+    }
+    else KeepOffConsumerCore(CUR_THREAD_HANDLE);
+    LOGI("switch: the audio mixer (%u) runs at priority 0x%X%s on cores 0x%X%s%s", platform::ThreadId(),
+         unsigned(priority), priority < kAudioPriority ? ", above the sound's other threads" : "", unsigned(cores),
+         core >= 0 ? ", the sound's other threads kept off it" : ", off the ring consumer's core",
+         R_SUCCEEDED(rc) ? "" : " -- refused");
+}
+
 uintptr_t platform::ThreadHandle() { return uintptr_t(threadGetCurHandle()); }
 
 // The console's increments, from IDLE's -16 to TIME_CRITICAL's +16 (the title
@@ -168,6 +234,19 @@ void platform::GuestThreadPriority(int increment, uintptr_t handle)
     const Handle thread = handle ? Handle(handle) : CUR_THREAD_HANDLE;
     svcSetThreadPriority(thread, priority);
     if (priority == kAudioPriority) KeepOffConsumerCore(thread);
+}
+
+// Bink asks for its film threads as the console's increments, relative to the
+// thread that opens the film (the title's "Cinematic", +1): the decoders
+// ("BinkAsy2", "BinkAsy5") at its +1, the file reader ("Bink IO") at +2, the
+// thread that hands the film's sound to XAudio2 ("Bink Snd") at +3, so that
+// on the console the sound and the reading preempt the decoding. Above,
+// every increment from +1 to +14 is one priority, 0x2D, the decoders' and the
+// Cinematic thread's too, and Horizon does not take a core from a thread for
+// another of its priority: "Bink Snd" waits for a decoder to finish its frame.
+void platform::FilmThreadPriority(uintptr_t handle)
+{
+    svcSetThreadPriority(handle ? Handle(handle) : CUR_THREAD_HANDLE, kFilmPriority);
 }
 
 // Three cores, or four where the process has the system's. The ring consumer,

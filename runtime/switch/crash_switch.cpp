@@ -430,10 +430,14 @@ extern "C" bool aw_nx_exception(uint32_t type, ThreadExceptionFrameA64* frame, c
         return true;
 
     // The process ends when this returns (exception_entry.S): the clocks are
-    // given back before the report, which reads memory that may fault again.
+    // given back before the report, which reads memory that may fault again,
+    // and the log's lines held in memory go to the card before the report's
+    // and with them (switch/log_switch.cpp).
     horizon::RestoreClocks();
+    horizon::LogDirect();
     Report(type, *frame, saved);
     crash::OnFault();
+    horizon::LogDirect();
     return false;
 }
 
@@ -442,6 +446,8 @@ void crash::Install()
     CrashFile();
     ExitFile();
     ProfileFile();
+    horizon::CoreTraceStart();
+    horizon::MixerTraceStart();
     if (const unsigned seconds = unsigned(diag::Number("MW2_WATCHDOG")))
     {
         LOGI("watchdog armed for %u seconds", seconds);
@@ -579,6 +585,7 @@ void crash::Install()
 void crash::RegisterThread(const char* name)
 {
     report::ThreadStarted(name);
+    horizon::CoreTraceThread(name);
     std::lock_guard g(g_threadsLock);
     t_name = g_names.emplace_back(name).c_str();
     g_handles.push_back({ t_name, threadGetCurHandle() });
@@ -594,7 +601,11 @@ void crash::RegisterThread(const char* name)
 }
 
 const char* crash::CurrentThreadName() { return t_name; }
-void crash::UnregisterThread() { report::ThreadEnded(); }
+void crash::UnregisterThread()
+{
+    horizon::CoreTraceThreadEnded();
+    report::ThreadEnded();
+}
 
 void crash::DumpAllThreads(const char* reason)
 {
@@ -614,6 +625,7 @@ extern "C" void aw_nx_report_exit(const char* how, int code)
     horizon::RestoreClocks();
     static std::atomic<bool> once{ false };
     if (once.exchange(true)) return;
+    horizon::LogDirect();
     std::fflush(stderr);
     g_report = std::fopen(ExitFile(), "w");
     Line("\n[E] ---- %s (%d) on thread \"%s\" ----\n", how, code, t_name ? t_name : "?");
@@ -648,6 +660,7 @@ extern "C" void aw_nx_report_exit(const char* how, int code)
         fp = record[0];
     }
     std::fflush(stderr);
+    horizon::LogDirect();
     if (g_report) { std::fclose(g_report); g_report = nullptr; }
 }
 

@@ -33,6 +33,13 @@ namespace platform
     // else of its priority is ready, so the title's audio threads asking to
     // run first matters as it does on the console; elsewhere unchanged.
     void GuestThreadPriority(int increment, uintptr_t handle);
+    // A film's sound and file threads (Bink's "Bink Snd" and "Bink IO", by the
+    // names the title gives them; kernel/threads.cpp, MW2_BINK_PRIORITY=1).
+    // Horizon only: above the film's decoders, which Bink asks to run one and
+    // two steps under them and which Horizon's mapping puts at their very
+    // priority, and above the runtime's own threads, under the sound's;
+    // elsewhere unchanged. `handle` as for GuestThreadPriority.
+    void FilmThreadPriority(uintptr_t handle);
     // The calling thread's handle for the above, or 0 where there is none.
     uintptr_t ThreadHandle();
 

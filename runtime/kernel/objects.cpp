@@ -18,7 +18,9 @@
 extern "C" {
 #include <switch/types.h>
 #include <switch/kernel/svc.h>
+#include <switch/kernel/mutex.h>
 }
+#include "../switch/horizon.h"
 #endif
 
 namespace kernel
@@ -53,6 +55,22 @@ namespace
     using Clock = std::chrono::steady_clock;
 
     DispatcherMutex g_dispatcher;
+
+    // Sleeps for the dispatcher lock and in waits (LockSleptNanoseconds).
+    thread_local uint64_t t_lockSleptNs = 0, t_waitSleptNs = 0, t_otherSleptNs = 0;
+    std::atomic<uint64_t> g_lockSleeps{ 0 }, g_lockSleptNs{ 0 };
+
+    [[maybe_unused]] uint64_t SinceNs(Clock::time_point from)
+    {
+        return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - from).count());
+    }
+
+    [[maybe_unused]] void NoteLockSleep(uint64_t ns)
+    {
+        t_lockSleptNs += ns;
+        g_lockSleeps.fetch_add(1, std::memory_order_relaxed);
+        g_lockSleptNs.fetch_add(ns, std::memory_order_relaxed);
+    }
 
     std::mutex g_handleLock;
     std::unordered_map<uint32_t, std::shared_ptr<Object>> g_handles;
@@ -213,12 +231,29 @@ uintptr_t kernel::CurrentThread()
 DispatcherMutex& kernel::DispatcherLock() { return g_dispatcher; }
 
 #ifdef MW2_SWITCH
-void kernel::DispatcherMutex::LockSlow()
+namespace
 {
     // What it guards is a few loads and stores and at most a wake, so the
     // holder is usually done before a thread would be asleep.
-    static const int spins = int(env::Number("MW2_DISPATCH_SPINS", 2000));
-    for (int i = 0; i < spins; i++)
+    int DispatchSpins()
+    {
+        static const int spins = int(env::Number("MW2_DISPATCH_SPINS", 2000));
+        return spins;
+    }
+}
+
+bool kernel::DispatcherMutex::InheritsAsked()
+{
+    const bool on = env::Flag("MW2_DISPATCH_INHERIT");
+    if (on)
+        LOGI("kernel: MW2_DISPATCH_INHERIT=1: a thread that sleeps for the dispatcher lock runs its holder at its own "
+             "priority until it is let go (Horizon's arbitrated lock)");
+    return on;
+}
+
+void kernel::DispatcherMutex::LockSlow()
+{
+    for (int i = 0, spins = DispatchSpins(); i < spins; i++)
     {
         __asm__ volatile("yield");
         uint32_t free = 0;
@@ -228,12 +263,50 @@ void kernel::DispatcherMutex::LockSlow()
     }
     // Held as 2 from here: its unlock wakes one sleeper, which takes it only if
     // nobody has in between.
-    while (word_.exchange(2, std::memory_order_acquire) != 0)
-        svcWaitForAddress(&word_, ArbitrationType_WaitIfEqual, 2, -1);
+    if (word_.exchange(2, std::memory_order_acquire) == 0) return;
+    const Clock::time_point slept = Clock::now();
+    {
+        const horizon::MixerStep sleeping(horizon::MixerStepId::kLockSleep);
+        do svcWaitForAddress(&word_, ArbitrationType_WaitIfEqual, 2, -1);
+        while (word_.exchange(2, std::memory_order_acquire) != 0);
+    }
+    NoteLockSleep(SinceNs(slept));
 }
 
 void kernel::DispatcherMutex::WakeOne() { svcSignalToAddress(&word_, SignalType_Signal, 0, 1); }
+
+// libnx's Mutex on the same word: the holder's handle, and the kernel's waiter
+// bit while a thread sleeps for it (svcArbitrateLock, which runs the holder at
+// the waiter's priority until svcArbitrateUnlock).
+void kernel::DispatcherMutex::LockInheriting()
+{
+    Mutex* const m = reinterpret_cast<Mutex*>(&word_);
+    if (mutexTryLock(m)) return;
+    for (int i = 0, spins = DispatchSpins(); i < spins; i++)
+    {
+        __asm__ volatile("yield");
+        if (word_.load(std::memory_order_relaxed) == 0 && mutexTryLock(m)) return;
+    }
+    const Clock::time_point slept = Clock::now();
+    mutexLock(m);
+    NoteLockSleep(SinceNs(slept));
+}
+
+bool kernel::DispatcherMutex::TryInheriting() { return mutexTryLock(reinterpret_cast<Mutex*>(&word_)); }
+
+void kernel::DispatcherMutex::UnlockInheriting() { mutexUnlock(reinterpret_cast<Mutex*>(&word_)); }
 #endif
+
+uint64_t kernel::LockSleptNanoseconds() { return t_lockSleptNs; }
+uint64_t kernel::WaitSleptNanoseconds() { return t_waitSleptNs; }
+uint64_t kernel::OtherSleptNanoseconds() { return t_otherSleptNs; }
+void kernel::NoteOtherSleep(uint64_t nanoseconds) { t_otherSleptNs += nanoseconds; }
+
+void kernel::LockSleeps(uint64_t& count, uint64_t& nanoseconds)
+{
+    count = g_lockSleeps.load(std::memory_order_relaxed);
+    nanoseconds = g_lockSleptNs.load(std::memory_order_relaxed);
+}
 
 void kernel::Dispatcher::Wake()
 {
@@ -473,7 +546,13 @@ uint32_t kernel::Wait(Dispatcher* const* objects, uint32_t count, bool all,
         const int64_t ns = timed ? std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                             deadline - Clock::now()).count())
                                  : -1;
-        svcWaitForAddress(&block.woken, ArbitrationType_WaitIfEqual, 0, ns);
+        const Clock::time_point slept = Clock::now();
+        horizon::CoreTraceMark();
+        {
+            const horizon::MixerStep sleeping(horizon::MixerStepId::kWaitSleep);
+            svcWaitForAddress(&block.woken, ArbitrationType_WaitIfEqual, 0, ns);
+        }
+        t_waitSleptNs += SinceNs(slept);
         held.lock();
 #else
         if (timed) block.wake.wait_until(held, deadline);
@@ -571,7 +650,15 @@ bool kernel::CloseHandle(uint32_t handle)
 std::shared_ptr<Dispatcher> kernel::ObjectAt(uint32_t guestAddress)
 {
     if (!guestAddress) return nullptr;
+#ifdef MW2_SWITCH
+    {
+        const horizon::MixerStep locking(horizon::MixerStepId::kHeaderLock);
+        g_headerLock.lock();
+    }
+    std::lock_guard held(g_headerLock, std::adopt_lock);
+#else
     std::lock_guard held(g_headerLock);
+#endif
     if (uint32_t(*GuestPtr<be32>(guestAddress + 12)) == kSignature)
     {
         auto it = g_byHeader.find(*GuestPtr<be32>(guestAddress + 8));

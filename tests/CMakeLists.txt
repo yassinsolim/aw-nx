@@ -194,6 +194,51 @@ add_executable(clock-choice-test
 target_include_directories(clock-choice-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME clock-choice COMMAND clock-choice-test)
 
+# ---- the temporary CPU boost -----------------------------------------------
+# When the game takes the Switch's CPU to Nintendo's highest on its own and
+# when it gives the console's own back (runtime/load_boost.h): at the start-up,
+# a level's loading screen and a movie that takes the screen, never in play and
+# never for a movie over the world, two seconds at least, within a second of
+# the end, the CPU alone and never above MW2_CLOCKS=max's rate, nothing with
+# the player's own choice; what a movie is (Bink's header); play as the
+# renderer counts it. A recorded run of the campaign's Induction drives it.
+add_executable(load-boost-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/load_boost_test.cpp")
+target_include_directories(load-boost-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME load-boost COMMAND load-boost-test)
+
+# ---- the audio mixer's timing and its thread's placement --------------------
+# What MW2_MIXER_LOG says a second at a time (runtime/mixer_timing.h): a frame
+# late past one frame, put where its time went (the thread started it late, the
+# callback ran, the callback was off its core), the gaps of silence in the mix;
+# and what MW2_MIXER_PRIORITY, MW2_MIXER_CORE and MW2_AUDIO_LOAD_CUSHION take.
+add_executable(mixer-timing-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/mixer_timing_test.cpp")
+target_include_directories(mixer-timing-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME mixer-timing COMMAND mixer-timing-test)
+
+# ---- a film's file read ahead of the title ----------------------------------
+# MW2_FILM_READAHEAD (runtime/film_ahead.h): a film with sound read ahead on a
+# thread of its own, a window of it in memory that follows the title's reads;
+# the file's bytes and only them, each piece read once, the window's size kept,
+# a jump and the file's end, a card that answers short, a window closed while
+# its thread reads.
+add_executable(film-ahead-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/film_ahead_test.cpp")
+target_include_directories(film-ahead-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME film-ahead COMMAND film-ahead-test)
+
+# ---- the log's queue to the card ---------------------------------------------
+# MW2_LOG_QUEUE (runtime/log_queue.h): the lines a thread logs go to memory and
+# a thread of the log's writes them out; what is put comes out whole and in
+# order round the ring's end, a put that does not fit is left out whole and
+# counted, the room comes back only once the writer has the bytes, and a
+# thread putting while another takes loses no line and cuts none.
+add_executable(log-queue-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/log_queue_test.cpp")
+target_include_directories(log-queue-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME log-queue COMMAND log-queue-test)
+
 # ---- the Switch's zone of large pieces --------------------------------------
 # Where the Switch's large allocations go (runtime/switch/heap_zone.h): from the
 # heap's end downwards in whole granules, a hole taking the next piece of its
@@ -244,6 +289,8 @@ find_package(Threads)
 if(Threads_FOUND)
     target_link_libraries(warmup-floor-test PRIVATE Threads::Threads)
     target_link_libraries(warmup-list-test PRIVATE Threads::Threads)
+    target_link_libraries(film-ahead-test PRIVATE Threads::Threads)
+    target_link_libraries(log-queue-test PRIVATE Threads::Threads)
 endif()
 add_test(NAME warmup-list-there COMMAND warmup-list-test there)
 add_test(NAME warmup-list-player COMMAND warmup-list-test player)
@@ -268,8 +315,12 @@ if(WIN32)
     target_link_options(demonware-aw17-test PRIVATE -static)
     target_link_options(pipeline-cache-test PRIVATE -static)
     target_link_options(clock-choice-test PRIVATE -static)
+    target_link_options(load-boost-test PRIVATE -static)
+    target_link_options(mixer-timing-test PRIVATE -static)
     target_link_options(heap-zone-test PRIVATE -static)
     target_link_options(stale-disconnect-test PRIVATE -static)
     target_link_options(warmup-floor-test PRIVATE -static)
     target_link_options(warmup-list-test PRIVATE -static)
+    target_link_options(film-ahead-test PRIVATE -static)
+    target_link_options(log-queue-test PRIVATE -static)
 endif()

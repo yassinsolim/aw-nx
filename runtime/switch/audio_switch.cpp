@@ -10,9 +10,12 @@
 // if audout had it, left audout nothing to play every time the mixer was a
 // little late: in the campaign's opening, 832 gaps in 88 seconds of sound.
 #include "horizon.h"
+#include "../load_boost.h"
 #include "../log.h"
+#include "../mixer_timing.h"
 
 #include <switch.h>
+#include <cstdlib>
 #include <malloc.h>
 
 #include <algorithm>
@@ -51,7 +54,12 @@ namespace
         {
             AudioOutBuffer* released = nullptr;
             u32 count = 0;
-            if (R_FAILED(audoutGetReleasedAudioOutBuffer(&released, &count)) || !count || !released) break;
+            Result rc;
+            {
+                const horizon::MixerStep asking(horizon::MixerStepId::kReleased);
+                rc = audoutGetReleasedAudioOutBuffer(&released, &count);
+            }
+            if (R_FAILED(rc) || !count || !released) break;
             g_free[g_freeCount++] = released;
             if (g_queued) g_queued--;
         }
@@ -61,8 +69,18 @@ namespace
             g_dry = true;
             const uint64_t n = g_underruns.fetch_add(1, std::memory_order_relaxed) + 1;
             if (n <= 40 || (n & (n - 1)) == 0)
+            {
+                const horizon::MixerStep line(horizon::MixerStepId::kDryLine);
                 LOGW("audout: nothing left to play (%llu time%s)", (unsigned long long)n, n == 1 ? "" : "s");
+            }
         }
+    }
+
+    // The sink's lock, its wait timed (MW2_MIXER_TRACE).
+    std::unique_lock<std::mutex> Hold()
+    {
+        const horizon::MixerStep locking(horizon::MixerStepId::kSinkLock);
+        return std::unique_lock<std::mutex>(g_lock);
     }
 
     // How late the mixer has been finishing its frames, in its frames: the
@@ -122,7 +140,8 @@ bool horizon::audio::Open()
 
 void horizon::audio::Write(const float* samples, uint32_t frames)
 {
-    std::lock_guard g(g_lock);
+    const horizon::MixerStep writing(horizon::MixerStepId::kAudoutWrite);
+    const auto held = Hold();
     if (!g_open) return;
     Reclaim();
     constexpr float kCentre = 0.7071f, kSurround = 0.7071f, kLfe = 0.5f;
@@ -143,7 +162,11 @@ void horizon::audio::Write(const float* samples, uint32_t frames)
         }
         buffer->data_size = count * 2 * sizeof(int16_t);
         armDCacheFlush(buffer->buffer, buffer->data_size);
-        const Result rc = audoutAppendAudioOutBuffer(buffer);
+        Result rc;
+        {
+            const horizon::MixerStep appending(horizon::MixerStepId::kAppend);
+            rc = audoutAppendAudioOutBuffer(buffer);
+        }
         if (R_SUCCEEDED(rc)) { g_queued++; g_dry = false; continue; }
         g_free[g_freeCount++] = buffer;
         if (!g_warnedAppend)
@@ -156,7 +179,8 @@ void horizon::audio::Write(const float* samples, uint32_t frames)
 
 uint32_t horizon::audio::QueuedFrames()
 {
-    std::lock_guard g(g_lock);
+    const horizon::MixerStep counting(horizon::MixerStepId::kAudoutHeld);
+    const auto held = Hold();
     if (!g_open) return 0;
     Reclaim();
     return g_queued;
@@ -164,7 +188,29 @@ uint32_t horizon::audio::QueuedFrames()
 
 uint32_t horizon::audio::DeviceFrames() { return kDeviceFrames; }
 
-uint32_t horizon::audio::CushionFrames() { return kDeviceFrames + g_lateFrames.load(std::memory_order_relaxed); }
+// MW2_AUDIO_LOAD_CUSHION=<frames> (off unless set): while the load boost holds
+// its raise -- the start-up, a level's load, a movie, an in-engine cutscene --
+// audout is kept that full at least, whether or not the mixer has been late
+// yet, so a stall shorter than that is no gap, and frames mixed late are not
+// dropped until it is full. The sound is that much further ahead of the
+// device meanwhile: the mixer runs a fiftieth fast to fill it, and a
+// two-hundredth slow to let it down again after the raise (apu/audio.cpp).
+uint32_t horizon::audio::CushionFrames()
+{
+    static const uint32_t floor = [] {
+        const char* text = std::getenv("MW2_AUDIO_LOAD_CUSHION");
+        const uint32_t frames = mixer_timing::ParseCushion(text, kBuffers - 8);
+        if (text && *text && !frames)
+            LOGW("audout: MW2_AUDIO_LOAD_CUSHION=%s is not a number of frames from 5 to %u: no load cushion", text,
+                 kBuffers - 8);
+        else if (frames)
+            LOGI("audout: %u frames (%u ms) held at least while the load boost holds its raise (MW2_AUDIO_LOAD_CUSHION)",
+                 frames, unsigned(frames * kFrameNs / 1'000'000));
+        return frames;
+    }();
+    const uint32_t cushion = kDeviceFrames + g_lateFrames.load(std::memory_order_relaxed);
+    return floor && loadboost::Raised() ? std::max(cushion, floor) : cushion;
+}
 
 void horizon::audio::MixedLate(int64_t nanoseconds)
 {

@@ -29,9 +29,11 @@
 // there kept guest threads blocked a fifth to nearly half of their time.
 namespace kernel
 {
-    // The pseudo-handles the kernel defines for "the caller".
-    inline constexpr uint32_t kCurrentThreadHandle  = 0xFFFFFFFFu;
-    inline constexpr uint32_t kCurrentProcessHandle = 0xFFFFFFFEu;
+    // The pseudo-handles the kernel defines for "the caller": NT's
+    // NtCurrentProcess() is -1 and NtCurrentThread() -2, the title's
+    // GetCurrentThread().
+    inline constexpr uint32_t kCurrentProcessHandle = 0xFFFFFFFFu;
+    inline constexpr uint32_t kCurrentThreadHandle  = 0xFFFFFFFEu;
 
     struct Object
     {
@@ -142,32 +144,68 @@ namespace kernel
     // with the title's threads keeping every core busy, took 0.8 ms a time.
     // This one goes to whichever thread asks first once it is free: it looks a
     // few times, then sleeps on the address of its word until an unlock.
+    //
+    // It is one lock for every wait and set of the title's, and a thread that
+    // holds it may be stopped by a thread of higher priority on its core: the
+    // sound's threads that want it then sleep until the holder, the title's
+    // lowest, gets a core again. MW2_DISPATCH_INHERIT=1 (off unless set) makes
+    // the sleep Horizon's own arbitrated lock, with which the kernel runs the
+    // holder at the priority of the highest thread waiting for it (the word is
+    // then libnx's Mutex: the holder's handle); it still looks a few times
+    // first. Read at the first lock and never again: the two words differ.
     class DispatcherMutex
     {
     public:
         void lock()
         {
+            if (Inherits()) { LockInheriting(); return; }
             uint32_t free = 0;
             if (!word_.compare_exchange_strong(free, 1, std::memory_order_acquire)) LockSlow();
         }
         bool try_lock()
         {
+            if (Inherits()) return TryInheriting();
             uint32_t free = 0;
             return word_.compare_exchange_strong(free, 1, std::memory_order_acquire);
         }
         void unlock()
         {
+            if (Inherits()) { UnlockInheriting(); return; }
             if (word_.exchange(0, std::memory_order_release) == 2) WakeOne();
         }
 
     private:
+        static bool Inherits()
+        {
+            static const bool on = InheritsAsked();
+            return on;
+        }
+        static bool InheritsAsked();
         void LockSlow();
         void WakeOne();
+        void LockInheriting();
+        bool TryInheriting();
+        void UnlockInheriting();
         std::atomic<uint32_t> word_{ 0 };   // 0 free, 1 held, 2 held and a thread may sleep on it
     };
 #else
     using DispatcherMutex = std::mutex;
 #endif
+
+    // Time the calling thread has slept for the dispatcher lock, and in waits
+    // for the title's objects (an event, a semaphore, a thread); and every
+    // thread's sleeps for the lock and their time. The mixer's timing reads
+    // them (MW2_MIXER_LOG); zero where nothing sleeps (a PC's std::mutex).
+    uint64_t LockSleptNanoseconds();
+    uint64_t WaitSleptNanoseconds();
+    void LockSleeps(uint64_t& count, uint64_t& nanoseconds);
+    // Time the calling thread spent waiting the title's other ways: for a
+    // spin lock, in a delay it asked for (Sleep, a yield), for the XMA
+    // decoder's lock. MW2_CORE_TRACE puts it beside a long mixer callback, so
+    // that what is left of the callback's time is time it was ready and not
+    // run.
+    uint64_t OtherSleptNanoseconds();
+    void NoteOtherSleep(uint64_t nanoseconds);
 
     // The dispatcher lock. Held while reading or changing a Dispatcher's state.
     DispatcherMutex& DispatcherLock();

@@ -2,6 +2,7 @@
 // applet's messages, the window and the network.
 #include "horizon.h"
 #include "clock_choice.h"
+#include "../load_boost.h"
 #include "home.h"
 #include "../log.h"
 #include "../run.h"
@@ -18,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstdarg>
 #include <exception>
 #include <vector>
 
@@ -75,7 +77,11 @@ namespace
     const char* ClockName(const Clock& clock) { return clocks::kRows[&clock - g_clocks].name; }
     clocks::Choice g_choice = clocks::Choice::Console;
     bool g_clkrst = false;                    // the sessions are open, to read the rates at least
-    std::atomic<bool> g_clocksSet{ false };   // the game changed them, and has not given them back
+    // The clocks the game changed and has not given back, a bit each
+    // (load_boost.h's Bit): MW2_CLOCKS=max's or oc's all three, or what a
+    // boost holds.
+    std::atomic<uint32_t> g_clocksSet{ 0 };
+    constexpr uint32_t kAllClocks = (1u << clocks::kModules) - 1;
     u64 g_clockCheck = 0;
 
     // clock_choice.h's Left: there while the game holds changed clocks.
@@ -171,6 +177,240 @@ namespace
         return left;
     }
 
+    // Gives back what the game holds of the clocks in `mask` (a bit each,
+    // load_boost.h's Bit): hoc-clk's override to the one in place before the
+    // game's (none, or the player's, and one the player changed since stays
+    // his), a rate set through clkrst to the system's latest own. A clock it
+    // did not take is the system's and is not touched. False: it held none of
+    // them. First on every way out (RestoreClocks, every clock), and when the
+    // load boost or the film boost ends (theirs); clocks.txt goes once the
+    // game holds nothing.
+    bool PutClocksBack(uint32_t mask)
+    {
+        const uint32_t mine = g_clocksSet.fetch_and(~mask) & mask;
+        if (!mine) return false;
+        const bool docked = horizon::Docked();
+        u32 now[clocks::kModules]{};
+        const bool read = g_hocOpen && ReadHocOverrides(now);
+        const clocks::Left held = Holding();
+        for (Clock& clock : g_clocks)
+        {
+            const clocks::Module module = clocks::Module(&clock - g_clocks);
+            if (!(mine & loadboost::Bit(module)) || !clock.open || !clock.held.wanted) continue;
+            u32 before = g_hocBefore[module];
+            if (g_hocOpen)
+            {
+                if (!read || clocks::UndoHoc(held, module, now[module], before)) HocOverride(clock, before);
+            }
+            else if (const u32 hz = clocks::GiveBack(clock.held, docked))
+                clkrstSetClockRate(&clock.session, hz);
+        }
+        if (!g_clocksSet.load()) std::remove(LeftFile());
+        return true;
+    }
+
+    // The load boost and the film boost (runtime/load_boost.h): the CPU, and
+    // while a movie with sound plays in the hand the graphics chip and the
+    // memory, at Nintendo's highest, taken and given back with the code above
+    // and SetClocks's, so they are held, kept, written to clocks.txt and given
+    // back on every way out as the max choice's clocks are. They may run when
+    // the player left the clocks to the console; g_clocksEnding: RestoreClocks
+    // has run, and nothing is taken again.
+    bool g_boost = false;
+    std::atomic<bool> g_clocksEnding{ false };
+    bool g_boostHocTried = false;
+    uint32_t g_boostHeld = 0;     // the clocks a boost holds now, a bit each
+    uint32_t g_boostDenied = 0;   // the clocks whose override was found to be the player's (said once)
+    // hoc-clk's overrides as the player set them, remembered from before the
+    // boost raised anything (load_boost.h's PlayersClock): what hoc-clk shows
+    // right after a give-back is still the boost's own rate.
+    loadboost::PlayersClock g_boostPlayer[clocks::kModules];
+    u64 g_boostGaveAt[clocks::kModules]{};   // armGetSystemTick of the last give-back asked of hoc-clk
+
+    int Say(char* line, size_t size, int at, const char* format, ...) __attribute__((format(printf, 4, 5)));
+    int Say(char* line, size_t size, int at, const char* format, ...)
+    {
+        if (at < 0 || size_t(at) >= size) return at;
+        va_list args;
+        va_start(args, format);
+        const int n = std::vsnprintf(line + at, size - size_t(at), format, args);
+        va_end(args);
+        return n < 0 ? at : std::min(int(size) - 1, at + n);
+    }
+
+    // Takes the clocks of `mask` that the game does not hold yet, at their
+    // loadboost::RateHz, and writes what it did into `line` ("the GPU 307.2 ->
+    // 921.6 MHz, the memory ..."). A clock whose override in hoc-clk is the
+    // player's (his overlay's slider) stays his. Returns the clocks taken.
+    uint32_t BoostTake(uint32_t mask, char* line, size_t size)
+    {
+        line[0] = 0;
+        if (!g_boost || g_clocksEnding.load()) return 0;
+        if (!g_boostHocTried)
+        {
+            // Opened when the boost first wants it, not at the start: with
+            // the console's own clocks and no boost the game opens none.
+            g_boostHocTried = true;
+            const char* noHoc = std::getenv("MW2_CLOCKS_NO_HOC");
+            g_hocOpen = !(noHoc && std::strcmp(noHoc, "1") == 0) && HasService("hoc:clk") &&
+                        R_SUCCEEDED(smGetService(&g_hoc, "hoc:clk"));
+        }
+        u32 shown[clocks::kModules]{};
+        if (g_hocOpen && !ReadHocOverrides(shown))
+        {
+            // What a boost holds is given back as it was asked; nothing more
+            // is taken.
+            if (g_boostHeld) return 0;
+            LOGW("clocks: Horizon-OC's hoc-clk answers in a way not known here, so what it holds could not be"
+                 " given back: no load boost");
+            serviceClose(&g_hoc);
+            g_hocOpen = false;
+            g_boost = false;
+            return 0;
+        }
+        uint32_t take = 0;
+        for (Clock& clock : g_clocks)
+        {
+            const clocks::Module module = clocks::Module(&clock - g_clocks);
+            const uint32_t bit = loadboost::Bit(module);
+            if (!(mask & bit) || (g_clocksSet.load() & bit) || !clock.open) continue;
+            if (g_hocOpen)
+            {
+                loadboost::PlayersClock& players = g_boostPlayer[module];
+                const bool leftover = players.Leftover(shown[module]);
+                if (const u32 player = players.Before(shown[module]))
+                {
+                    if (!(g_boostDenied & bit))
+                        LOGI("clocks: hoc-clk holds a %s override of %.1f MHz, the player's: the load boost leaves it",
+                             ClockName(clock), player / 1e6);
+                    g_boostDenied |= bit;
+                    continue;
+                }
+                if (leftover)
+                    LOGI("clocks: hoc-clk still shows the load boost's own %.1f MHz for the %s, given back %.0f ms ago:"
+                         " not the player's, who holds none", shown[module] / 1e6, ClockName(clock),
+                         armTicksToNs(armGetSystemTick() - g_boostGaveAt[module]) / 1e6);
+                // What it gets back: the player's none.
+                g_hocBefore[module] = 0;
+            }
+            take |= bit;
+        }
+        if (!take) return 0;
+        const bool docked = horizon::Docked();
+        for (Clock& clock : g_clocks)
+        {
+            const clocks::Module module = clocks::Module(&clock - g_clocks);
+            if (!(take & loadboost::Bit(module))) continue;
+            u32 before = 0;
+            clkrstGetClockRate(&clock.session, &before);
+            clock.held = clocks::Held{};
+            clock.before = before;
+            clock.held.wanted = loadboost::RateHz(module);
+            clock.held.system[docked] = before;
+        }
+        // Written before anything else can fail: a run the system ends now
+        // leaves the next this to give back.
+        g_clocksSet.fetch_or(take);
+        WriteLeft(Holding());
+        bool moved = false;
+        int at = 0;
+        for (Clock& clock : g_clocks)
+        {
+            const clocks::Module module = clocks::Module(&clock - g_clocks);
+            if (!(take & loadboost::Bit(module))) continue;
+            if (g_hocOpen)
+            {
+                HocOverride(clock, clock.held.wanted);
+                g_boostPlayer[module].Raised(clock.held.wanted);
+            }
+            else
+            {
+                u32 landed = 0;
+                if (R_SUCCEEDED(clkrstSetClockRate(&clock.session, clock.held.wanted)))
+                    clkrstGetClockRate(&clock.session, &landed);
+                // A rate between two of the table's lands on one of them: that is what is kept.
+                if (landed && landed != clock.held.wanted)
+                {
+                    clock.held.wanted = landed;
+                    moved = true;
+                }
+            }
+            // What the clock then does is logged by KeepClocks if it is not
+            // this (hoc-clk's caps, a clock tool's own).
+            clock.seen = clock.held.wanted;
+            at = Say(line, size, at, "%sthe %s %.1f -> %.1f MHz", at ? ", " : "", ClockName(clock), clock.before / 1e6,
+                     clock.held.wanted / 1e6);
+        }
+        if (moved) WriteLeft(Holding());
+        g_boostHeld |= take;
+        g_clockCheck = armGetSystemTick();
+        return take;
+    }
+
+    // Gives back the clocks of `mask` that a boost holds, and writes what they
+    // are again into `line` ("the GPU's own 307.2, ..."). Returns the clocks
+    // given back.
+    uint32_t BoostReturn(uint32_t mask, char* line, size_t size)
+    {
+        line[0] = 0;
+        const uint32_t give = g_boostHeld & mask;
+        if (!give) return 0;
+        g_boostHeld &= ~give;
+        PutClocksBack(give);
+        int at = 0;
+        for (Clock& clock : g_clocks)
+        {
+            const clocks::Module module = clocks::Module(&clock - g_clocks);
+            if (!(give & loadboost::Bit(module))) continue;
+            if (g_hocOpen)
+            {
+                g_boostPlayer[module].GaveBack();
+                g_boostGaveAt[module] = armGetSystemTick();
+            }
+            clock.held = clocks::Held{};
+            clock.seen = clock.before;
+            at = Say(line, size, at, "%sthe %s's own %.1f", at ? ", " : "", ClockName(clock), clock.before / 1e6);
+        }
+        // What a boost still holds stays in clocks.txt.
+        if (g_clocksSet.load()) WriteLeft(Holding());
+        g_clockCheck = armGetSystemTick();
+        return give;
+    }
+
+    bool BoostRaise(const char* why, uint32_t number)
+    {
+        char line[160];
+        if (!BoostTake(loadboost::Bit(loadboost::kModule), line, sizeof line)) return false;
+        LOGI("clocks: raised for %s (raise %u): %s%s", why, number, line,
+             g_hocOpen ? ", asked of Horizon-OC's hoc-clk" : "");
+        return true;
+    }
+
+    bool BoostGiveBack(const char* why, uint32_t number, double seconds)
+    {
+        char line[160];
+        if (!BoostReturn(loadboost::Bit(loadboost::kModule), line, sizeof line)) return false;
+        LOGI("clocks: given back, %s (raise %u): %s MHz again, held %.1f s", why, number, line, seconds);
+        return true;
+    }
+
+    bool FilmRaise(const char* why, uint32_t number)
+    {
+        char line[160];
+        if (!BoostTake(loadboost::kFilmModules, line, sizeof line)) return false;
+        LOGI("clocks: raised for %s (film raise %u): %s%s", why, number, line,
+             g_hocOpen ? ", asked of Horizon-OC's hoc-clk" : "");
+        return true;
+    }
+
+    bool FilmGiveBack(const char* why, uint32_t number, double seconds)
+    {
+        char line[160];
+        if (!BoostReturn(loadboost::kFilmModules, line, sizeof line)) return false;
+        LOGI("clocks: given back, %s (film raise %u): %s MHz again, held %.1f s", why, number, line, seconds);
+        return true;
+    }
+
     // clocks.txt at the start: the last run changed the clocks and the
     // system ended it before it gave them back. hoc-clk's override goes back
     // to the one before that run's, and a clock set through clkrst to the
@@ -261,10 +501,14 @@ namespace
              charger == PsmChargerType_EnoughPower ? "enough power" : "low power", rates);
     }
 
-    // At most once every two seconds. The console's own rates and hoc-clk's
-    // are only logged as they change; what the system put back over the
-    // game's -- after sleep, or the console docked or taken out -- is set
-    // again, and its rate is the one given back at exit.
+    // The boosts' rules are asked every pass of the presenter's loop
+    // (runtime/load_boost.h); the rest is at most once every two seconds. The
+    // console's own rates and hoc-clk's are only logged as they change; what
+    // the system put back over the game's -- after sleep, or the console
+    // docked or taken out -- is set again, and its rate is the one given back
+    // at exit. A clock the game did not take (the load boost holds the CPU
+    // alone, the film boost the graphics chip and the memory beside it) is
+    // the system's, and is only followed.
     void KeepClocks()
     {
         if (!g_clkrst) return;
@@ -274,8 +518,19 @@ namespace
             g_powerLast = now;
             LogPower();
         }
+        if (g_boost) loadboost::Poll();
         if (now - g_clockCheck < armNsToTicks(2000000000ull)) return;
         g_clockCheck = now;
+        // A boost's give-back has landed once hoc-clk no longer shows its rate
+        // (load_boost.h's PlayersClock): from then on an override of that
+        // clock is the player's again, whatever it is.
+        if (g_hocOpen && std::any_of(std::begin(g_boostPlayer), std::end(g_boostPlayer),
+                                     [](const loadboost::PlayersClock& players) { return players.Pending(); }))
+        {
+            u32 overrides[clocks::kModules]{};
+            if (ReadHocOverrides(overrides))
+                for (int m = 0; m < clocks::kModules; m++) g_boostPlayer[m].Seen(overrides[m]);
+        }
         const bool holding = g_clocksSet.load() && !g_hocOpen;
         bool moved = false;
         for (Clock& clock : g_clocks)
@@ -292,12 +547,17 @@ namespace
                 clock.seen = hz;
                 continue;
             }
+            if (!clock.held.wanted)
+            {
+                clock.seen = hz;
+                continue;
+            }
             const bool docked = horizon::Docked();
             const clocks::Held was = clock.held;
             const bool again = clocks::Observe(clock.held, docked, hz);
             moved |= clock.held.system[docked] != was.system[docked];
             // Given back meanwhile (RestoreClocks, on the way out): nothing more.
-            if (!again || !g_clocksSet.load()) continue;
+            if (!again || !(g_clocksSet.load() & loadboost::Bit(clocks::Module(&clock - g_clocks)))) continue;
             clkrstSetClockRate(&clock.session, clock.held.wanted);
             LOGI("clocks: the system had the %s at %.1f MHz; %.1f again", ClockName(clock), hz / 1e6,
                  clock.held.wanted / 1e6);
@@ -508,7 +768,10 @@ void horizon::SetClocks()
         }
         // Written before anything else can fail: a run the system ends now
         // leaves the next one this to give back.
-        g_clocksSet.store(true);
+        uint32_t set = 0;
+        for (Clock& clock : g_clocks)
+            if (clock.open) set |= loadboost::Bit(clocks::Module(&clock - g_clocks));
+        g_clocksSet.store(set);
         WriteLeft(Holding());
         // hoc-clk sets an override on its next tick.
         for (int wait = 0; g_hocOpen && wait < 30; ++wait)
@@ -567,41 +830,64 @@ void horizon::SetClocks()
     g_powerEvery = seconds > 0 ? armNsToTicks(u64(seconds) * 1000000000ull) : 0;
     g_powerLast = armGetSystemTick();
     LogPower();
+    // The load boost (runtime/load_boost.h): only where the player left the
+    // clocks to the console, and not told otherwise. The first raise is the
+    // start-up's, now. The film boost runs beside it unless MW2_FILM_BOOST=0.
+    const char* boost = std::getenv("MW2_LOAD_BOOST");
+    if (!loadboost::Known(boost))
+        LOGW("clocks: MW2_LOAD_BOOST=%s is not 0 or 1: the load boost stays on", boost);
+    const char* film = std::getenv("MW2_FILM_BOOST");
+    if (!loadboost::Known(film))
+        LOGW("clocks: MW2_FILM_BOOST=%s is not 0 or 1: the film boost stays on", film);
+    g_boost = loadboost::Enabled(g_choice, boost) && g_clocks[clocks::kCpu].open;
+    const bool filmBoost = g_boost && loadboost::FilmOn(film) && g_clocks[clocks::kGpu].open &&
+                           g_clocks[clocks::kMemory].open;
+    if (g_boost)
+    {
+        LOGI("clocks: the load boost is on: the CPU goes to %.1f MHz, Nintendo's highest, while the game starts up,"
+             " loads a level, plays a movie or shows an in-engine cutscene, and back to the console's own after"
+             " (MW2_LOAD_BOOST=0 turns it off)",
+             loadboost::RateHz(loadboost::kModule) / 1e6);
+        if (filmBoost)
+            LOGI("clocks: the film boost is on: while a movie with sound plays in the hand, the GPU goes to %.1f and"
+                 " the memory to %.1f MHz as well, and back to the console's own after; docked they are not raised"
+                 " (MW2_FILM_BOOST=0 turns it off)",
+                 loadboost::RateHz(clocks::kGpu) / 1e6, loadboost::RateHz(clocks::kMemory) / 1e6);
+        else
+            LOGI("clocks: no film boost (%s)", !loadboost::FilmOn(film) ? "MW2_FILM_BOOST=0"
+                                                                         : "the GPU's or the memory's clock cannot be reached");
+        loadboost::Begin(filmBoost);
+    }
+    else
+        LOGI("clocks: no load boost (%s)", g_choice != clocks::Choice::Console ? "the clocks were chosen in MW2_CLOCKS"
+                                           : !loadboost::On(boost)               ? "MW2_LOAD_BOOST=0"
+                                                                                 : "the CPU's clock cannot be reached");
 #endif
 }
 
 // First on every way out (crash_switch.cpp), before anything that may fail:
 // hoc-clk's override back to the one in place before the game's (none, or
 // the player's), or the system's latest own rate set again. An override the
-// player changed in the overlay meanwhile is his, and stays.
+// player changed in the overlay meanwhile is his, and stays. What the load
+// boost and the film boost hold goes back the same way, and they take
+// nothing again.
 // The sessions stay open; the process is ending.
 void horizon::RestoreClocks()
 {
-    if (!g_clocksSet.exchange(false)) return;
-    const bool docked = Docked();
-    u32 now[clocks::kModules]{};
-    const bool read = g_hocOpen && ReadHocOverrides(now);
-    clocks::Left mine = Holding();
-    for (Clock& clock : g_clocks)
-        if (clock.open)
-        {
-            const clocks::Module module = clocks::Module(&clock - g_clocks);
-            u32 before = g_hocBefore[module];
-            if (g_hocOpen)
-            {
-                if (!read || clocks::UndoHoc(mine, module, now[module], before)) HocOverride(clock, before);
-            }
-            else if (const u32 hz = clocks::GiveBack(clock.held, docked))
-                clkrstSetClockRate(&clock.session, hz);
-        }
-    std::remove(LeftFile());
+    g_clocksEnding.store(true);
+    loadboost::Stop();
+    const bool held = PutClocksBack(kAllClocks);
+    loadboost::Report();
+    if (!held) return;
     // Read back for the log. hoc-clk puts its own rates back on its next
-    // tick (300 ms): until the CPU leaves the game's rate, a second at most.
-    Clock& cpu = g_clocks[clocks::kCpu];
-    for (int wait = 0; g_hocOpen && cpu.open && wait < 20; ++wait)
+    // tick (300 ms): until the CPU -- the graphics chip where the CPU was not
+    // held -- leaves the game's rate, a second at most.
+    const bool docked = Docked();
+    Clock& watched = g_clocks[clocks::kCpu].held.wanted ? g_clocks[clocks::kCpu] : g_clocks[clocks::kGpu];
+    for (int wait = 0; g_hocOpen && watched.open && watched.held.wanted && wait < 20; ++wait)
     {
         u32 hz = 0;
-        if (R_FAILED(clkrstGetClockRate(&cpu.session, &hz)) || hz + 1000000 < cpu.held.wanted) break;
+        if (R_FAILED(clkrstGetClockRate(&watched.session, &hz)) || hz + 1000000 < watched.held.wanted) break;
         svcSleepThread(50000000);
     }
     char line[160];
@@ -614,6 +900,18 @@ void horizon::RestoreClocks()
                             hz / 1e6);
     }
     LOGI("clocks: given back%s: %s MHz (%s)", g_hocOpen ? " to hoc-clk" : "", line, docked ? "docked" : "handheld");
+}
+
+// The load boost's raise and give-back, and the film boost's
+// (runtime/load_boost.h), through the clock code the max choice uses.
+bool horizon::LoadBoost(bool raise, const char* why, uint32_t number, double seconds)
+{
+    return raise ? BoostRaise(why, number) : BoostGiveBack(why, number, seconds);
+}
+
+bool horizon::FilmBoost(bool raise, const char* why, uint32_t number, double seconds)
+{
+    return raise ? FilmRaise(why, number) : FilmGiveBack(why, number, seconds);
 }
 
 void horizon::Initialise(int, char**)

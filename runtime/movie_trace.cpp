@@ -14,6 +14,9 @@
 #include "guest.h"
 #include "log.h"
 #include "title.h"
+#if defined(MW2_SWITCH)
+#include "switch/horizon.h"
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -69,6 +72,9 @@ namespace
         if (!bink) return;
         LOGI("movies: frame %u at %.1f ms, decoded in %.2f ms",
              Load(bink + kFrameNum), Milliseconds(), g_decodeMs.load(std::memory_order_relaxed));
+#if defined(MW2_SWITCH)
+        horizon::CoreTraceStep(g_decodeMs.load(std::memory_order_relaxed));
+#endif
     }
 }
 
