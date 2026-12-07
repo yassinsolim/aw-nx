@@ -91,6 +91,11 @@ port's changes, which this fork shares its runtime with, are in
   `MW2_FILM_BOOST=0` turns it off. `MW2_FILM_PACE=1`, a test, begins the
   title's frames with one frame fewer in flight while a movie plays, which
   was to let a movie step at every frame: on the console it changed nothing.
+  A film raised for again before `hoc-clk` has put the last give-back in
+  place (two films back to back, 47 ms apart on the console) now says the
+  console's own rate in its `clocks:` line and in its give-back's, where it
+  said the boost's own (`the GPU 921.6 -> 921.6`, then `the GPU's own
+  921.6`); the clocks themselves came back as they should.
   (`runtime/load_boost.h`, `runtime/switch/system_switch.cpp`,
   `runtime/film_pace.cpp`, `tests/load_boost_test.cpp`.)
 

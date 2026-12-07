@@ -268,7 +268,7 @@ namespace
             g_boost = false;
             return 0;
         }
-        uint32_t take = 0;
+        uint32_t take = 0, leftovers = 0;
         for (Clock& clock : g_clocks)
         {
             const clocks::Module module = clocks::Module(&clock - g_clocks);
@@ -287,9 +287,12 @@ namespace
                     continue;
                 }
                 if (leftover)
+                {
                     LOGI("clocks: hoc-clk still shows the load boost's own %.1f MHz for the %s, given back %.0f ms ago:"
                          " not the player's, who holds none", shown[module] / 1e6, ClockName(clock),
                          armTicksToNs(armGetSystemTick() - g_boostGaveAt[module]) / 1e6);
+                    leftovers |= bit;
+                }
                 // What it gets back: the player's none.
                 g_hocBefore[module] = 0;
             }
@@ -303,6 +306,12 @@ namespace
             if (!(take & loadboost::Bit(module))) continue;
             u32 before = 0;
             clkrstGetClockRate(&clock.session, &before);
+            // A raise that comes before hoc-clk's next tick (300 ms) has put
+            // the last give-back in place reads the boost's own rate here, not
+            // the console's: the log's "from" and its next "own" keep the
+            // console's own as the raise before read it (hoc-clk's override
+            // is what is given back, so this figure is only said).
+            if ((leftovers & loadboost::Bit(module)) && clock.before) before = clock.before;
             clock.held = clocks::Held{};
             clock.before = before;
             clock.held.wanted = loadboost::RateHz(module);
