@@ -14,7 +14,11 @@
 //    `asked X, reads X`. One that did not within four passes is asked again
 //    with the cheat flag (0x4) lifted on that dvar alone and put back as soon
 //    as the write is over; one that still does not is `refused`, with its
-//    flags in the line. Nothing is skipped without a line.
+//    flags in the line. Nothing is skipped without a line. The four passes
+//    count from the console's hand-over of the line to the title
+//    (console::Waiting): frames are presented at the start and through a
+//    level's load while the title's console does not run. A refused dvar
+//    that reads what was asked later on took late, and is held from there.
 //  * The title's own value is what the dvar held before the preset's first
 //    write, and what it holds whenever the value is not one the preset wrote
 //    (a level script set it): High and a withheld row put that back, and a
@@ -316,6 +320,11 @@ void graphics_preset::Engine::Pass(uint64_t milliseconds)
     m_dirty = false;
     const float mapFar = MapFar();
     bool busy = false;
+    // A line is the title's once the console's pump has handed it over, and
+    // the pump runs with the title's own frame: at the start and through a
+    // level's load frames are presented and it does not. The wait for an
+    // answer counts from the hand-over.
+    const bool unsent = console::Waiting() != 0;
     int farAt = -1;
     for (size_t i = 0; i < kSettingCount; i++)
     {
@@ -371,6 +380,7 @@ void graphics_preset::Engine::Pass(uint64_t milliseconds)
                 slot.phase = Phase::Idle;
                 continue;
             }
+            if (unsent) { slot.pendingSince = m_pass; continue; }
             if (m_pass - slot.pendingSince < kWaitPasses) continue;
             const uint32_t flags = Load32(dvar + kFlagsAt);
             if (slot.phase == Phase::Asked && (flags & kCheat))
@@ -399,7 +409,18 @@ void graphics_preset::Engine::Pass(uint64_t milliseconds)
             slot.writtenKnown = false;
             continue;
         }
-        if (slot.phase == Phase::Refused) continue;
+        if (slot.phase == Phase::Refused)
+        {
+            // Taken after all, later than the wait allows for: it is held
+            // from here as one that took at once is.
+            if (!current.Same(slot.pending)) continue;
+            LOGI("preset: %s reads %s now: the title took it late", setting.dvar, Text(current).c_str());
+            slot.writtenKnown = !(slot.ownKnown && slot.pending.Same(slot.own));
+            slot.written = slot.pending;
+            slot.took = true;
+            slot.phase = Phase::Idle;
+            continue;
+        }
 
         // Idle. The title's own value: what it holds when nothing of ours is
         // in force, or when it is not what was written (a script set it). A

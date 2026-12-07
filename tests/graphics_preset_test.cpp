@@ -23,7 +23,10 @@
 //   * a dvar the title sets again at once is held by writing it at every present;
 //   * in a networked program the Sight dvars are not touched and the Picture ones are;
 //   * the sun's shadows and the model detail go through their switches, an explicit MW2_SHADOWS or MW2_LOD_BIAS
-//     being the more specific word; a turn walks the levels, each for its seconds, naming each in the report.
+//     being the more specific word; a turn walks the levels, each for its seconds, naming each in the report;
+//   * at the start and through a level's load the title presents frames while its console does not run: nothing is
+//     refused and no cheat flag is lifted before the line is the title's, and a line carried out later than the
+//     waits allow for is a dvar that took late, held from there.
 //
 //   graphics-preset-test --markdown   prints the tables as the docs have them
 #include "graphics_preset.h"
@@ -118,6 +121,10 @@ namespace
         std::vector<std::string> sent;
         Policy policy = Policy::Accept;
         int frame = 0, delay = 2;
+        // The console's pump runs with the title's own frame: until `pumpFrom` the title only presents (its
+        // start, a level's load), and what is sent waits to be handed over.
+        int pumpFrom = 0;
+        std::vector<Command> waiting;
         // dvar name -> the value the title puts it back to, every `forcedEvery` frames (a script or the code forcing it)
         std::map<std::string, float> forced;
         int forcedEvery = 1;
@@ -166,6 +173,7 @@ namespace
             std::istringstream words(text);
             Command c;
             words >> c.name >> c.value;
+            if (frame < pumpFrom) { waiting.push_back(c); return; }
             c.due = frame + delay;
             queue.push_back(c);
         }
@@ -174,6 +182,11 @@ namespace
         void Frame()
         {
             frame++;
+            if (frame >= pumpFrom)
+            {
+                for (Command& c : waiting) { c.due = frame + delay; queue.push_back(c); }
+                waiting.clear();
+            }
             for (size_t i = 0; i < queue.size();)
             {
                 if (queue[i].due > frame) { i++; continue; }
@@ -197,7 +210,11 @@ namespace
     std::vector<std::string> g_variants;
 }
 
-namespace console { void RunNow(const char* text) { if (g_title) g_title->Send(text); } }
+namespace console
+{
+    void RunNow(const char* text) { if (g_title) g_title->Send(text); }
+    size_t Waiting() { return g_title ? g_title->waiting.size() : 0; }
+}
 namespace live
 {
     void SetSunShadows(int asked) { g_sun.push_back(asked); }
@@ -693,6 +710,80 @@ namespace
         g_title = nullptr;
     }
 
+    // The start of a run and a level's load: frames are presented and the title's console does not run, for longer
+    // than both waits. Nothing is refused and no cheat flag is lifted before the line is the title's; and a line
+    // the title carries out later than the waits allow for is a dvar that took late, held from there.
+    void TestEngineWaits()
+    {
+        Clear("MW2_SHADOWS"); Clear("MW2_LOD_BIAS"); Clear("MW2_POST");
+        for (int e = 0; e < 3; e++)
+            for (Policy policy : { Policy::Accept, Policy::Cheats })
+            {
+                World world(e, policy);
+                g_title = &world.title;
+                world.title.pumpFrom = 400;
+                Engine engine(Offline(Level::Lowest), FarMode::Skip, 65);
+                world.Register(engine);
+                std::map<std::string, uint32_t> flags;
+                std::map<std::string, float> own;
+                for (const Dvar& d : world.title.dvars) { flags[d.name] = world.title.Flags(d); own[d.name] = world.title.Get(d); }
+                const std::string in = std::string(" in ") + kExecutable[e] + (policy == Policy::Cheats ? " (a title that refuses cheat dvars)" : "");
+                world.Run(engine, 399);
+                Engine::Counts counts = engine.Count();
+                Check(counts.refused == 0 && counts.took < counts.asked, "nothing is refused before the console has run" + in);
+                std::map<std::string, int> times;
+                for (const std::string& command : world.title.sent) times[command]++;
+                for (const auto& [command, n] : times) Check(n == 1, "'" + command + "' is sent once while it waits" + in + " (" + std::to_string(n) + ")");
+                for (const Dvar& d : world.title.dvars)
+                    Check(world.title.Flags(d) == flags[d.name] && world.title.Get(d) == own[d.name], d.name + " is untouched while the line waits" + in);
+                world.Run(engine, 900);
+                counts = engine.Count();
+                Check(counts.asked > 0 && counts.took == counts.asked && counts.refused == 0,
+                      "every dvar took once the console ran" + in + ": " + std::to_string(counts.took) + " of " + std::to_string(counts.asked));
+                for (const Dvar& d : world.title.dvars) Check(world.title.Flags(d) == flags[d.name], d.name + "'s flags are back" + in);
+            }
+        {
+            // Handed over, and carried out later than both waits.
+            World world(0);
+            g_title = &world.title;
+            world.title.delay = 400;
+            Engine engine(Offline(Level::Lowest), FarMode::Skip, 65);
+            world.Register(engine);
+            std::map<std::string, uint32_t> flags;
+            std::map<std::string, float> own;
+            for (const Dvar& d : world.title.dvars) { flags[d.name] = world.title.Flags(d); own[d.name] = world.title.Get(d); }
+            // A dvar of the level's that it changes, with no far plane to wait for.
+            const Setting* changed = nullptr;
+            float want = 0;
+            for (const Setting& s : kSettings)
+            {
+                if (!g_atlas[s.dvar][0].present || s.quality == Quality::FarPlane) continue;
+                want = Wanted(s, Level::Lowest, own[s.dvar], 0);
+                if (want != own[s.dvar]) { changed = &s; break; }
+            }
+            Check(changed != nullptr, "the lowest level changes a dvar of the campaign's");
+            if (changed)
+            {
+                world.Run(engine, 360);
+                Engine::Counts counts = engine.Count();
+                Check(counts.refused > 0 && world.Get(changed->dvar) == own[changed->dvar],
+                      "a line not carried out within the waits is a refusal: " + std::to_string(counts.refused) + " refused");
+                for (const Dvar& d : world.title.dvars) Check(world.title.Flags(d) == flags[d.name], d.name + "'s flags are back after the refusal");
+                world.Run(engine, 600);
+                counts = engine.Count();
+                Check(std::fabs(world.Get(changed->dvar) - want) < 1e-4 && counts.refused == 0 && counts.took == counts.asked,
+                      "carried out after all, every dvar took late: " + std::to_string(counts.took) + " of " + std::to_string(counts.asked) +
+                          ", " + std::to_string(counts.refused) + " refused");
+                world.title.delay = 2;
+                world.SetValue(changed->dvar, own[changed->dvar]);
+                world.Run(engine, 300);
+                Check(std::fabs(world.Get(changed->dvar) - want) < 1e-4,
+                      std::string("and ") + changed->dvar + ", which took late, is asked again when the title sets it back");
+            }
+        }
+        g_title = nullptr;
+    }
+
     // A turn: Lowest until a level has loaded for 15 s, then each level for its seconds -- High, Medium, Low, Very
     // low, Lowest, High -- the report naming each; the title's own values are back at the last High.
     void TestEngineTurn()
@@ -1066,6 +1157,7 @@ int main(int argc, char** argv)
         TestEngineAccepts();
         TestEngineCheatFlag();
         TestEngineRefused();
+        TestEngineWaits();
         TestEngineTurn();
         TestEngineNeverBetter();
         TestEngineScript();

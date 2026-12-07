@@ -91,7 +91,11 @@ port's changes, which this fork shares its runtime with, are in
   write and put back. No level raises a setting above High, and a draw
   distance is never set beyond the map's. In a multiplayer program on a
   network the cuts that change what a player sees of another are held back
-  (`MW2_PRESET_ONLINE=1` lifts it). Unset, the port is as it was. Not yet run
+  (`MW2_PRESET_ONLINE=1` lifts it). Unset, the port is as it was. The wait for
+  a dvar's answer counts from the console's hand-over of the line: a level
+  chosen at the start is no longer said `REFUSED` before the title's console
+  has run (and left alone for the run), and a dvar that took later than the
+  wait is held from there (`console::Waiting`). Not yet run
   on a console: the levels and their dvars are checked against the three
   executables' registrations (`tools/aw_dvar_atlas.py`, `tests/graphics_preset_test.cpp`).
   The levels and most of their numbers are bo2-360-nx's (AlvaroEPena/bo2-360-nx,
