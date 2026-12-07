@@ -140,6 +140,92 @@ float except where all three corners agree (packed colours).
   shadow casters were a new pipeline each time the shader before them
   changed (`WritesNoColour`; `MW2_DEPTH_ONLY_PIPELINES=0` is the old way).
 
+### A draw wholly outside the view
+
+`MW2_VIEW_CULL=1` (`runtime/gpu/view_cull.cpp`, `vulkan/renderer_viewcull.cpp`;
+off unless set) leaves out a draw of triangles whose every vertex lies beyond
+one and the same plane of the view: left, right, bottom, top, or behind the
+eye. Each of its triangles is then outside the clip volume whatever its
+indices are, so the draw rasterises nothing and the picture is the one it was;
+what goes is the vertex work the chip does before it finds that out, and the
+draw's indices and vertex windows, which are not converted or copied.
+
+The title draws such draws all the time: it culls an *object* by its box and
+then draws every surface of an object it keeps. Under Induction's first
+checkpoint dialog the camera sits inside the drop pod, and 376 of the frame's
+1,235 draws and 215,000 of its 654,000 triangles are surfaces wholly out of
+view -- the pod's far side, the seats, most of the player's own body -- each
+drawn three times (depth alone, colour, the fire's light). In Recovery's
+opening it is 45 draws of 1,720.
+
+- **Where a vertex lands is read from the vertex program**, without running
+  it a vertex. Once a program (`Analyse`): its instructions are walked with
+  every register component held as constant, affine in one fetched element
+  (the position as the vertex buffer has it), or neither -- sums keep the
+  kind, a product of an affine with a constant is affine, a select by a
+  constant passes its operands, anything else of an affine is neither. A
+  program whose position's x, y and w come out affine in one element can be
+  culled by; any other is refused and its draws are made as before: one with
+  a predicate, a loop, relative addressing, a position that takes two fetched
+  values (weights and bones) or anything not linear. Advanced Warfare's world
+  and model programs all pass (the title skins on the CPU); 20 of the 97
+  programs of Induction's first three minutes are refused, 99 draws of the
+  checkpoint's 1,235, small ones.
+  The instructions the position hears of are marked then (its slice: 8 or 9
+  of a program's 9 to 43), with the constants and booleans they read.
+- **Once for a draw's constants** (`MapFor`): the slice is run on numbers --
+  the element's zero and unit vectors, with the draw's own constants -- which
+  gives the position's x, y and w as rows over the element. Run again with
+  every term taken positive it bounds what the chip's 32-bit arithmetic can
+  differ from those rows by, and a vertex counts as beyond a plane only when
+  it is beyond it by more than that bound (a few units where the world's
+  coordinates are tens of thousands).
+- **Then the draw's vertices**, from the lowest its indices name to the
+  highest (`IndexWindow`, `AllOutside`), each decoded as the fetch would
+  decode it and put through the rows, until the planes every vertex so far
+  is beyond are none -- for a draw in view, usually the first few.
+- **Not asked**: points, lines and rectangles; a draw without the viewport
+  transform, or whose scissor reaches outside its viewport (the chip need not
+  clip to the viewport's sides there); a list with the restart index in it;
+  a draw of fewer than 128 triangles (`MW2_VIEW_CULL_LEAST`: under the
+  checkpoint's dialog they are 513 of the draws and 1,200 of the 208,000
+  triangles that could go).
+
+Asked afresh for every draw that is 2.9 ms a frame of a PC's core under the
+checkpoint's dialog, and the Switch's renderer thread is about five times a
+PC's. So what an asking found is kept (`renderer_viewcull.cpp`), by the
+draw's geometry -- where its indices and its position's buffer lie -- and by
+its rows:
+
+| kept | good while | answers |
+|---|---|---|
+| the indices' lowest and highest | the guest has not written the indices (`gpu::watch`, as the kept vertex windows) | no pass over the indices |
+| the rows | by what they are made from (`KeyFor`: the slice, its constants and booleans); not looked up again while the register file's write stamps of those constants stand | the rows made once for an object's draws, whichever programs: a pass's depth-alone program and its colour ones do the same sums, and their rows are the same bytes |
+| the verdict | the vertices are unwritten and the rows are the same bytes (two numbers of them, 128 bits) | a held view; the second and third pass of a frame over one geometry |
+| a kept draw's vertices that showed it in view (five at most), and their values | the window is the same; the values while the vertices are unwritten | under other rows, the draw is in view while those vertices say so |
+| a left-out draw's box (each component's least and greatest) | the vertices are unwritten | under other rows, the draw is out when the whole box is beyond one plane (`BoxBeyond`) |
+
+and the vertices are gone through only when none of those answers. A buffer
+the title rewrites every frame -- its skinned models, whose positions are
+relative to the camera -- is watched where the watch is a byte a page (the
+Switch: `gpu::watch::Track`), and there it is gone through once a frame for
+the passes that draw it; where the watch is a page protection it is left to
+pace itself (`TrackSteady`) and such a buffer is gone through at each of its
+draws. Under the checkpoint's dialog on a PC: of 671 draws asked a frame 330
+have a verdict kept, 224 are shown in view by vertices kept, 69 are out by
+their box and 48 are gone through (76,000 vertices, the skinned ones a PC does
+not watch); the asking is 0.9 ms a frame where asking afresh is 2.9.
+
+Checked on a PC against the programs run another way
+(`tools/xenos_vertex_eval.py`): `tests/view_cull_test.cpp` on programs put
+together for it (the rows at every vertex; the slice's rows against the whole
+program's; that a constant the key does not hold never changes the rows; the
+box and the kept vertices), and `tools/view_cull_check.py` on dumped frames
+of the game (`MW2_DUMP_DRAWS`) -- every draw's rows at every vertex of its
+window (the worst 0.0074 of the bound), 375 of the 376 draws that are wholly
+beyond a plane left out, no box that leaves out a draw its vertices keep. The
+picture of the held frame is the same with it on and off.
+
 ## The frame arena
 
 Everything a draw reads that is not a texture is copied into one host-visible
@@ -707,6 +793,14 @@ size and the renderer draws into a part of them, from the first pixel:
   its pixels.
 - **Occlusion counts** of a pass drawn smaller are divided by the share of
   the title's pixels it drew, as `MW2_SCALE`'s are by the scale squared.
+- **The floor.** The load takes the scene no further down than 58% of its
+  width unless `MW2_SCENE_FLOOR` names another step: 52, 46 and 40% are
+  there for a chip that is late even at 58%, which the Switch at the
+  console's own clocks is from a match's first second to its last (3
+  December 2026: 99.9% of 74,571 world frames at 58%, the chip 24 ms a
+  frame). A lower floor is a softer picture, so nothing takes it unasked.
+  `MW2_SCENE_SHARE=46,600,58` draws two steps in turn for a comparison in
+  one run.
 - **The steps** are 92, 84, 76, 70, 64 and 58% of the scene's width and
   height (85, 71, 58, 49, 41 and 34% of its pixels; the last two since every
   chip has them, for one that starts at the console's 1024x600 and is
@@ -1444,6 +1538,279 @@ The log says what was loaded, each file closed or dropped, and after a save
 "the cache is N KB in M files; F pipelines found in it so far, C compiled
 by the driver". A report ends with the pipelines built and how many of them
 the driver compiled, which in a second run of the same level is none.
+
+## Timing the ring consumer
+
+Every draw of a frame is decoded and issued by one thread, the ring consumer,
+and what a draw costs it is what a weak phone's frame rate hangs on
+(mw3-recomp#23: 11.9 ms a frame against a 90 limit on a Snapdragon 8 Elite; on
+an AYN Thor the same scene, Modern Warfare 3's Survival on Resistance, 5.7 ms
+a frame and 1.1 microseconds a draw). Its timers (`MW2_TIME_RENDER`) add half
+again to the thread, so it is measured by sampling, and two builds are compared
+on a recorded stream (`runtime/gpu/stream.{h,cpp}`, diagnostics builds).
+
+**Recording** (`MW2_RECORD_STREAM=<file>`: from `MW2_RECORD_STREAM_AFTER`
+seconds into the run, `MW2_RECORD_STREAM_FRAMES` swaps, and the run ends). A
+run of the title is never the same twice, so the file holds what the consumer
+was given. First the command processor's state (the register file, the
+shaders loaded, the bin select and mask, the display's colour table), the live
+blocks of the physical arena and of the general heap, which
+`kernel::FromPhysical` answers from, and guest memory as it stood: the register
+aperture, the image, the bank up to its high water mark, and the blocks of the
+general heap that `FromPhysical` has answered with since the run began. Then,
+for every batch of the ring as the consumer took it: the 4 KB pages that
+differ from the recorder's copy, the heaps' blocks where they have changed,
+the copies the image pool asked for (`runtime/image_move.cpp`), and the batch's
+place in the ring. The ring and the indirect buffers are guest memory like the
+rest. The title has what a batch reads in place before it moves the write
+pointer past the batch, and the pages are looked at after the pointer is read,
+so they are at least as new as the batch needs. All of the bank is compared at
+every batch, which slows the title while it lasts (13 frames a second below).
+The recorder's copy of what it follows is a second bank, reserved in one piece
+of 512 MB, which a PC and a phone have and the Switch's heap does not (its
+largest piece is 64 MB): there the switch is refused with a line in the log.
+
+**Replay** (`MW2_REPLAY_STREAM=<file>`). The runtime starts as ever and loads
+the same executable, but the title is not entered and no blank is raised: the
+ring consumer writes the memory, installs the heaps' blocks and the
+processor's state, and executes the batches, `MW2_REPLAY_PASSES` times over
+(3). The pages go in through `gpu::watch::WillWrite`, so the texture cache,
+the kept vertex windows and the shader loads hear of them as they hear of the
+title's writes. Before each pass after the first, only the pages a pass wrote
+go back to what they were: memory the title did not write in the recording is
+not written in a replay either, and what the renderer keeps of it stays kept,
+as in play. A `WAIT_REG_MEM` nobody is there to satisfy is not waited for, and
+no interrupt is raised. Each pass says the consumer's thread's processor time
+inside the batches (its cycles on Windows, where a thread's time is counted in
+15.6 ms ticks), a frame and a draw; the first pass compiles and uploads.
+`MW2_REPLAY_CPU=<n>` holds the thread to one processor.
+
+**The same frames** (`MW2_FRAME_HASHES=<file>`, any run): a line for every
+finished frame with what the presented image's pixels sign as. Each frame is
+read back and waited for, so a timed run is made without it.
+
+Measured on Windows (an RTX 5080, `MW2_NO_SHADOW=1`, which sends vertex data
+the way a phone's goes): Modern Warfare 3, Survival on Resistance, 150 frames
+from 110 s into a scripted run, 589,588 draws in 193 batches; 477 MB of memory
+as it stood and 152,565 changed pages, a file of 1,005 MB, recorded in 11.5 s.
+Two replays by one build signed all 300 frames of two passes the same; 9 of a
+first pass's 150 frames differ from the second pass's, so builds are compared
+pass for pass. A pass after the first took the consumer 4.08 ms a frame, 1.04
+microseconds a draw at the least of three, and from 3.7 to 6.3 ms a frame
+across three runs with the PC's other threads busy: two builds are compared by
+the least of many passes, run in turn.
+
+What a replay is not. The recording is of a slowed title, its frames further
+apart in game time than in play. The changed pages are written by the
+consumer's own thread: that time is not counted, but it leaves the pages in
+the consumer's cache, where the title's writes come from another core. And the
+batches come back to back, with no limiter and no wait for the title.
+
+### What a draw costs, and what was cut
+
+Where the time went, from the scripted run sampled on Windows (the consumer's
+instruction pointer 2,000 times a second for 25 s; 31% of the samples were in
+`ntdll.dll`, taken for the thread asleep between batches) and from simpleperf
+on the Thor, which rank alike: `WriteIndices` first (9.8% of the thread on
+both), then the constants (`WriteConstants`, 7.7% on Windows), `DrawInSlot`
+(5.2%), the packet decode (`Execute` 4.3%, `WriteRegisters` 3.1%), and the
+textures of a draw (`TexturesFor` 3.5%, the look-up of a fetch constant's
+image 2.6%, `Upload` 2.1%). A frame of that scene copies 10 MB of indices,
+4.7 MB of vertex data and 4.4 MB of constants into the arena (4,942 draws),
+and no index is reused: each is rewritten with its draw's table entry in its
+high half (`EncodeIndices16`), which is what lets a run of draws be one
+hardware draw. By the processor's counters on the Thor a draw is some 9,000
+instructions and 4,000 cycles of the thread, with a frame's other work in it.
+
+Cut in December 2026 (mw3-recomp#23), every frame the same bit for bit:
+
+- **The small tables in front of the maps a draw asks** were sized for a
+  scene of a few dozen shaders and textures. Survival goes round 670 shaders,
+  some five hundred pipelines and a few hundred textures at a time, and most
+  askings fell through to a lock and a walk through a hash map: the shaders
+  of a draw (`lastShader`, 64 places a stage, now 1,024), its pipeline
+  (`recentPipelines`, 128 to 1,024), the answers for a texture slot
+  (`recentTextures`, 64 to 1,024, and the texture cache's `recentFetches`,
+  1,024 to 4,096) and the shader loads (`recentLoads`, 256 to 2,048; a load's
+  own record says whether its hash has been counted, where every load asked a
+  set). The hash maps' own code was 200 ns of a draw's 1.7 µs on the Thor and
+  is 34.
+- **Textures bound again without a lookup** once a segment, a pool copy or a
+  resolve has moved the epoch, and not looked for among the resolves' copies
+  where no resolve has gone ([textures.md](textures.md#read-when-the-draw-would-execute)).
+  An image let go no longer makes every fetch constant be looked up again.
+- **The texture cache's walks over a range of memory** ask the images at the
+  range and not every image ([textures.md](textures.md)), and what a bind
+  reads and writes of an image is together in it.
+- **A kept vertex window** is looked for first in the range the last window
+  from the same megabyte was in (`KeptWindow`), before the search.
+- **The decode** asks once a packet whether a trace is on, where two traces
+  were each asked through two guards, and takes the packet's name from a
+  table.
+- **The first 512 bytes of a draw's indices** are asked of memory when its
+  packet is decoded, ahead of the copy (`MW2_INDEX_PREFETCH`): 1 to 2% of the
+  thread in the Thor's replay, 1.5% at the least of 52 passes on Windows.
+
+Tried and taken out: a table of `kernel::FromPhysical`'s answers by address.
+Its 64 KB were read at random, four or five times a draw, and it cost 2.3% of
+the consumer on the Thor against the 1.5% the look at the two heaps costs; the
+Thor's replay is 2% faster without it.
+
+Measured, the build before against the build after:
+
+- **The same frames.** Five recorded windows on Windows, two passes each by
+  both builds, every frame signed the same: Modern Warfare 3's Survival (300
+  frames signed, 758,910 draws a pass) and campaign (200, 520,364), World at
+  War's Semper Fi (200, 167,366), Black Ops III's bots on `mp_sector` (200,
+  102,859) and Advanced Warfare's Seoul (200, 97,298). On the Thor a replay
+  does not sign the same frames twice (half of a pass's frames differ from
+  the pass before by the same build: the app's scene follows the load), so
+  the phone's proof is the visualqa pass of Modern Warfare 3's three
+  scenarios, which both builds have.
+- **The Thor in play** (Survival at a 90 limit, 70% resolution, six runs of
+  each, 200 s each; five of the six after had the address table still in):
+  91.2 to 91.3 frames a second and a 1% low of 75 to 78 before and after. By
+  the runtime's count the consumer took 5.4 to 5.8 ms a frame before and 4.8
+  to 5.4 after, and in seconds of the same number of draws 8.6 to 9.4% less
+  (three sets of runs; 11.8% in the one run without the table); in the tenth
+  of seconds with most draws (6,100 a frame) 7.3 to 7.6 ms before and 6.6 to
+  6.9 after. By the processor's counters over 100 s of each of three runs,
+  16.5 million cycles a frame at 4,117 draws before and 14.6 million at 3,738
+  after (14.0 million at 3,747 without the table): 6% fewer at the same draws
+  by the line through the runs. simpleperf's 25 s windows say what a function
+  costs but not this: a draw came out at 1.60 to 1.81 µs before and 1.38 to
+  1.56 after, as the seconds sampled happened to be.
+- **The Thor's replay** of the Survival window, the consumer held to the
+  prime core: 1.063 µs a draw and 5.38 ms a frame at the least of 26 passes.
+  The app before the cuts was built before the replay existed, so it has no
+  figure there.
+- **Windows' time** is not settled: at the least of each build's passes the
+  five windows came out between 3% more and 12% less, as the PC's other work
+  fell, and the last set was taken with a game on the same graphics card.
+
+So a draw costs the thread a tenth less on a phone, not the fifth that was
+aimed at. What is left, in % of the consumer in play on the Thor: the index
+stream (`EncodeIndices16` 7; it waits for memory, and every draw's indices
+are written again); `DrawInSlot`'s own code (5, spread over all of it: state
+it derives again that has not changed); the vertex data copied (`CopyVertices`
+4.6, `KeptWindow` and `Unwritten` 3); what the image pool's copies bring (the
+textures signed, read and uploaded again: `SignatureOf` 3.6, `SwapWords` 1.4,
+the driver 2.6); the memory watch's protection changes (4,000 a second, 20 ms
+of each second, most of the kernel's 6.6); the register writes (`WriteRun`
+3.2) and the rest of the decode (4); the constants (4.5); a texture slot's
+binding (`TexturesFor` 2.6, `Rebind` 1.8 for the image's first line, `Handle`
+and `RefreshIfChanged` 2); `kernel::FromPhysical` (1.5, most of it the
+thread-local it keeps its answers in).
+
+### The same cuts on the Switch (4 December 2026)
+
+This fork took the cuts above from the Android runtime (`696405aa`) behind a
+switch, since no console has run them: `MW2_DRAW_CUTS=0` is the consumer as it
+was (the tables' old numbers of places, a lookup at every epoch, a look among
+the resolves' copies for every fetch, walks over every image, the set of
+shaders seen asked at every load, no hint, no prefetch), unset takes them, and
+`MW2_DRAW_CUTS_TURN=<frames>` has the two take turns inside one run with each
+second's report line saying which. What one keeps is good under the other.
+
+Three things are not as there, for the Switch's memory:
+
+- **No image is never bound again without a lookup.** An upload that found
+  no room answers with no image and is made again when its wait is up
+  ([textures.md](textures.md#images-and-samplers)), and the lookup is where
+  the wait is counted: bound again as it stood, a refused texture stayed the
+  black stand-in (the replay below under `MW2_TEXTURE_REFUSE=7` signed other
+  frames until this was so).
+- **The buckets are one piece of memory**, fifteen places for each 64 KB,
+  asked for once with the first texture. A vector a bucket would have asked
+  the heap for small pieces as a level's textures came, which lie between the
+  large ones for the rest of a launch. A bucket with more images than places
+  only counts them, a walk that meets one asks every image, and it is counted
+  again when an image leaves it; the end of the run says how many walks did.
+- The order of an image's members was not taken (this fork's image has
+  others), nor the one test a packet for two traces it does not have.
+
+The same frames, on the PC: 200 recorded frames of Ascend with six bots
+(655,406 draws a pass, three passes; the console's settings said out loud, the
+scene held at 58%). With the cuts, without them and with the two in turn
+every seven frames, all 600 frames sign as the build before the cuts signs
+them; with one upload in seven refused the three again sign alike and as the
+build before does, with the same 224 refusals and 202 textures made again; a
+texture budget of 48 MB the same. `MW2_VERIFY_TEXTURE_SPANS=1`: 7,674 walks, no
+span out of date, no full bucket. A frame asked the maps for a texture 1,956
+times without the cuts and 597 with them (1,039 bound again without).
+
+What it is worth is the console's to say. On the PC, with other work running
+beside it (the least of nine passes, three runs of each in turn): 3.40 ms a
+frame and 1.04 us a draw with the cuts, 3.59 and 1.10 without, 5% less; "without"
+here still walks the spans rather than the images, so it flatters the old
+code a little. Memory: about 1 MB more for good (0.35 MB of tables in the
+program's data, the buckets' 0.5 MB, 28 bytes an image slot).
+
+### What the chip is asked for besides the draws
+
+A frame is the title's draws and what the renderer puts between them: the
+clears, the copies, the display's colour table. On a PC those are a seventh
+of the chip's frame in a match (the pass table of `MW2_TIME_PASSES`: the
+scene's nine passes 77%, the frame with the interface 5%, clears, resolves and
+copies 14%); on the Switch's chip, where a frame is 21 to 54 ms, about 10 ms
+lie outside the scene's passes. Two of them are not needed, and
+`MW2_CHIP_CUTS` leaves them out (4 December 2026; the Switch build's default
+since a console drew them, below):
+
+- **A depth target is cleared once something was drawn into it.** The title
+  clears every depth surface above a base before each pass, and a target
+  nothing had been opened on since its last clear was already left alone.
+  But a pass opened on a target writes nothing by itself: it loads and
+  stores. The frame with the interface is drawn with a 1280x720 depth target
+  bound and no depth test; the small targets likewise. So a target counts as
+  written once a draw whose state can write depth (the test and the write on)
+  or stencil (its test on) is drawn into it, and the title's clear of one
+  that still holds the last clear's zero is left out. In Ascend with six
+  bots: 4.2 clears a frame, 9.3 MB of depth, without; 1.0 and 2.4 MB with
+  (the scene's own). For the chip's coarse depth (ZCULL) such a target is
+  what a target is today between two of its own passes with another's in
+  between: loaded, never cleared twice.
+- **The copy to the presented image and the colour table are one pass.** The
+  frame was copied into the image the window is handed and the table applied
+  there by a compute pass over it: two passes over 1280x720 of 8-bit pixels.
+  Where the frame is an 8-bit image of the presented one's size (a title that
+  draws its front buffer at the display's size, at scale 1) a second compute
+  pipeline reads the frame's own texel and writes the presented image through
+  the table. Nothing is filtered or converted on the way, so the presented
+  image is what the two passes made, to the bit. Any other frame goes the old
+  way, and so does every frame if the driver refuses the pipeline.
+
+The same frames, on the PC: the 600 replayed frames of Ascend sign the same
+with neither, with each, with both, and with both and none in turn every
+seven frames (`MW2_CHIP_CUTS_TURN`); the log's `renderer: the title's clears
+of a depth target` and `display:` lines say how many clears were left out and
+that every frame took the one pass. Memory: one compute pipeline and three
+descriptor sets more with `table`, nothing with `depth`.
+
+On the console (4 December 2026, both and none in turn inside one launch,
+`MW2_CHIP_CUTS_TURN`): the picture is the same in the looks of both arms on
+Retreat, on Ascend and in Exo Zombies (20 looks with them, 8 without), no
+pipeline was refused, and the chip's frame is shorter by 0.9 ms on Retreat
+with six bots (21.1 against 21.9 at equal indices), 0.8 in its lobby, 2.6 on
+Ascend, 0.9 on a frame of Induction the title held still (56.3 against 57.3,
+four turns of each within 0.1 ms), 1.0 in Recovery (40.0 frames a second
+against 37.7) and 0.3 to 5.7 in four Exo Zombies matches; 7.9 MB of depth a
+frame is not cleared in a match and 11.3 in Exo Zombies. The Switch build
+takes both unless `MW2_CHIP_CUTS=0` says otherwise
+(`horizon::ApplyDefaults`); a build for anything else takes neither until a
+device of its kind has drawn them.
+
+What is not cut, and why the campaign's first level is 54 ms: the chip's time
+there follows the indices drawn (11.5 ms and 6.0 ms more for each megabyte of
+the 32-bit index stream, a megabyte being 87,000 triangles). The renderer
+adds no pass and repeats no draw: a draw of the title's is one draw here, and
+a quarter of a match's triangles are the title's own depth-only draws (its
+prepass and its shadow maps; `MW2_COUNT_PRIMITIVES`), as on the console. The
+indices are copied each frame as 32 bits because a draw's place in the frame's
+table rides in their upper half ([the frame arena](#the-frame-arena)): twice
+the index bytes of the title's 16, which is the renderer's thread's cost, not
+the chip's. What a vertex costs the chip is its shader, which fetches and
+byte-swaps its own attributes.
 
 ## Not implemented
 

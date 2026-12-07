@@ -17,8 +17,9 @@
 #endif
 #if defined(AW_TITLE)
 // The campaign's words for an in-engine cutscene and for a pause are two of
-// the title's dvars: the first kept as the title registers it, the second's
-// value as the title writes it (the hooks at the foot of this file).
+// the title's dvars: both kept as the title registers them (Registered, which
+// graphics_preset.cpp's hook on the registration routine calls), the value of
+// each read where it is.
 #include <ppc_recomp_shared.h>
 #include "title.h"
 #include "guest.h"
@@ -46,15 +47,16 @@ namespace
     uint32_t g_filmRaises = 0;
     int64_t g_filmRaisedAt = 0, g_filmHeldMs = 0;
 
-    // The dvar that says an in-engine cutscene has the view (load_boost.h's
-    // kCutsceneDvar), once the title has registered it; 0 until then, and in
-    // an executable whose registrations are not hooked.
-    std::atomic<uint32_t> g_cutsceneDvar{ 0 };
+    // The dvars that say an in-engine cutscene has the view (load_boost.h's
+    // kCutsceneDvar) and that the game is paused (kPausedDvar), once the title
+    // has registered them; 0 until then, and in an executable whose
+    // registrations are not hooked.
+    loadboost::Watched g_watched;
 
     bool CutsceneSaid()
     {
 #if defined(T_Dvar_Register)
-        const uint32_t dvar = g_cutsceneDvar.load(std::memory_order_acquire);
+        const uint32_t dvar = g_watched.cutscene.load(std::memory_order_acquire);
         if (!dvar) return false;
         static bool found = false;   // the poll's thread only
         if (!found)
@@ -69,14 +71,10 @@ namespace
 #endif
     }
 
-    // The dvar that says the game is paused (load_boost.h's kPausedDvar),
-    // kept the same way.
-    std::atomic<uint32_t> g_pausedDvar{ 0 };
-
     bool PauseSaid()
     {
 #if defined(T_Dvar_Register) && defined(T_DVAR_INT)
-        const uint32_t dvar = g_pausedDvar.load(std::memory_order_acquire);
+        const uint32_t dvar = g_watched.paused.load(std::memory_order_acquire);
         if (!dvar) return false;
         static bool found = false;   // the poll's thread only
         if (!found)
@@ -261,6 +259,8 @@ void loadboost::Report()
     }
 }
 
+void loadboost::Registered(const char* name, uint32_t dvar) { g_watched.Note(name, dvar); }
+
 void loadboost::BeginTrace()
 {
 #if !defined(MW2_SWITCH)
@@ -280,21 +280,3 @@ void loadboost::BeginTrace()
     }, nullptr, 64 * 1024, "load boost");
 #endif
 }
-
-#if defined(T_Dvar_Register)
-// The title registers a dvar (every registration goes through this routine):
-// the ones that are the cutscene's and the pause's words are kept as they go
-// by.
-GUEST_HOOK(T_Dvar_Register)
-{
-    const uint32_t name = ctx.r3.u32;
-    GUEST_ORIG(T_Dvar_Register)(ctx, base);
-    const uint32_t dvar = ctx.r3.u32;
-    if (!name || !dvar) return;
-    const char* text = GuestPtr<const char>(name);
-    if (loadboost::SameName(text, loadboost::kCutsceneDvar))
-        g_cutsceneDvar.store(dvar, std::memory_order_release);
-    else if (loadboost::SameName(text, loadboost::kPausedDvar))
-        g_pausedDvar.store(dvar, std::memory_order_release);
-}
-#endif

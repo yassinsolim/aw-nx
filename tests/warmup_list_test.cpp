@@ -28,6 +28,7 @@
 #include "gpu/vulkan/renderer_state.h"
 #include "gpu/vulkan/warmup_floor.h"
 #include "gpu/internal.h"
+#include "gpu/draw_cuts.h"
 #include "platform.h"
 #include "report.h"
 #include "switch/horizon.h"
@@ -260,6 +261,10 @@ namespace vk::shaders
     VkPipelineRasterizationStateCreateInfo Rasterisation() { return {}; }
     const VkSpecializationInfo* NoAlphaTest() { return nullptr; }
 }
+
+// The draw cuts' switch (runtime/gpu/draw_cuts.cpp), which the pipelines'
+// tables ask for their size: taken, as a player has them.
+std::atomic<bool> gpu::cuts::g_on{ true };
 
 void gpu::detail::SetCurrentDrawStage(const char*) {}
 void report::Add(report::Cost, uint64_t) {}

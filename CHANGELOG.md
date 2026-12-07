@@ -17,8 +17,10 @@ console's own clocks, as in 0.3.1.
 
 **To update**, build the three programs again from your discs, as for 0.3.1
 (`git pull` and `switch/setup.sh` on a PC, or your builder's workflow again),
-and copy them over the old ones in `sdmc:/aw-nx/bin`. The launcher is the same
-as 0.3.1's.
+and copy them over the old ones in `sdmc:/aw-nx/bin`, and the launcher
+(`aw-nx.nro`) over the old one in `sdmc:/switch/aw-nx`: its settings have new
+rows (Graphics level, CPU cores, Campaign picture, and Handheld boost under
+Clocks), each of which changes nothing until you choose it.
 
 - **The first mission loads faster.** Induction's loading screen took 23 s on
   the console against 38 s with 0.3.1 (the same console and settings). The
@@ -43,8 +45,8 @@ as 0.3.1's.
   raised. A pause menu, or one of the game's boxes that holds the level, over
   a cutscene gives the processor back after 3 seconds and raises it again
   when the cutscene goes on. An override you set in Horizon-OC's overlay is
-  left as it is, and with **Clocks: Nintendo's highest** or **Overclock**
-  chosen your choice wins and neither boost runs.
+  left as it is, and with **Clocks: Nintendo's highest**, **Overclock** or
+  **Handheld boost** chosen your choice wins and neither boost runs.
 - **A little warmer while they last.** The chip peaked at 45 to 47 °C in these
   launches, against 43 °C with 0.3.1. What the raises take of the battery was
   not measured: the console was on its charger.
@@ -233,6 +235,328 @@ The entries below are the detail behind these, newest first.
   looked for there; its loads and films are raised for as the campaign's are,
   which no console has run yet. (`runtime/load_boost.h`,
   `docs/switches.md`.)
+
+- **A draw wholly outside the view is not made (`MW2_VIEW_CULL=1`, off unless
+  set)**. Advanced Warfare culls an object by its box and then draws every
+  surface of an object it keeps; on the Switch a triangle costs its vertices
+  whether it is seen or not. A draw of 128 triangles or more whose every
+  vertex lies beyond one plane of the view is left out, by the draw's own
+  vertex program and constants, so the picture is the one it was
+  ([docs/rendering.md](docs/rendering.md), "A draw wholly outside the view";
+  `tests/view_cull_test.cpp`, 676 checks). On a console, the campaign, one
+  launch with the key in turn: Induction's first checkpoint, the scene's pass
+  29.94 to 21.10 ms and 22.9 to 28.0 frames a second (the scene alone), the
+  renderer's thread 18.7 to 19.1 ms; Recovery 34.5 to 35.0. In the
+  multiplayer it has run on a PC only (title update 17, Retreat, six bots):
+  33 draws and 22,000 of about 177,000 triangles a frame left out, and 200
+  recorded frames replayed three times are byte for byte the same pictures
+  with the key unset and with it in every form (on, every draw asked afresh,
+  nothing kept, every buffer watched), where leaving one vertex program's
+  draws out changes 599 of the 600. With it come three diagnostics that run
+  only when asked for: `MW2_DUMP_DRAWS`, `MW2_TRACE_LOD`, `MW2_TRACE_LIGHTS`.
+- **A dvar's value in the log (`MW2_DVAR_LOG=<name>,<name>...`, nothing when
+  unset)**. Advanced Warfare's executables have no `Com_Printf`: a dvar's name
+  at the console answers nothing, and `MW2_ENGINE_LOG` has nothing to show
+  ([docs/switches.md](docs/switches.md)). The named dvars are read out of the
+  dvars themselves instead, found as the title registers them (the routine
+  the graphics levels already hook, in all three executables), and said as
+  `dvar: <name> = <value> (default <default>)` or `dvar: <name> not found`:
+  all of them 15 s after a level runs and 30 presents after each console
+  line, and one alone whenever its value is not the one its last line said.
+  Shown on Windows, in the campaign (Seoul) and in a match of title update
+  17's multiplayer: `r_dlightLimit` and `fx_draw_omniLight` before and after
+  the console lines that set them; without the key the log has no such line.
+  The rules are in `tests/dvar_log_test.cpp` (32 checks). Not yet on a console.
+- **Decoded XMA frames kept (`MW2_XMA_CACHE`, off by default)**. The XMA decoder
+  runs on the thread that kicks it, the title's sound thread, at about 5 to 6 %
+  of a core named in the console's profile (the study's figure: a ninth of a
+  core, 747 frames a second). A sound the title plays again and again decodes
+  the same frames again and again; Black Ops II's port keeps them
+  (AlvaroEPena/bo2-360-nx, GPL-3.0, [THIRD_PARTY.md](THIRD_PARTY.md): 88 to
+  90 % served, +3.8 % frames a second, their figure). `runtime/apu/xma_frame_cache.h`
+  keys a frame by 128 bits over its packet, the packet this context's decoder
+  was given before it, the rate and the channels, in four-way sets of 2 KB
+  slots, 16 MB (`MW2_XMA_CACHE_MB`), the least recently used of a set out.
+  Always, whatever the switch, the keys are counted against models of 4, 16 and
+  64 MB and an `xma cache:` line every ten seconds says what each would have
+  held. `MW2_XMA_CACHE=verify` decodes every frame and compares a held one with
+  the decoder's (`N frames served, N compared with a fresh decode, 0 differed`);
+  `on` serves it and keeps the frames the decoder was spared (64 a context at
+  most) to give it before the next frame it decodes, so its state is exact
+  whatever the key's depth, decodes one served frame in 1,024 and compares, and
+  stops serving at the first difference; `MW2_XMA_CACHE_TURN=<frames>` takes
+  turns inside one run. A sound served for more than 64 frames pays its decode
+  back in bursts, so the saving is for short sounds. Tested on decoders made
+  in the test (2,039 checks); nothing yet on a console (`CONSOLE-AB-xma.md`).
+
+- **The fastfile stream decoder, written for the host and checked against the
+  title's own (`MW2_NATIVE_LZX`, off by default)**. The XDK's LZX decoder is
+  5.9 % of the Database thread's samples in a match with six bots on Ascend,
+  and most of a level's load. Advanced Warfare has the same function in
+  all three executables (`sub_82152CC8` in the update's multiplayer,
+  `sub_82147A48`, `sub_8264C168`), instruction for instruction, and
+  `runtime/native_lzx.h` is Black Ops II's port's decoder
+  (AlvaroEPena/bo2-360-nx, GPL-3.0, [THIRD_PARTY.md](THIRD_PARTY.md))
+  adapted to it, whose measurement there was 1.9 times the recompiled
+  function a call. `runtime/native_check.h` is the checked phase later
+  natives reuse: `verify` makes every call with the title's own and holds it
+  against the native one (every byte written, r3, the callee-saved registers,
+  the state) and says `N calls held against the title's own, 0 differed`;
+  `on` makes the calls natively, holds one in 1,024 and switches the native
+  one off at the first difference; `MW2_NATIVE_LZX_TURN=<frames>` takes turns
+  inside one run. An `lzx:` line every ten seconds says the calls and the
+  time a call and a MB take each way. Tested against the title's own
+  recompiled function in all three trees (4,000 random states and 60 made
+  streams each: 0 differed) and against streams made by an encoder in the
+  test; the console's runs are in `CONSOLE-AB.md`.
+
+- **Graphics levels: `MW2_PRESET` (Advanced Warfare, all three executables)**.
+  High (the Xbox 360's own settings), Medium, Low, Very low and Lowest, each a
+  table in `runtime/graphics_preset.h` with what a player loses beside it, a
+  Graphics level row in the launcher, and `MW2_PRESET_TURN` to run the five in
+  turn inside one match for a measurement. The dvars are asked for through the
+  title's console, read back, and logged one line each (`asked 1200, reads
+  1200`, or `REFUSED`); the cheat flag is lifted only for the preset's own
+  write and put back. No level raises a setting above High, and a draw
+  distance is never set beyond the map's. In a multiplayer program on a
+  network the cuts that change what a player sees of another are held back
+  (`MW2_PRESET_ONLINE=1` lifts it). Unset, the port is as it was. The wait for
+  a dvar's answer counts from the console's hand-over of the line: a level
+  chosen at the start is no longer said `REFUSED` before the title's console
+  has run (and left alone for the run), and a dvar that took later than the
+  wait is held from there (`console::Waiting`). Not yet run
+  on a console: the levels and their dvars are checked against the three
+  executables' registrations (`tools/aw_dvar_atlas.py`, `tests/graphics_preset_test.cpp`).
+  The levels and most of their numbers are bo2-360-nx's (AlvaroEPena/bo2-360-nx,
+  GPL-3.0; THIRD_PARTY.md).
+
+- **Worker2's walk of the job queues, made natively: `MW2_WORKER_WALK`**
+  (Advanced Warfare, all three executables). The console's profile has
+  `sub_8227E5A0` (the engine's Worker2 loop) at 19.6% of that thread's samples:
+  the thread takes two of the 35 command types and goes round its walk at once,
+  finding nothing, whenever the shared hint word names another type, until
+  another worker has run it. `MW2_WORKER_WALK=off|verify|on` (the checked phase of
+  `native_check.h`, copied from branch `nx-stream`) counts and times the title's
+  own, holds a native walk against it, or runs the native one, with a `_TURN`
+  to alternate them in one run; `MW2_WORKER_WALK_POLL` chooses what replaces
+  going round (yield, the default, spin, sleep, return). Off, as it was. Not
+  yet run on a console: the walk is held to the title's own on 40,000 states
+  and under real threads (`tests/worker_walk_test.cpp`: each command run once,
+  Worker2 only its types, none left). The waits' design follows
+  bo2-360-nx's (AlvaroEPena/bo2-360-nx, GPL-3.0; THIRD_PARTY.md).
+
+- **Frame rate at the console's own clocks: what a frame waits for, and what
+  was cut**. What a match with six bots waits for
+  depends on its map. Retreat waits for the graphics chip in four of its
+  seconds in five (3 December's runs of seven maps). Ascend, which the runs
+  of 4 December measured, waits for the chip in a third of its seconds and
+  for a processor core in half: every core is 95 to 99% busy in play there,
+  the game's threads on 3.0 to 3.4 of the four and other programs on the
+  rest. The display is not what either waits for: frames come 21 to 50 ms
+  apart whatever the screen's 16.7 ms, and the renderer waits for the window
+  1 to 8% of the time. Exo Zombies and the campaign wait for the chip.
+  - `MW2_SCENE_FLOOR=<percent>` lets the scene be drawn below 58% of its
+    width while the chip is late (52, 46 or 40): a softer picture for more
+    frames, a player's choice. `MW2_SCENE_SHARE=46,600,58` compares two
+    steps in one run.
+    On the console (4 December 2026, two shares in turn inside one launch):
+    at 46% the campaign's Recovery runs 40.4 frames a second against 37.5
+    and Induction's heaviest view 18.0 against 17.0; a match on Retreat or
+    Ascend gains nothing; at 40% Exo Zombies gains one to two. The picture
+    is plainly softer, so it is a choice, and the campaign's alone: the
+    launcher's **Campaign picture** row (Sharper by default; Softer is
+    `MW2_CAMPAIGN_SCENE_FLOOR=46`, which the multiplayer does not read).
+  - The renderer's thread does less for each draw: larger tables in front of
+    the maps a draw asks, a texture bound again without being looked up, the
+    texture cache asking only the images at a range of memory (the Android
+    runtime's cuts of 2 December). The PC's replay of 200 frames of Ascend
+    with six bots signs every frame the same with them and without, also
+    with one texture upload in seven refused. On the console, the two in
+    turn inside one match (`MW2_DRAW_CUTS_TURN=600`): 18.1 ms of the thread a
+    frame with them against 20.0, and 37.7 frames a second against 36.6.
+    `MW2_DRAW_CUTS=0` is the thread as it was. About 1 MB more memory.
+  - With `MW2_REPORT=1` the Switch's log now ends with what each of the
+    game's threads took of a core in play, and their sum. With
+    `MW2_HEARTBEAT` beside it a `cores:` line a heartbeat says what each
+    core idled, what each thread took and at which priority, what the
+    process's unnamed threads took (the driver's and the like) and what went
+    to other programs; the title's own names for its threads are in it
+    (Server, Backend, Worker0), and where the kernel says, the shares core
+    by core.
+  - Letting the game's main thread and its frame threads onto the ring
+    consumer's core while that waits was measured and is not taken: with
+    the view held equal the launches with it lie inside the spread of those
+    without, since that core idles only 4 to 7% of a match
+    ([docs/runtime.md](docs/runtime.md#the-switchs-cores)).
+  - The sound is a third of a core at the highest priority: the log's `xma:`
+    line now says what decoding took of the thread that kicks it, and what
+    opening codecs did.
+  - **Nintendo's highest clocks and the overclock are not asked for on a low
+    battery**: under 30% without a charger that gives enough the game keeps
+    the console's own clocks, and gives back the ones it holds when a run
+    comes to that (the launcher's **Clocks** row and the log's `clocks:`
+    line say so).
+    `MW2_CLOCKS_TURN=<frames>` has a choice and the console's own take
+    turns inside one run, to measure what the choice is worth: a measuring
+    tool, in a build configured with `-DAW_NX_CLOCKS_TURN=ON` and in no
+    player's.
+  - `MW2_FPS_AUTO=1` was measured on the Switch and is not a launcher
+    choice: on Ascend it held a match to 30 from the level's opening on (29
+    frames a second against 35 without it), and with a 40 step
+    (`MW2_FPS_STEPS=60,40,30`) it went to 30 after 18 seconds and stayed
+    there (27 against 34 to 41). The launcher's 30 is the same hold.
+  - `MW2_CHIP_CUTS=all` leaves out two things the graphics chip was asked
+    for every frame: the title's clear of a depth target nothing was written
+    into since the last (three of a match's four clears a frame, 6.9 of
+    9.3 MB), and the copy of the frame before the display's colour table,
+    which now reads the frame itself. The PC's replay signs every frame the
+    same with them, without, and in turn (`MW2_CHIP_CUTS_TURN`). On the
+    console, both and none in turn inside one launch (4 December 2026): the
+    same picture in every look, and the chip's frame 0.9 ms shorter on
+    Retreat with six bots, 0.8 in its lobby, 2.6 on Ascend, 0.9 on a frame
+    of the campaign held still (56.3 ms against 57.3), 1.0 in Recovery (40.0
+    frames a second against 37.7) and 0.3 to 5.7 in four Exo Zombies
+    matches. So the Switch build takes both by default; `MW2_CHIP_CUTS=0`
+    is the frame as it was
+    ([docs/rendering.md](docs/rendering.md#what-the-chip-is-asked-for-besides-the-draws)).
+  - The command stream can be recorded and played back without the game
+    (`MW2_RECORD_STREAM`, `MW2_REPLAY_STREAM`) and every frame's pixels
+    signed (`MW2_FRAME_HASHES`), as in the Android runtime: what shows a
+    change draws the same frames, and what a draw costs the renderer's
+    thread ([docs/rendering.md](docs/rendering.md#timing-the-ring-consumer)).
+    A PC or a phone records; the Switch refuses to, its heap having no room
+    for the recorder's copy of the memory.
+  - `MW2_TIME_PASSES` lists the frame's way to the presented image (the
+    copy and the display's colour table) as a row of its own, and
+    `MW2_TRACE_PACING` fits the Switch (24 MB) and names its threads;
+    `tools/pacing_table.py` reads it.
+  - **Three driver paths the Mesa patch carries and the renderer never
+    asked for** (the Black Ops II port's `bo2-360-nx`, GPL-3.0, switches
+    them on), each off until a console run has shown it:
+    `MW2_NVK_STATE_COPY=1` (a pipeline bind copies only the fixed-state
+    groups whose fingerprint differs; exact, and Mesa compares it with the
+    usual copy on its first 20,000 binds and one in 1,024 after, turning it
+    off on a difference),
+    `MW2_NVK_COPY_ENGINE=1` (image-to-image copies on the copy engine: it
+    moves work from the recorder thread to a chip that Retreat already
+    waits for) and `MW2_NVK_KIND_VIEWS=1` (one mapping of a texture block per
+    memory kind). Each has a `_TURN` that has it and the old path take
+    turns inside one launch, and `MW2_REPORT=1` logs what each did every 10
+    s. The log's `nvk: driver paths` line says the three states at start.
+    Not run on a console: the PC checks that the structures the renderer
+    reads match the patch (`ctest nvk-switch`).
+  - **Build options for how the runtime is compiled** (the Black Ops II port
+    builds all of its code with `-O3`, LTO and profile-guided optimisation
+    and reports +9.8% from LTO and +9.0% from PGO on theirs; here the guest
+    code is clang's static library, which these do not touch, and only the
+    runtime, the renderer and the XMA decoder are GCC's):
+    `-DAW_NX_RUNTIME_O3=ON` takes `-O3` for the files the console's profile
+    names (the renderer and what feeds it, the kernel's waits, the sound and
+    the decoder's hot files), `-DAW_NX_RUNTIME_LTO=ON` links the runtime and
+    the decoder with `-flto`, and `-DAW_NX_RUNTIME_PGO=generate|use`
+    prepares GCC's profile counters (written to `sdmc:/aw-nx/pgo` at
+    `exit()`; the training run is a console's). All off by default; the
+    frame pointer stays, since the crash report, the hang dump and
+    `MW2_PROFILE` walk it. All three programs build with the options on and
+    off on a PC; none has run on a console. `-O3` adds 113 KB of code to a
+    40 MB program, LTO takes 120 to 150 KB off it
+    ([docs/runtime.md](docs/runtime.md#how-the-switchs-runtime-is-compiled)).
+
+- **Clocks: Handheld boost, the graphics chip at 460.8 MHz in the hand (off
+  unless you choose it).** In the hand the console gives a game the graphics
+  chip at 307.2 MHz, and that is what this game waits for most there: in
+  four seconds of five on Retreat with six bots, in a third to a half of
+  them on Ascend, in nearly all of Exo Zombies and of the campaign's first
+  two levels (the console's runs of 3 and 4 December). The system has a
+  setting of its own for the hand that runs the chip half as fast again,
+  460.8 MHz with the CPU and the memory as they are, which a game asks for
+  through the system's own service: *Zelda: Breath of the Wild*, *Super
+  Mario Odyssey* and *Mortal Kombat 11* run so. **Settings, Clocks: Handheld
+  boost** (`MW2_CLOCKS=gpu460`) asks for it. It is no overclock: the game
+  sets no clock, opens no clock tool's service and needs no Horizon-OC;
+  docked play is as it was; a rate you set for the graphics chip in
+  Horizon-OC or sys-clk goes over it; and what the console had comes back
+  when the game closes, or at its next start if the system ended it. It
+  costs battery, as in those games. **No console has run it on this line
+  yet**: how many frames it gives, what it takes of the battery, and whether
+  the system keeps it in place after sleep and after the dock are to be
+  measured; the rules (which setting, what is given back and when) are in
+  `tests/clock_choice_test.cpp`. That the system offers it to any game,
+  which setting leaves the memory alone, and that the clocks follow the
+  request a moment later, are
+  [bo2-360-nx](https://github.com/AlvaroEPena/bo2-360-nx)'s findings
+  ([THIRD_PARTY.md](THIRD_PARTY.md)).
+
+- **The console's own clocks come back after a game the system ended, also
+  when the console had been docked and taken out again** (consoles without
+  Horizon-OC, with **Clocks** at Nintendo's highest or Overclock). While the
+  game holds the clocks it keeps `sdmc:/aw-nx/clocks.txt`, and a start that
+  finds the file puts back what a run the system ended had left. The file
+  names the mode its rates are for, docked or in the hand, and was written
+  again only when a mode's own rate was new to the game: docked and taken
+  out again, it went on naming the dock, and the next start in the hand left
+  the clocks where the ended run had them, until the console was next
+  docked, taken out or put to sleep. The file now names the mode the console
+  is in, and is written before the game's rates are set again in that mode
+  (`runtime/switch/clock_choice.h`'s `Stale`; the sequence is in
+  `tests/clock_choice_test.cpp`). Shown by that test on a PC; no console has
+  run it.
+
+- **What the title reads, counted, and the image packs' re-reads paced like a
+  disc** (`runtime/kernel/read_pace.*`). The log now says every ten seconds
+  and at the end what the title read, by kind of file (the image packs, the
+  other packs, the fastfiles, the movies) and by thread: reads, MB, how much of
+  it was read before in the run, the time in the reads (`io:` lines), with the
+  image pool's moves of the same ten seconds beside them (`image pool:`). That
+  settles what the 4 December runs could not tell: whether the streaming is
+  bound by its reads or by the pool's own work (on one map the pool moved
+  85,005 blocks in 292 s, and the Database thread's top three functions were
+  the pool's allocator search, the fastfile decoder and a memmove).
+  `MW2_READ_PACE=<MB/s>` holds the image packs' re-reads to a rate, as Black
+  Ops II's port for the Switch does for its `.ipak` files (4 MB a second in a
+  match, where its game read 6.4: 4.3 % more frames in its own A/B on a
+  console; the design is AlvaroEPena/bo2-360-nx's, GPL-3.0): a first read, a
+  level's load and every other file go at the card's speed. Off unless set, and
+  no console has run it; `MW2_READ_PACE_TURN=<frames>` has paced and not paced
+  take turns inside one match ([docs/switches.md](docs/switches.md)).
+
+- **The Switch's fourth core, by choice**. `MW2_CPU_CORES` (the launcher's **CPU
+  cores** row) says what the game does with core 3, which the system keeps and
+  which a process has only if its NPDM allows it: a forwarder made in Sphaira
+  with CPU Cores 4, or a patched `hbl.nsp`. Unset is the placement every run
+  has had, every thread allowed on it. `3` keeps every thread, the ones libnx
+  makes included, to cores 0 to 2. `4` is `3` with rules
+  (`MW2_CPU_CORES_RULES`; by default `Server` shares core 3 and the sound's
+  mixer has it alone, at its priority), a meter of core 3 read every second
+  (the log's `core3:` lines) and a failsafe that puts every thread back on
+  cores 0 to 2 when the threads pinned there hold over 85% of it for 2 s.
+  `MW2_CPU_CORES_TURN=<world frames>` takes the three in turn inside one run,
+  for `frame_table.py --ab`. With three cores the log says so and nothing
+  changes. The key replaces `MW2_CORE3` (`3` is `MW2_CORE3=0`). The clamp, the
+  rules, the meter and the failsafe are bo2-360-nx's design, written again for
+  this game's threads ([docs/fourth-core.md](docs/fourth-core.md),
+  [THIRD_PARTY.md](THIRD_PARTY.md)). Tested on a PC (`tests/core3_test.cpp`,
+  `tests/hbl_core3_test.py`); no console run yet, and what it is worth is for
+  one to say. `switch/dev/hbl_core3.py` gained `--show` and `--like-forwarder`.
+
+- **The launcher's settings with the new rows.** Graphics level and CPU cores
+  are two rows more, and Clocks has Handheld boost: 21 settings, under which
+  the Clocks row's text (14 lines) no longer fitted above the status line.
+  The list now shows as many of its rows as leave the chosen setting's text
+  whole, the chosen row among them, and the header says which (`SETTINGS 5 to
+  21 of 21`); with any other row chosen the whole list is drawn, as before.
+  Built for the Switch; not yet seen on a console's screen.
+
+- **`MW2_TIME_PASSES` tells a pass's depth from its colour.** The campaign's
+  scene is one rendering instance, its depth drawn alone and then its colour
+  (a third of its triangles are for depth alone), and the pass timer gave the
+  two as one figure: 26 to 27 ms of the Switch's chip a frame at Induction's
+  first checkpoint, whatever the scene's size. A timestamp is now written
+  where the draws' colour write mask changes inside an instance, and each such
+  pass has a row of its own after the table: depth alone and colour, each
+  with its ms, draws and triangles a frame. The table's rows are as they
+  were; without the key nothing is written or asked of the driver
+  (`tests/pass_split_test.cpp`). No console has run it yet.
 
 ## 0.3.1
 

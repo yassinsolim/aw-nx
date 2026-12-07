@@ -39,6 +39,10 @@
 //     ends, under the same 240 s cap.
 //   * What a movie is: Bink's header, the idle trailer, play counted as the
 //     renderer counts it.
+//   * The two words as the title registers them (Watched, which the one hook
+//     on the registration routine feeds, graphics_preset.cpp's): the
+//     cutscene's and the pause's dvar kept by name in any case, each in its
+//     own place; any other name, a null name and a null dvar left alone.
 #include "load_boost.h"
 
 #include <cstdint>
@@ -557,6 +561,16 @@ namespace
         Check(!loadboost::Enabled(clocks::Parse("oc"), nullptr), "MW2_CLOCKS=oc: off");
         Check(!loadboost::Enabled(clocks::Parse("oc"), "1"), "MW2_CLOCKS=oc with MW2_LOAD_BOOST=1: off");
         Check(loadboost::Enabled(clocks::Parse("stock"), nullptr), "0.3.0's stock is the console's own: on");
+        // From MW2_CLOCKS as written: the handheld boost is the player's choice too.
+        Check(loadboost::EnabledFor(nullptr, nullptr) && loadboost::EnabledFor("console", nullptr) &&
+                  loadboost::EnabledFor("0", "1") && loadboost::EnabledFor("stock", nullptr),
+              "MW2_CLOCKS as written, the console's own: on");
+        Check(!loadboost::EnabledFor("gpu460", nullptr) && !loadboost::EnabledFor("gpu460", "1"),
+              "MW2_CLOCKS=gpu460 (the handheld boost, whose clocks.txt line a boost's would write over): off");
+        Check(loadboost::EnabledFor("GPU460", nullptr),
+              "a word that is no choice (MW2_CLOCKS is read as written) is the console's own: on");
+        Check(!loadboost::EnabledFor("max", nullptr) && !loadboost::EnabledFor("oc", "1") && !loadboost::EnabledFor(nullptr, "0"),
+              "MW2_CLOCKS as written: max, oc and MW2_LOAD_BOOST=0 as before");
         Check(loadboost::On(nullptr) && loadboost::On("") && loadboost::On("1") && loadboost::On("yes") && !loadboost::On("0"),
               "MW2_LOAD_BOOST: 0 is off, anything else on");
         Check(loadboost::Known(nullptr) && loadboost::Known("") && loadboost::Known("0") && loadboost::Known("1") &&
@@ -1673,6 +1687,35 @@ namespace
             Check(run.filmRaises == 2 && run.console.FilmRaised(), "the next film: raised");
         }
     }
+
+    void TheTwoWordsAsTheTitleRegistersThem()
+    {
+        loadboost::Watched watched;
+        Check(watched.cutscene.load() == 0 && watched.paused.load() == 0, "registered words: none before the title registers them");
+        // Names that are neither, as the title registers hundreds of dvars before and after the two.
+        for (const char* other : { "ammoCounterHideX", "ammoCounter", "actionSlotsHide", "cl_paused_", "cl_force_paused",
+                                   "sv_paused", "r_zfar", "fx_draw_omniLight", "sv_running", "" })
+            watched.Note(other, 0x84000100u);
+        Check(watched.cutscene.load() == 0 && watched.paused.load() == 0, "registered words: other names are not kept");
+        watched.Note(nullptr, 0x84000200u);
+        watched.Note(loadboost::kCutsceneDvar, 0);
+        watched.Note(loadboost::kPausedDvar, 0);
+        Check(watched.cutscene.load() == 0 && watched.paused.load() == 0, "registered words: a null name or a null dvar is not kept");
+        watched.Note("ammoCounterHide", 0x84001000u);
+        Check(watched.cutscene.load() == 0x84001000u && watched.paused.load() == 0, "registered words: the cutscene's dvar is kept, alone");
+        watched.Note("CL_PAUSED", 0x84002000u);
+        Check(watched.cutscene.load() == 0x84001000u && watched.paused.load() == 0x84002000u,
+              "registered words: the pause's dvar is kept in any case, beside the cutscene's");
+        watched.Note("AMMOCOUNTERHIDE", 0x84003000u);
+        watched.Note("cl_paused", 0x84004000u);
+        Check(watched.cutscene.load() == 0x84003000u && watched.paused.load() == 0x84004000u,
+              "registered words: a registration again (the title merges a dvar it already has) keeps the latest");
+        watched.Note("ammocounterhide", 0);
+        watched.Note(nullptr, 0x84005000u);
+        watched.Note("r_dlightLimit", 0x84006000u);
+        Check(watched.cutscene.load() == 0x84003000u && watched.paused.load() == 0x84004000u,
+              "registered words: nothing after them takes either away");
+    }
 }
 
 int main()
@@ -1702,6 +1745,7 @@ int main()
     TheFilmBoostsSwitch();
     TheFilmClocksThePlayerHolds();
     TheFilmBoostsHolds();
+    TheTwoWordsAsTheTitleRegistersThem();
     std::printf("load boost: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

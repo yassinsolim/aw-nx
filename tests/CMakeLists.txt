@@ -297,6 +297,175 @@ add_test(NAME warmup-list-player COMMAND warmup-list-test player)
 add_test(NAME warmup-list-floor COMMAND warmup-list-test floor)
 add_test(NAME warmup-list-off COMMAND warmup-list-test off)
 
+# ---- the NVK driver paths the renderer switches --------------------------------
+# The three weak-symbol structures of the Mesa patch against their mirrors in
+# runtime/gpu/vulkan/renderer_nvk_switch.h (the patch is read, field by field),
+# that the patch leaves each path off, and what a key and its _TURN make of a
+# run. The driver itself is a console's.
+add_executable(nvk-switch-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/nvk_switch_test.cpp")
+target_include_directories(nvk-switch-test PRIVATE "${MW2_RUNTIME}")
+target_compile_definitions(nvk-switch-test PRIVATE
+    AW_NX_PATCH="${CMAKE_CURRENT_SOURCE_DIR}/../switch/patches/mesa-mw2nx.patch")
+add_test(NAME nvk-switch COMMAND nvk-switch-test)
+
+# What the driver switches do at each frame's end, with the report on: the
+# renderer's own file (renderer_nvk_switch.cpp), compiled as the Switch
+# compiles it, over a Mesa of three structures. A frame may write the paths'
+# ten-second line once in ten seconds and nothing else, and never asks for the
+# report of a run's end, which it did once a frame (5 Dec 2026): the check
+# waits one interval out, ten seconds, to see the line come.
+add_executable(nvk-frame-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/nvk_frame_test.cpp"
+    "${MW2_RUNTIME}/gpu/vulkan/renderer_nvk_switch.cpp")
+target_include_directories(nvk-frame-test PRIVATE "${MW2_RUNTIME}")
+if(TARGET Vulkan::Headers)
+    target_link_libraries(nvk-frame-test PRIVATE Vulkan::Headers)
+elseif(TARGET Vulkan::Vulkan)
+    target_include_directories(nvk-frame-test PRIVATE
+        $<TARGET_PROPERTY:Vulkan::Vulkan,INTERFACE_INCLUDE_DIRECTORIES>)
+endif()
+target_compile_definitions(nvk-frame-test PRIVATE MW2_HAVE_VULKAN=1 MW2_SWITCH=1)
+if(Threads_FOUND)
+    target_link_libraries(nvk-frame-test PRIVATE Threads::Threads)
+endif()
+add_test(NAME nvk-frame COMMAND nvk-frame-test)
+
+# ---- the pass timer's split of a pass at its colour write mask -----------------
+# MW2_TIME_PASSES (renderer_passtime.cpp, compiled as the Switch compiles it)
+# over a graphics chip that is a clock: with the key unset nothing is asked of
+# the driver and nothing said; with it a frame has the timestamps it had and one
+# more where the draws' colour write mask changes inside an instance, the
+# pass's own row is the whole as before, and the parts -- depth alone, colour
+# -- are rows of their own with their time, draws and triangles.
+add_executable(pass-split-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/pass_split_test.cpp"
+    "${MW2_RUNTIME}/gpu/vulkan/renderer_passtime.cpp")
+target_include_directories(pass-split-test PRIVATE "${MW2_RUNTIME}")
+if(TARGET Vulkan::Headers)
+    target_link_libraries(pass-split-test PRIVATE Vulkan::Headers)
+elseif(TARGET Vulkan::Vulkan)
+    target_include_directories(pass-split-test PRIVATE
+        $<TARGET_PROPERTY:Vulkan::Vulkan,INTERFACE_INCLUDE_DIRECTORIES>)
+endif()
+target_compile_definitions(pass-split-test PRIVATE MW2_HAVE_VULKAN=1 MW2_SWITCH=1)
+if(Threads_FOUND)
+    target_link_libraries(pass-split-test PRIVATE Threads::Threads)
+endif()
+add_test(NAME pass-split COMMAND pass-split-test)
+
+# ---- a draw wholly outside the view --------------------------------------------
+# MW2_VIEW_CULL's arithmetic (runtime/gpu/view_cull.cpp) against vertex programs
+# run another way: tests/data/view_cull.vectors is tools/view_cull_vectors.py's
+# output -- programs of no title in the microcode's own encoding, their
+# constants, vertices as a console holds them and the position
+# tools/xenos_vertex_eval.py gives each in 32-bit arithmetic. A program whose
+# position is affine in one fetched element is taken and any other refused;
+# the cull's rows give the evaluator's x, y and w at every vertex to within the
+# cull's own bound; a run of vertices beyond one plane is left out, and the
+# same run with one vertex inside every plane is kept.
+add_executable(view-cull-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/view_cull_test.cpp"
+    "${MW2_RUNTIME}/gpu/view_cull.cpp")
+target_include_directories(view-cull-test PRIVATE "${MW2_RUNTIME}")
+target_compile_definitions(view-cull-test PRIVATE
+    VIEW_CULL_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/data/view_cull.vectors")
+add_test(NAME view-cull COMMAND view-cull-test)
+
+# ---- the title's reads, and the image packs' re-reads paced ----------------
+# What the reads of a run come to by kind of file and by thread, how much of
+# them was read before (the ranges of a file are checked against a bit a
+# byte), the disc that takes paced reads in turn, the rules that say which
+# read waits (an image pack's re-read, in play, in a paced turn) and the calls
+# the title's read goes through (runtime/kernel/read_pace.h). A console is not
+# needed to say so; what it shows is run 1 and 3 of CONSOLE-AB.md.
+find_package(Threads)
+add_executable(read-pace-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/read_pace_test.cpp"
+    "${MW2_RUNTIME}/kernel/read_pace.cpp")
+target_include_directories(read-pace-test PRIVATE "${MW2_RUNTIME}")
+if(Threads_FOUND)
+    target_link_libraries(read-pace-test PRIVATE Threads::Threads)
+endif()
+add_test(NAME read-pace COMMAND read-pace-test)
+
+# ---- the checked phase of a native routine, and the stream decoder made with it ----
+# native_check's rules on a toy routine (verify, on, a turn, the switch's words, the
+# lines) and the decoder of runtime/native_lzx.h against streams made here -- an
+# encoder for a random complete prefix code, literals and matches by slot -- and
+# what a call of it may write. Where the recompiled tree is, the root's
+# native_lzx_oracle_* checks run the title's own function against it.
+add_executable(native-lzx-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/native_lzx_test.cpp")
+target_include_directories(native-lzx-test PRIVATE "${MW2_RUNTIME}")
+if(Threads_FOUND)
+    target_link_libraries(native-lzx-test PRIVATE Threads::Threads)
+endif()
+if(WIN32)
+    target_link_options(native-lzx-test PRIVATE -static)
+endif()
+add_test(NAME native-lzx COMMAND native-lzx-test)
+
+# ---- the decoded XMA frames kept ----------------------------------------------
+# The cache of runtime/apu/xma_frame_cache.h: the hash and key of a frame, the
+# four-way sets and their eviction, and the rule that makes a served frame the
+# decoder's -- the frames the decoder was spared are given to it before the next
+# it decodes -- on decoders made in the test (one that looks back as far as the
+# key does, one that looks back further, which `verify` must catch). No FFmpeg:
+# the real decoder is the console's run 2 of CONSOLE-AB.md.
+add_executable(xma-cache-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/xma_cache_test.cpp")
+target_include_directories(xma-cache-test PRIVATE "${MW2_RUNTIME}")
+if(Threads_FOUND)
+    target_link_libraries(xma-cache-test PRIVATE Threads::Threads)
+endif()
+if(WIN32)
+    target_link_options(xma-cache-test PRIVATE -static)
+endif()
+add_test(NAME xma-cache COMMAND xma-cache-test)
+
+# ---- the graphics levels ------------------------------------------------------
+# runtime/graphics_preset.h's tables against what Advanced Warfare's three
+# executables register (tests/data/aw_preset_dvars.tsv, made by
+# tools/aw_dvar_atlas.py): every dvar a level writes exists with the type and
+# the cheat flag the table says, no level raises a setting above High or asks
+# outside a domain. And the engine (graphics_preset.cpp) driven by a fake
+# title: each dvar asked and read back, the cheat flag lifted for the preset's
+# own write alone and put back, a dvar that will not take reported and none
+# skipped without a line, the fairness rule, the turn.
+add_executable(graphics-preset-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/graphics_preset_test.cpp"
+    "${MW2_RUNTIME}/graphics_preset.cpp")
+target_include_directories(graphics-preset-test PRIVATE "${MW2_RUNTIME}")
+target_compile_definitions(graphics-preset-test PRIVATE
+    GRAPHICS_PRESET_TEST=1
+    PRESET_DATA="${CMAKE_CURRENT_SOURCE_DIR}/data/aw_preset_dvars.tsv")
+add_test(NAME graphics-preset COMMAND graphics-preset-test)
+
+# ---- MW2_DVAR_LOG: a dvar's value in the log ---------------------------------
+# Advanced Warfare has no Com_Printf, so a dvar's name at the console answers
+# nothing; runtime/dvar_log.h reads the named dvars out of guest memory
+# instead. Against a fake guest: the line of each type, the default, a name
+# that is not registered, once per level after the settle, once after a
+# console line and not before the title has had its presents.
+add_executable(dvar-log-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/dvar_log_test.cpp")
+target_include_directories(dvar-log-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME dvar-log COMMAND dvar-log-test)
+
+# ---- Worker2's walk of the job queues ----------------------------------------
+# The native walk (runtime/worker_walk.h) against the title's own, instruction
+# for instruction: on 40,000 states of the queues with a script that plays the
+# other threads, with the polls that replace the title's going round, and with
+# real threads -- the title's other two workers, three that push -- for the
+# invariants: each command run once, Worker2 only its own types, none left.
+find_package(Threads REQUIRED)
+add_executable(worker-walk-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/worker_walk_test.cpp")
+target_include_directories(worker-walk-test PRIVATE "${MW2_RUNTIME}")
+target_link_libraries(worker-walk-test PRIVATE Threads::Threads)
+add_test(NAME worker-walk COMMAND worker-walk-test)
+
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
@@ -323,4 +492,27 @@ if(WIN32)
     target_link_options(warmup-list-test PRIVATE -static)
     target_link_options(film-ahead-test PRIVATE -static)
     target_link_options(log-queue-test PRIVATE -static)
+    target_link_options(nvk-switch-test PRIVATE -static)
+    target_link_options(nvk-frame-test PRIVATE -static)
+    target_link_options(pass-split-test PRIVATE -static)
+    target_link_options(read-pace-test PRIVATE -static)
+    target_link_options(graphics-preset-test PRIVATE -static)
+    target_link_options(dvar-log-test PRIVATE -static)
+    target_link_options(worker-walk-test PRIVATE -static)
+    target_link_options(view-cull-test PRIVATE -static)
+endif()
+
+# ---- the Switch's fourth core -----------------------------------------------
+# Where the game's threads may go over the process's cores (runtime/switch/
+# core3_switch.h): the rules that name the threads allowed on the system's core,
+# the cores each placement leaves a thread, the failsafe that gives the core
+# back and the turn that compares three placements in one run. The kernel and
+# the threads are a console's; what they are asked is here. The design is
+# bo2-360-nx's (THIRD_PARTY.md).
+add_executable(core3-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/core3_test.cpp")
+target_include_directories(core3-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME core3 COMMAND core3-test)
+if(WIN32)
+    target_link_options(core3-test PRIVATE -static)
 endif()

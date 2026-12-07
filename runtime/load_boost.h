@@ -75,6 +75,7 @@
 // (system_switch.cpp).
 #include "switch/clock_choice.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -95,6 +96,18 @@ namespace loadboost
         return choice == clocks::Choice::Console && On(setting);
     }
 
+    // The same from MW2_CLOCKS as it is written (SetClocks): the handheld
+    // boost (gpu460, clock_choice.h's AsksHandheldBoost) is no Choice and is a
+    // choice of the player's all the same. It asks apm for the hand's
+    // configuration and keeps its own line in clocks.txt, which holds one line
+    // (clock_choice.h's Left) and which a boost's raise would write over and
+    // its give-back remove while the configuration is still asked: neither
+    // boost runs with it.
+    inline bool EnabledFor(const char* clocksSetting, const char* setting)
+    {
+        return !clocks::AsksHandheldBoost(clocksSetting) && Enabled(clocks::Parse(clocksSetting), setting);
+    }
+
     // MW2_FILM_BOOST, read only where the load boost runs: unset or empty,
     // kFilmByDefault; 0, off; 1 or anything else, on (Known says which are
     // choices).
@@ -110,7 +123,7 @@ namespace loadboost
     // scripts set while a scripted scene has the view and the player has no
     // weapon to show a count for, and clear when play begins (a bool: the HUD's
     // ammunition counter hidden). load_boost.cpp keeps the dvar as the title
-    // registers it and reads its value at each pass.
+    // registers it (Watched) and reads its value at each pass.
     inline constexpr char kCutsceneDvar[] = "ammoCounterHide";
 
     // The title's word that the game is paused, in the campaign: the dvar it
@@ -131,6 +144,23 @@ namespace loadboost
             if (!x) return true;
         }
     }
+
+    // The two dvars as the title registers them: the one hook on the title's
+    // registration routine (graphics_preset.cpp's, which the graphics levels
+    // and MW2_DVAR_LOG share) hands every registration over, and the cutscene's
+    // and the pause's are kept, by name in any case. Any other name, a null
+    // name and a null dvar are not. 0 until the title has registered one.
+    struct Watched
+    {
+        std::atomic<uint32_t> cutscene{ 0 }, paused{ 0 };
+
+        void Note(const char* name, uint32_t dvar)
+        {
+            if (!name || !dvar) return;
+            if (SameName(name, kCutsceneDvar)) cutscene.store(dvar, std::memory_order_release);
+            else if (SameName(name, kPausedDvar)) paused.store(dvar, std::memory_order_release);
+        }
+    };
 
     // The clocks it takes, and their rates: MW2_CLOCKS=max's, whatever
     // MW2_CPU_MHZ, MW2_GPU_MHZ or MW2_EMC_MHZ say (those are for max and oc
@@ -583,6 +613,9 @@ namespace loadboost
     void MovieClosed(Kind kind);
     // The renderer finished a frame, and whether it drew the world.
     void WorldFrame(bool world);
+    // The title registered a dvar (graphics_preset.cpp's hook on the campaign's
+    // registration routine): the run's Watched notes it.
+    void Registered(const char* name, uint32_t dvar);
 
     // The process has begun and the boost may run (the player's choice is the
     // console's own, MW2_LOAD_BOOST is not 0): the start-up is under way, and

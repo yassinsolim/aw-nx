@@ -10,6 +10,7 @@ bool vk::display::Initialise() { return false; }
 void vk::display::Shutdown() {}
 bool vk::display::Ready() { return false; }
 void vk::display::Apply(void*, uint32_t, uint32_t, int) {}
+bool vk::display::Copy(void*, void*, uint32_t, uint32_t) { return false; }
 void vk::display::Report() {}
 #else
 
@@ -57,6 +58,19 @@ namespace
         std::vector<VkImage> forImage;
         uint32_t next = 0;
 
+        // The copy of the frame and the table in one pass (Copy): a pipeline
+        // of its own, whose shader reads the frame's image and writes the
+        // presented one, and a set beside each of `sets` whose third binding
+        // names the frame that is copied this time. It is written when the
+        // presented image comes round again, which is after the window took
+        // the frame that last used it.
+        VkDescriptorSetLayout copySetLayout = VK_NULL_HANDLE;
+        VkPipelineLayout copyLayout = VK_NULL_HANDLE;
+        VkPipeline copyPipeline = VK_NULL_HANDLE;
+        std::vector<VkDescriptorSet> copySets;
+        uint64_t copied = 0;
+        bool copyFailed = false;
+
         uint32_t held[256]{};       // what the table image currently holds
         bool haveTable = false;
         uint64_t applied = 0, uploads = 0;
@@ -65,7 +79,9 @@ namespace
     State g;
 
     // c = imageLoad(frame, id.xy); each channel indexes the table; store back.
-    std::vector<uint32_t> BuildShader()
+    // `fromSource`: c is the texel of a third image at id.xy instead, the
+    // frame as the title left it, and `frame` is only written.
+    std::vector<uint32_t> BuildShader(bool fromSource)
     {
         spirv::Module m;
         m.RequireCapability(1);   // Shader
@@ -92,6 +108,19 @@ namespace
                                 { variable, uint32_t(Decoration::DescriptorSet), 0 });
             spirv::Module::Emit(m.Decorations(), Op::Decorate,
                                 { variable, uint32_t(Decoration::Binding), binding });
+        }
+        // Only where it is read: the in-place shader stays word for word what it was.
+        Id source = 0;
+        const Id sourceType = fromSource ? m.Image(f32, 1) : 0;
+        if (fromSource)
+        {
+            source = m.Allocate();
+            spirv::Module::Emit(m.Declarations(), Op::Variable,
+                                { m.Pointer(StorageClass::UniformConstant, sourceType), source,
+                                  uint32_t(StorageClass::UniformConstant) });
+            spirv::Module::Emit(m.Decorations(), Op::Decorate,
+                                { source, uint32_t(Decoration::DescriptorSet), 0 });
+            spirv::Module::Emit(m.Decorations(), Op::Decorate, { source, uint32_t(Decoration::Binding), 2 });
         }
 
         Id globalId = m.Allocate();
@@ -133,7 +162,10 @@ namespace
 
         Id frameImage = emit(Op::Load, imageType, { frame });
         Id tableImage = emit(Op::Load, imageType, { table });
-        Id colour = emit(Op::ImageRead, f4, { frameImage, at });
+        constexpr uint32_t kLod = 2;   // the image operand that follows is a level
+        Id colour = fromSource
+            ? emit(Op::ImageFetch, f4, { emit(Op::Load, sourceType, { source }), at, kLod, m.ConstantS(0) })
+            : emit(Op::ImageRead, f4, { frameImage, at });
 
         // Round rather than truncate: the value came from an eight-bit image, so
         // it lands exactly on an entry and floating point should not decide which.
@@ -236,7 +268,7 @@ bool vk::display::Initialise()
     if (vkCreatePipelineLayout(g.device, &layoutInfo, nullptr, &g.layout) != VK_SUCCESS)
     { g.failed = true; return false; }
 
-    const std::vector<uint32_t> words = BuildShader();
+    const std::vector<uint32_t> words = BuildShader(false);
     VkShaderModuleCreateInfo moduleInfo{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
     moduleInfo.codeSize = words.size() * 4;
     moduleInfo.pCode = words.data();
@@ -255,11 +287,14 @@ bool vk::display::Initialise()
     vkDestroyShaderModule(g.device, module, nullptr);
     if (r != VK_SUCCESS) { LOGW("display: no colour table pipeline"); g.failed = true; return false; }
 
-    VkDescriptorPoolSize size{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 16 };
+    // A set a presented image for the table in place and one for the copy
+    // through it (Copy), which reads the frame's own image as well.
+    const VkDescriptorPoolSize sizes[2]{ { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 32 },
+                                         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 8 } };
     VkDescriptorPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-    poolInfo.maxSets = 8;
-    poolInfo.poolSizeCount = 1;
-    poolInfo.pPoolSizes = &size;
+    poolInfo.maxSets = 16;
+    poolInfo.poolSizeCount = 2;
+    poolInfo.pPoolSizes = sizes;
     if (vkCreateDescriptorPool(g.device, &poolInfo, nullptr, &g.pool) != VK_SUCCESS)
     { g.failed = true; return false; }
 
@@ -270,16 +305,13 @@ bool vk::display::Initialise()
 
 bool vk::display::Ready() { return g.pipeline != VK_NULL_HANDLE && !g.failed; }
 
-void vk::display::Apply(void* imageHandle, uint32_t width, uint32_t height, int layout)
+namespace
 {
-    if (!Ready() && !Initialise()) return;
-    VkImage image = static_cast<VkImage>(imageHandle);
-
-    uint32_t wanted[256];
-    if (!gpu::DisplayColourTable(wanted)) return;
-
-    if (!g.haveTable || std::memcmp(wanted, g.held, sizeof wanted) != 0)
+    // The table image holds what the title last filled in: written again when
+    // that is another.
+    void UploadTable(const uint32_t wanted[256])
     {
+        if (g.haveTable && std::memcmp(wanted, g.held, sizeof g.held) == 0) return;
         // Ten bits a channel down to eight. The alpha byte is unused.
         std::array<uint8_t, 256 * 4> bytes;
         for (uint32_t i = 0; i < 256; i++)
@@ -321,26 +353,26 @@ void vk::display::Apply(void* imageHandle, uint32_t width, uint32_t height, int 
                               VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         });
-        std::memcpy(g.held, wanted, sizeof wanted);
+        std::memcpy(g.held, wanted, sizeof g.held);
         g.haveTable = true;
         g.uploads++;
     }
 
     // One descriptor set per presented image, made once and kept: the set names
-    // the image, and the images rotate.
-    uint32_t slot = UINT32_MAX;
-    for (uint32_t i = 0; i < g.forImage.size(); i++)
-        if (g.forImage[i] == image) { slot = i; break; }
-    if (slot == UINT32_MAX)
+    // the image, and the images rotate. Its place among them, or UINT32_MAX
+    // where there is none to be had.
+    uint32_t SlotFor(VkImage image)
     {
-        if (g.forImage.size() >= 8) return;
+        for (uint32_t i = 0; i < g.forImage.size(); i++)
+            if (g.forImage[i] == image) return i;
+        if (g.forImage.size() >= 8) return UINT32_MAX;
         VkImageViewCreateInfo view{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
         view.image = image;
         view.viewType = VK_IMAGE_VIEW_TYPE_2D;
         view.format = VK_FORMAT_R8G8B8A8_UNORM;
         view.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
         VkImageView made = VK_NULL_HANDLE;
-        if (vkCreateImageView(g.device, &view, nullptr, &made) != VK_SUCCESS) return;
+        if (vkCreateImageView(g.device, &view, nullptr, &made) != VK_SUCCESS) return UINT32_MAX;
 
         VkDescriptorSetAllocateInfo allocate{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
         allocate.descriptorPool = g.pool;
@@ -348,7 +380,7 @@ void vk::display::Apply(void* imageHandle, uint32_t width, uint32_t height, int 
         allocate.pSetLayouts = &g.setLayout;
         VkDescriptorSet set = VK_NULL_HANDLE;
         if (vkAllocateDescriptorSets(g.device, &allocate, &set) != VK_SUCCESS)
-        { vkDestroyImageView(g.device, made, nullptr); return; }
+        { vkDestroyImageView(g.device, made, nullptr); return UINT32_MAX; }
 
         VkDescriptorImageInfo images[2]{};
         images[0].imageView = made;
@@ -366,11 +398,79 @@ void vk::display::Apply(void* imageHandle, uint32_t width, uint32_t height, int 
             writes[i].pImageInfo = &images[i];
         }
         vkUpdateDescriptorSets(g.device, 2, writes, 0, nullptr);
-        slot = uint32_t(g.forImage.size());
         g.forImage.push_back(image);
         g.views.push_back(made);
         g.sets.push_back(set);
+        g.copySets.push_back(VK_NULL_HANDLE);
+        return uint32_t(g.forImage.size() - 1);
     }
+
+    // The pipeline of the copy through the table, made when first asked for.
+    bool MakeCopyPipeline()
+    {
+        if (g.copyPipeline) return true;
+        if (g.copyFailed) return false;
+        g.copyFailed = true;   // until it is all there
+        VkDescriptorSetLayoutBinding bindings[3]{};
+        for (uint32_t i = 0; i < 3; i++)
+        {
+            bindings[i].binding = i;
+            bindings[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            bindings[i].descriptorCount = 1;
+            bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        }
+        VkDescriptorSetLayoutCreateInfo setInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        setInfo.bindingCount = 3;
+        setInfo.pBindings = bindings;
+        if (vkCreateDescriptorSetLayout(g.device, &setInfo, nullptr, &g.copySetLayout) != VK_SUCCESS) return false;
+        VkPipelineLayoutCreateInfo layoutInfo{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        layoutInfo.setLayoutCount = 1;
+        layoutInfo.pSetLayouts = &g.copySetLayout;
+        if (vkCreatePipelineLayout(g.device, &layoutInfo, nullptr, &g.copyLayout) != VK_SUCCESS) return false;
+
+        const std::vector<uint32_t> words = BuildShader(true);
+        VkShaderModuleCreateInfo moduleInfo{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+        moduleInfo.codeSize = words.size() * 4;
+        moduleInfo.pCode = words.data();
+        VkShaderModule module = VK_NULL_HANDLE;
+        if (vkCreateShaderModule(g.device, &moduleInfo, nullptr, &module) != VK_SUCCESS)
+        {
+            LOGW("display: the driver refused the shader of the copy through the colour table; copied and"
+                 " applied in two passes, as before");
+            return false;
+        }
+        VkComputePipelineCreateInfo pipelineInfo{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+        pipelineInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        pipelineInfo.stage.module = module;
+        pipelineInfo.stage.pName = "main";
+        pipelineInfo.layout = g.copyLayout;
+        const VkResult made = vkCreateComputePipelines(g.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr,
+                                                       &g.copyPipeline);
+        vkDestroyShaderModule(g.device, module, nullptr);
+        if (made != VK_SUCCESS)
+        {
+            LOGW("display: no pipeline for the copy through the colour table; copied and applied in two passes,"
+                 " as before");
+            g.copyPipeline = VK_NULL_HANDLE;
+            return false;
+        }
+        g.copyFailed = false;
+        LOGI("display: the frame is copied to the presented image through the title's colour table in one pass");
+        return true;
+    }
+}
+
+void vk::display::Apply(void* imageHandle, uint32_t width, uint32_t height, int layout)
+{
+    if (!Ready() && !Initialise()) return;
+    VkImage image = static_cast<VkImage>(imageHandle);
+
+    uint32_t wanted[256];
+    if (!gpu::DisplayColourTable(wanted)) return;
+    UploadTable(wanted);
+    const uint32_t slot = SlotFor(image);
+    if (slot == UINT32_MAX) return;
 
     const VkImageLayout from = VkImageLayout(layout);
     const VkPipeline pipeline = g.pipeline;
@@ -393,13 +493,99 @@ void vk::display::Apply(void* imageHandle, uint32_t width, uint32_t height, int 
     g.applied++;
 }
 
+bool vk::display::Copy(void* frameViewHandle, void* imageHandle, uint32_t width, uint32_t height)
+{
+    if (!Ready() && !Initialise()) return false;
+    uint32_t wanted[256];
+    if (!gpu::DisplayColourTable(wanted) || !MakeCopyPipeline()) return false;
+    VkImage image = static_cast<VkImage>(imageHandle);
+    UploadTable(wanted);
+    const uint32_t slot = SlotFor(image);
+    if (slot == UINT32_MAX) return false;
+
+    const bool fresh = g.copySets[slot] == VK_NULL_HANDLE;
+    if (fresh)
+    {
+        VkDescriptorSetAllocateInfo allocate{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        allocate.descriptorPool = g.pool;
+        allocate.descriptorSetCount = 1;
+        allocate.pSetLayouts = &g.copySetLayout;
+        if (vkAllocateDescriptorSets(g.device, &allocate, &g.copySets[slot]) != VK_SUCCESS)
+        {
+            g.copySets[slot] = VK_NULL_HANDLE;
+            return false;
+        }
+    }
+    // The presented image and the table once; the frame every time, since the
+    // title's front buffers take turns. This presented image's last frame is
+    // behind it: the window took it before the image came round again.
+    VkDescriptorImageInfo images[3]{};
+    images[0].imageView = g.views[slot];
+    images[0].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    images[1].imageView = g.tableView;
+    images[1].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    images[2].imageView = static_cast<VkImageView>(frameViewHandle);
+    images[2].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet writes[3]{};
+    for (uint32_t i = 0; i < 3; i++)
+    {
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = g.copySets[slot];
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        writes[i].pImageInfo = &images[i];
+    }
+    if (fresh) vkUpdateDescriptorSets(g.device, 3, writes, 0, nullptr);
+    else vkUpdateDescriptorSets(g.device, 1, &writes[2], 0, nullptr);
+
+    const VkPipeline pipeline = g.copyPipeline;
+    const VkPipelineLayout pipelineLayout = g.copyLayout;
+    const VkDescriptorSet set = g.copySets[slot];
+    vk::record::Command([=](VkCommandBuffer command) {
+        // What the frame's image holds was written by a resolve earlier in
+        // this frame, which left it in the layout a shader reads for the
+        // draws' stages (renderer_resolve.cpp); from those stages too, then,
+        // or the read here would not be ordered after that change of layout.
+        // The presented image's old contents are not wanted.
+        VkMemoryBarrier resolved{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+        resolved.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        resolved.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(command,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                 VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &resolved, 0, nullptr, 0, nullptr);
+        vk::util::Barrier(command, image, VK_IMAGE_ASPECT_COLOR_BIT,
+                          VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                          0, VK_ACCESS_SHADER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+        vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout, 0, 1,
+                                &set, 0, nullptr);
+        vkCmdDispatch(command, (width + kGroup - 1) / kGroup, (height + kGroup - 1) / kGroup, 1);
+        // As Apply leaves it for the copies that follow.
+        vk::util::Barrier(command, image, VK_IMAGE_ASPECT_COLOR_BIT,
+                          VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                          VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    });
+    g.applied++;
+    g.copied++;
+    return true;
+}
+
 void vk::display::Shutdown()
 {
     if (!g.device) return;
     for (VkImageView view : g.views) vkDestroyImageView(g.device, view, nullptr);
     g.views.clear();
     g.sets.clear();
+    g.copySets.clear();
     g.forImage.clear();
+    if (g.copyPipeline) vkDestroyPipeline(g.device, g.copyPipeline, nullptr);
+    if (g.copyLayout) vkDestroyPipelineLayout(g.device, g.copyLayout, nullptr);
+    if (g.copySetLayout) vkDestroyDescriptorSetLayout(g.device, g.copySetLayout, nullptr);
     if (g.pool) vkDestroyDescriptorPool(g.device, g.pool, nullptr);
     if (g.tableView) vkDestroyImageView(g.device, g.tableView, nullptr);
     if (g.table) vkDestroyImage(g.device, g.table, nullptr);
@@ -409,17 +595,21 @@ void vk::display::Shutdown()
     if (g.pipeline) vkDestroyPipeline(g.device, g.pipeline, nullptr);
     if (g.layout) vkDestroyPipelineLayout(g.device, g.layout, nullptr);
     if (g.setLayout) vkDestroyDescriptorSetLayout(g.device, g.setLayout, nullptr);
-    const uint64_t applied = g.applied, uploads = g.uploads;
+    const uint64_t applied = g.applied, uploads = g.uploads, copied = g.copied;
     g = State{};
     g.applied = applied;
     g.uploads = uploads;
+    g.copied = copied;
 }
 
 void vk::display::Report()
 {
     if (!g.applied && !g.uploads) return;
-    LOGI("display: the title's colour table applied to %llu frames (%llu table changes)",
-         (unsigned long long)g.applied, (unsigned long long)g.uploads);
+    LOGI("display: the title's colour table applied to %llu frames (%llu table changes)%s",
+         (unsigned long long)g.applied, (unsigned long long)g.uploads,
+         !g.copied            ? ""
+         : g.copied == g.applied ? ", each in the pass that copied the frame"
+                                 : ", some in the pass that copied the frame");
 }
 
 #endif

@@ -1,6 +1,7 @@
 // Command buffers and their submission: the frame slots, the end of a frame,
 // and the title's occlusion queries, which live and die with the render passes.
 #include "renderer_state.h"
+#include "../draw_cuts.h"
 #include "capture.h"
 #include "gpu_time.h"
 #include "presenter.h"
@@ -11,6 +12,10 @@
 #include "../../pacing_trace.h"
 #include "../../report.h"
 #include "../../load_boost.h"
+#ifdef MW2_SWITCH
+#include "../../switch/horizon.h"
+#include "../../switch/core3_switch.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -608,6 +613,14 @@ namespace vk::renderer::detail
         SceneFrame(worldDrawn);
         ZcullFrame(worldDrawn);
         EarlyZFrame(worldDrawn);
+        ViewCullFrame(worldDrawn);
+        gpu::cuts::Frame(worldDrawn);
+        gpu::chip_cuts::Frame(worldDrawn);
+        NvkSwitchFrame(worldDrawn);
+#ifdef MW2_SWITCH
+        horizon::ClocksFrame(worldDrawn);
+        core3::Frame(worldDrawn);
+#endif
         adaptive::Frame(worldDrawn, SceneNow());
         SetCutsceneActive(!worldDrawn);
         if (worldDrawn)
@@ -628,6 +641,7 @@ namespace vk::renderer::detail
         }
         else g.worldStreak = 0;
         EndFrameDraws(g.frames, worldDrawn);
+        DumpDrawsFrame(g.frames, worldDrawn);
         // A capture ends and begins between submissions as the GPU gets them,
         // and the window must not copy the frame out before it is submitted:
         // both come after the submission, on the recorder thread.

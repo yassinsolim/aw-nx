@@ -3,6 +3,7 @@
 // memory writes, waits, events and draws, in stream order.
 #include <ppc_recomp_shared.h>
 #include "internal.h"
+#include "draw_cuts.h"
 #include "../pacing_trace.h"
 #include "gpu.h"
 #include "memory_watch.h"
@@ -124,6 +125,13 @@ namespace
         for (uint32_t op = 0; op < 128; op++) known[op] = OpcodeName(op) != nullptr;
         return known;
     }();
+    // And their names, for the same reason: the name of the packet being
+    // executed is kept for the stall report, at every packet.
+    constexpr auto kOpcodeNames = [] {
+        std::array<const char*, 128> names{};
+        for (uint32_t op = 0; op < 128; op++) names[op] = OpcodeName(op);
+        return names;
+    }();
 
     // The five constant windows SET_CONSTANT and LOAD_ALU_CONSTANT name by type.
     constexpr uint32_t kConstantWindows[5] = {
@@ -149,17 +157,26 @@ namespace
         // An IM_LOAD's microcode and its hash, by stage, address and length,
         // for as long as the memory watch says nothing has written its pages:
         // a frame loads thousands, a few hundred distinct ones, each of which
-        // was read, byte-swapped and hashed at every load.
-        struct Loaded { uint64_t stamp = 0, hash = 0; std::vector<uint32_t> code; };
+        // was read, byte-swapped and hashed at every load. `noted` is the
+        // hash `shadersSeen` was last given for it (LoadShader).
+        struct Loaded { uint64_t stamp = 0, hash = 0, noted = 0; std::vector<uint32_t> code; };
         std::unordered_map<uint64_t, Loaded> loads;
         // The entries of `loads` asked for lately, by their key: a frame's
         // thousands of loads go round a few hundred, an entry stays where
         // it is, and finding it in the map each time was a walk through
         // memory for every one. A key is never 0: a load has a length.
-        struct { uint64_t key; Loaded* loaded; } recentLoads[256]{};
+        // 2,048 places: Modern Warfare 3's Survival goes round 670 shaders,
+        // and with 256 places a load in three found another's entry there.
+        struct { uint64_t key; Loaded* loaded; } recentLoads[2048]{};
         std::unordered_set<uint64_t> shadersSeen;
+        // The hash `shadersSeen` was last given by an IM_LOAD_IMMEDIATE of
+        // each kind.
+        uint64_t immediateNoted[2]{};
 
         uint64_t swapsParsed = 0;         // PM4_XE_SWAP packets met
+        uint64_t drawPackets = 0;         // draw packets executed
+        // A recorded stream is being replayed (gpu::detail::SetReplaying).
+        bool replaying = false;
         // A frame's cost as the consumer sees it, swap to swap: its own CPU
         // time, and the wall clock. A frame over a vertical blank's worth
         // waits for the next one, so the spread says more than the average.
@@ -438,13 +455,23 @@ namespace
 
     // An IM_LOAD or IM_LOAD_IMMEDIATE: `type` 0 is the vertex shader, 1 the
     // pixel. `code` stays where it is until the next load of that kind.
-    void LoadShader(uint32_t type, const std::vector<uint32_t>& code, uint64_t hash)
+    // `noted` is the caller's record of the hash it last brought here: a
+    // frame's thousands of loads go round a few hundred shaders, each with
+    // a record of its own (State::Loaded), and asking `shadersSeen` at every
+    // load was a walk through memory for each (2% of the consumer on an AYN
+    // Thor).
+    void LoadShader(uint32_t type, const std::vector<uint32_t>& code, uint64_t hash, uint64_t& noted)
     {
         if (code.empty()) return;
         type &= 1;
         g.shaderHash[type] = hash;
         g.shader[type] = &code;
         if constexpr (!diag::kOn) return;
+        if (gpu::cuts::On())
+        {
+            if (noted == hash) return;
+            noted = hash;
+        }
         if (g.shadersSeen.insert(hash).second && ShaderDumpDirectory())
         {
             char path[512];
@@ -493,6 +520,7 @@ namespace
     {
         if (count < 1) return;
         g.idleSinceDraw = false;
+        g.drawPackets++;
         const gpu::DrawInitiator draw{ s.Next() };
         WriteRegister(gpu::VGT_DRAW_INITIATOR, draw.value);
 
@@ -525,6 +553,19 @@ namespace
                 call.index32 = draw.Index32();
                 // Physical, as every address the GPU is handed is.
                 call.indexAddress = indexed ? kernel::FromPhysical(dmaBase) : 0;
+                // The indices are the first memory a draw reads that nothing
+                // here has touched since the title wrote it, and waiting for
+                // them was most of what copying them cost (5.4% of the
+                // consumer on an AYN Thor, of 9.2% in the copy): asked for
+                // here, their first lines are on the way while the draw's
+                // shaders and targets are found.
+                if (call.indexAddress && gpu::cuts::On())
+                {
+                    static const uint32_t most = uint32_t(env::Number("MW2_INDEX_PREFETCH", 512));
+                    const uint8_t* indices = guest::Base() + call.indexAddress;
+                    const uint32_t bytes = std::min<uint32_t>(call.indexCount * (call.index32 ? 4 : 2), most);
+                    for (uint32_t at = 0; at < bytes; at += 64) __builtin_prefetch(indices + at);
+                }
                 call.vertexCode = g.shader[0] ? g.shader[0]->data() : nullptr;
                 call.vertexWords = g.shader[0] ? g.shader[0]->size() : 0;
                 call.vertexHash = g.shaderHash[0];
@@ -612,6 +653,8 @@ namespace
         };
         g.regMemWaits++;
         if (matches(current())) return;
+        // Nobody is there to make it match (SetReplaying).
+        if (g.replaying) return;
         g.regMemStalls++;
 
         const auto began = std::chrono::steady_clock::now();
@@ -642,7 +685,7 @@ namespace
         const uint32_t opcode = (header >> 8) & 0x7F;
         g.opcodeCount[opcode]++;
         g_currentOpcode.store(opcode, std::memory_order_relaxed);
-        g_currentOpcodeName.store(OpcodeName(opcode), std::memory_order_relaxed);
+        g_currentOpcodeName.store(kOpcodeNames[opcode], std::memory_order_relaxed);
         g_currentDepth.store(uint32_t(depth), std::memory_order_relaxed);
 
         if (!kKnownOpcodes[opcode])
@@ -788,7 +831,7 @@ namespace
             TraceShaderLoad(type & 1, code, 0);
             std::vector<uint32_t>& kept = g.immediate[type & 1];
             kept = std::move(code);
-            LoadShader(type, kept, vk::renderer::ShaderHash(kept.data(), kept.size()));
+            LoadShader(type, kept, vk::renderer::ShaderHash(kept.data(), kept.size()), g.immediateNoted[type & 1]);
             break;
         }
 
@@ -804,7 +847,7 @@ namespace
             if (!va || !sizeDwords || sizeDwords > (64u << 10)) break;
             const uint32_t physical = addressType & ~3u;
             const uint64_t key = uint64_t(physical) << 17 | uint64_t(sizeDwords) << 1 | (addressType & 1);
-            auto& recent = g.recentLoads[(key * 0x9E3779B97F4A7C15ull) >> 56];
+            auto& recent = g.recentLoads[(key * 0x9E3779B97F4A7C15ull) >> (gpu::cuts::On() ? 53 : 56)];
             if (recent.key != key) recent = { key, &g.loads[key] };
             State::Loaded& loaded = *recent.loaded;
             const bool watched = va == guest::kPhysicalBase + physical && gpu::watch::Enabled();
@@ -819,7 +862,7 @@ namespace
                 loaded.hash = vk::renderer::ShaderHash(loaded.code.data(), sizeDwords);
                 TraceShaderLoad(addressType & 3u, loaded.code, va);
             }
-            LoadShader(addressType & 3u, loaded.code, loaded.hash);
+            LoadShader(addressType & 3u, loaded.code, loaded.hash, loaded.noted);
             break;
         }
 
@@ -833,7 +876,10 @@ namespace
             // { cpu mask }: a command-processor interrupt, once per processor named.
             if (count < 1) break;
             if (g.idleSinceDraw) vk::renderer::BeforeCompletion();
-            RaiseCommandProcessorInterrupt(s.Next());
+            {
+                const uint32_t processors = s.Next();
+                if (!g.replaying) RaiseCommandProcessorInterrupt(processors);
+            }
             break;
 
         case PM4_SET_CONSTANT:
@@ -1016,6 +1062,87 @@ void gpu::detail::ExecuteRing(uint32_t base, uint32_t readIndex, uint32_t mask, 
     Source s{ base, readIndex, mask, dwords };
     Execute(s, 0);
 }
+
+namespace
+{
+    constexpr uint32_t kProcessorMagic = 0x54535043;   // "CPST"
+
+    void Put(std::vector<uint8_t>& out, const void* bytes, size_t size)
+    {
+        const uint8_t* from = static_cast<const uint8_t*>(bytes);
+        out.insert(out.end(), from, from + size);
+    }
+    template <typename T> void Put(std::vector<uint8_t>& out, T value) { Put(out, &value, sizeof value); }
+
+    struct Taking
+    {
+        const uint8_t* at;
+        size_t left;
+        bool Take(void* into, size_t size)
+        {
+            if (size > left) return false;
+            std::memcpy(into, at, size);
+            at += size;
+            left -= size;
+            return true;
+        }
+        template <typename T> bool Take(T& value) { return Take(&value, sizeof value); }
+    };
+}
+
+void gpu::detail::SaveProcessor(std::vector<uint8_t>& out)
+{
+    Put(out, kProcessorMagic);
+    Put(out, uint32_t(gpu::kRegisterCount));
+    Put(out, g.registers.values, sizeof g.registers.values);
+    Put(out, g.binSelect);
+    Put(out, g.binMask);
+    Put(out, uint32_t(g.idleSinceDraw));
+    for (uint32_t type = 0; type < 2; type++)
+    {
+        const std::vector<uint32_t>* code = g.shader[type];
+        Put(out, g.shaderHash[type]);
+        Put(out, uint32_t(code ? code->size() : 0));
+        if (code && !code->empty()) Put(out, code->data(), code->size() * 4);
+    }
+    std::lock_guard<std::mutex> guard(g.displayLutLock);
+    Put(out, uint32_t(g.displayLutReady.load(std::memory_order_relaxed)));
+    Put(out, g.displayLut, sizeof g.displayLut);
+    Put(out, g.displayLutPending, sizeof g.displayLutPending);
+}
+
+bool gpu::detail::RestoreProcessor(const uint8_t* bytes, size_t size)
+{
+    Taking in{ bytes, size };
+    uint32_t magic = 0, count = 0, idle = 0;
+    if (!in.Take(magic) || !in.Take(count) || magic != kProcessorMagic || count != gpu::kRegisterCount) return false;
+    if (!in.Take(g.registers.values, sizeof g.registers.values)) return false;
+    // Every block stamped afresh: nothing kept by a stamp is the file's now.
+    const uint64_t stamp = ++g.registers.writes;
+    for (uint64_t& block : g.registers.stamps) block = stamp;
+    if (!in.Take(g.binSelect) || !in.Take(g.binMask) || !in.Take(idle)) return false;
+    g.idleSinceDraw = idle != 0;
+    for (uint32_t type = 0; type < 2; type++)
+    {
+        uint32_t words = 0;
+        if (!in.Take(g.shaderHash[type]) || !in.Take(words) || words > (64u << 10)) return false;
+        std::vector<uint32_t>& kept = g.immediate[type];
+        kept.resize(words);
+        if (words && !in.Take(kept.data(), size_t(words) * 4)) return false;
+        g.shader[type] = words ? &kept : nullptr;
+    }
+    uint32_t ready = 0;
+    std::lock_guard<std::mutex> guard(g.displayLutLock);
+    if (!in.Take(ready) || !in.Take(g.displayLut, sizeof g.displayLut) ||
+        !in.Take(g.displayLutPending, sizeof g.displayLutPending))
+        return false;
+    g.displayLutReady.store(ready != 0, std::memory_order_release);
+    return true;
+}
+
+void gpu::detail::SetReplaying(bool on) { g.replaying = on; }
+uint64_t gpu::detail::SwapsParsed() { return g.swapsParsed; }
+uint64_t gpu::detail::DrawPackets() { return g.drawPackets; }
 
 uint32_t gpu::detail::RegisterOrAperture(uint32_t index)
 {

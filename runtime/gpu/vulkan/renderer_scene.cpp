@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 #ifdef MW2_HAVE_VULKAN
 
@@ -99,9 +100,25 @@ namespace vk::renderer::detail
         // Diagnostic, MW2_SCENE_SHARE=<percent>[,<frames>]: that share for the
         // whole run, or it and the whole scene in turn, so many frames each
         // -- two pictures of one view, to compare.
-        unsigned fixed = 0, turn = 0;
-        if (const char* const share = env::Text("MW2_SCENE_SHARE")) std::sscanf(share, "%u,%u", &fixed, &turn);
+        // A third number is the share the first takes turns with, in place
+        // of the whole scene: two steps of the load's own compared in one run.
+        unsigned fixed = 0, turn = 0, other = 0;
+        if (const char* const share = env::Text("MW2_SCENE_SHARE"))
+            std::sscanf(share, "%u,%u,%u", &fixed, &turn, &other);
         if (!on && !fixed) return false;
+        // The step of a share in percent: the smallest that is at least it.
+        const auto levelOf = [](unsigned percent) {
+            uint32_t level = State::Scene::kLevels - 1;
+            while (level && State::Scene::kShares[level] * 100.0f < float(percent) - 0.5f) level--;
+            return level;
+        };
+        // MW2_SCENE_FLOOR=<percent>: how far down the load may take the
+        // scene, in place of 58%. Lower is a softer picture in the seconds
+        // the chip is late, and is the player's to choose; higher keeps more
+        // of it. Unset, nothing is as it was not.
+        if (const char* const floor = env::Text("MW2_SCENE_FLOOR"))
+            if (const unsigned percent = unsigned(std::strtoul(floor, nullptr, 10)))
+                scene.last = levelOf(percent);
         const render::Size size = render::SceneAsked(), frame = render::Frame();
         // A surface is a whole number of EDRAM tiles wide, and the scene's
         // are told from the frame's by that width.
@@ -119,18 +136,18 @@ namespace vk::renderer::detail
         Draw(0);
         if (fixed)
         {
-            uint32_t level = State::Scene::kLevels - 1;
-            while (level && State::Scene::kShares[level] * 100.0f < float(fixed)) level--;
+            const uint32_t level = levelOf(fixed);
             scene.fixed = level;
             scene.turn = turn;
+            scene.other = other ? levelOf(other) : 0;
             scene.stepping = false;
             Draw(level);
         }
         LOGI("renderer: the %ux%u scene is drawn smaller while the graphics chip is late, down to %ux%u%s;"
              " MW2_SCENE_DYNAMIC=0 keeps its size",
              scene.width, scene.height,
-             uint32_t(std::lround(float(scene.width) * State::Scene::kShares[State::Scene::kLevels - 1] / 2.0f)) * 2,
-             uint32_t(std::lround(float(scene.height) * State::Scene::kShares[State::Scene::kLevels - 1] / 2.0f)) * 2,
+             uint32_t(std::lround(float(scene.width) * State::Scene::kShares[scene.last] / 2.0f)) * 2,
+             uint32_t(std::lround(float(scene.height) * State::Scene::kShares[scene.last] / 2.0f)) * 2,
              scene.stepping ? "" : " (MW2_SCENE_SHARE says when instead)");
         return true;
     }
@@ -153,7 +170,7 @@ namespace vk::renderer::detail
             if (scene.turn && ++scene.frames >= scene.turn)
             {
                 scene.frames = 0;
-                Draw(scene.level ? 0 : scene.fixed);
+                Draw(scene.level == scene.fixed ? scene.other : scene.fixed);
             }
             return;
         }
@@ -176,7 +193,7 @@ namespace vk::renderer::detail
 #ifdef MW2_ANDROID
         atFull *= android::perf::AdrenoClockShare();
 #endif
-        const uint32_t last = State::Scene::kLevels - 1;
+        const uint32_t last = scene.last;
         if ((taken > 0.97 * given || atFull > 0.90 * given) && scene.level < last)
         {
             // The sun's shadows before the scene's pixels, where they are the
@@ -215,7 +232,8 @@ namespace vk::renderer::detail
         // A fixed share (MW2_SCENE_SHARE) follows nothing.
         now.dynamic = scene.on && scene.stepping;
         now.level = scene.level;
-        now.levels = State::Scene::kLevels;
+        // The steps the load may take: what "at its smallest" is to the governor.
+        now.levels = scene.last + 1;
         now.percent = scene.on ? uint32_t(std::lround(State::Scene::kShares[scene.level] * 100.0f)) : 100;
         return now;
     }
@@ -228,7 +246,12 @@ namespace vk::renderer::detail
         if (!scene.on || !frames) return;
         char line[State::Scene::kLevels * 32];
         int length = 0;
-        for (uint32_t level = 0; level < State::Scene::kLevels; level++)
+        // The steps the load may take, and any below them that had frames
+        // (MW2_SCENE_SHARE): the line is the one it was while neither is asked for.
+        uint32_t listed = scene.last + 1;
+        for (uint32_t level = listed; level < State::Scene::kLevels; level++)
+            if (scene.framesAt[level]) listed = level + 1;
+        for (uint32_t level = 0; level < listed; level++)
             length += std::snprintf(line + length, sizeof line - size_t(length), "%s%.0f%% of its width in %.1f%%",
                                     level ? ", " : "", double(State::Scene::kShares[level]) * 100.0,
                                     100.0 * double(scene.framesAt[level]) / double(frames));

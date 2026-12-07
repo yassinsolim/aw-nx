@@ -58,6 +58,10 @@ file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" AW_NX_VERSION LIMIT_COUNT 1)
 # from an earlier release takes the new version with the update.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 option(AW_NX_DIAGNOSTICS "Build the runtime's traces, dumps and reports (runtime/diagnostics.h)" ON)
+# MW2_CLOCKS_TURN has the chosen clocks and the console's own take turns in the
+# middle of play, to measure a choice: for a console that measures, not for a
+# player's (runtime/switch/system_switch.cpp).
+option(AW_NX_CLOCKS_TURN "Build MW2_CLOCKS_TURN, the clocks' measuring tool" OFF)
 
 if(AW_NX_TITLE STREQUAL "aw")
     set(PPC_DIR "${ROOT}/ppc_aw")
@@ -172,6 +176,7 @@ target_compile_definitions(aw_nx PRIVATE
     MW2_DIAGNOSTICS=$<IF:$<BOOL:${AW_NX_DIAGNOSTICS}>,1,0>
     MW2_XEX_SHA256_SP="${xex_hash_SP}" MW2_XEX_SHA256_MP="${xex_hash_MP}"
     MW2_DISC_SHA256_SP="${xex_hash_SP}" MW2_DISC_SHA256_MP="${xex_hash_MP}"
+    $<$<BOOL:${AW_NX_CLOCKS_TURN}>:MW2_CLOCKS_TURN_TOOL=1>
     $<$<BOOL:${NINTENDO_SWITCH2}>:MW2_SWITCH2=1>)
 set(SIMDE_DIR "${ROOT}/XenonRecomp/thirdparty/simde")
 if(NOT EXISTS "${SIMDE_DIR}/simde/simde-common.h" AND EXISTS "${ROOT}/third_party/simde/simde/simde-common.h")
@@ -200,6 +205,123 @@ target_compile_options(aw_nx PRIVATE -fwrapv
     # The crash report walks the frame-pointer chain (runtime/switch/crash_switch.cpp).
     -fno-omit-frame-pointer
     $<$<COMPILE_LANGUAGE:CXX>:-Wno-psabi -Wno-attributes>)
+
+# ---- how the runtime is compiled ---------------------------------------------
+# The runtime, the renderer and the XMA decoder are devkitA64's GCC at
+# `-g -O2 -fno-omit-frame-pointer`, file by file, no profile. The frame
+# pointer stays: the crash report's backtrace walks the chain of frame records
+# (runtime/switch/crash_switch.cpp, aw_nx_report_exit), and so does the
+# profile's call stacks (tools/switch_profile.py); -g costs nothing in the
+# code. Three build options, all off, each a build of its own to compare on a
+# console (docs/building.md, "How the runtime is compiled"):
+#
+#   AW_NX_RUNTIME_O3=ON    -O3 for the files the console's profile of a match
+#                          (SwitchPerf2's pq1: six bots on Retreat) puts its
+#                          time in: the renderer and what feeds it, the
+#                          kernel's waits, the sound, and the XMA decoder's
+#                          hot files (third_party/ffmpeg-xenia).
+#   AW_NX_RUNTIME_LTO=ON   link-time optimisation across the runtime and the
+#                          decoder (not the recompiled code: that is clang's
+#                          static library, and not NVK's). AW_NX_LTO_JOBS
+#                          bounds the link's parallel partitions, and with it
+#                          the memory it takes.
+#   AW_NX_RUNTIME_PGO=generate|use   GCC's profile-guided optimisation of the
+#                          O3 files' list. `generate` builds the training
+#                          program: its counters are written to
+#                          sdmc:/aw-nx/pgo when the process ends through
+#                          exit(); copy the folder to the PC and build with
+#                          AW_NX_RUNTIME_PGO=use AW_NX_PGO_DIR=<the folder>.
+#                          The training run itself is a console's.
+#
+# Each option's default can be set from an environment variable of the same
+# name, for switch/build.sh, which configures only once.
+foreach(option AW_NX_RUNTIME_O3 AW_NX_RUNTIME_LTO)
+    set(default OFF)
+    if(DEFINED ENV{${option}})
+        set(default "$ENV{${option}}")
+    endif()
+    option(${option} "see switch/CMakeLists.txt, 'how the runtime is compiled'" ${default})
+endforeach()
+set(AW_NX_LTO_JOBS "$ENV{AW_NX_LTO_JOBS}" CACHE STRING "Partitions the LTO link works on at once (default 4)")
+if(NOT AW_NX_LTO_JOBS)
+    set(AW_NX_LTO_JOBS 4)
+endif()
+set(AW_NX_RUNTIME_PGO "$ENV{AW_NX_RUNTIME_PGO}" CACHE STRING "generate, use or empty: GCC profile-guided optimisation of the hot files")
+set(AW_NX_PGO_DIR "$ENV{AW_NX_PGO_DIR}" CACHE PATH "AW_NX_RUNTIME_PGO=use: the folder the training run's .gcda files were copied to")
+if(AW_NX_RUNTIME_PGO AND NOT AW_NX_RUNTIME_PGO MATCHES "^(generate|use)$")
+    message(FATAL_ERROR "AW_NX_RUNTIME_PGO must be generate, use or empty, not '${AW_NX_RUNTIME_PGO}'")
+endif()
+if(AW_NX_RUNTIME_PGO STREQUAL "use" AND NOT IS_DIRECTORY "${AW_NX_PGO_DIR}")
+    message(FATAL_ERROR "AW_NX_RUNTIME_PGO=use needs AW_NX_PGO_DIR, the folder of the training run's .gcda files")
+endif()
+
+# The profile's hot files, by the functions it names: DrawInSlot, TexturesFor
+# and the draw record (renderer_draw), the constant tables and the vector
+# copies under them (renderer_arena, texture_cache), the memory watch's
+# lookups (memory_watch), the register writes (command_processor), the
+# recorder's loop, kernel::Wait and the dispatcher's lock (objects, sync*),
+# the sound's mixer side (apu, kernel/audio, audio_switch).
+set(AW_NX_HOT_SOURCES
+    gpu/vulkan/renderer_draw.cpp gpu/vulkan/renderer_arena.cpp gpu/vulkan/renderer_resolve.cpp
+    gpu/vulkan/renderer_frame.cpp gpu/vulkan/renderer_pipelines.cpp gpu/vulkan/texture_cache.cpp
+    gpu/vulkan/recorder.cpp
+    gpu/command_processor.cpp gpu/memory_watch.cpp gpu/texture.cpp gpu/arena.cpp
+    kernel/objects.cpp kernel/sync_objects.cpp kernel/sync.cpp
+    apu/xma.cpp apu/audio.cpp kernel/audio.cpp switch/audio_switch.cpp)
+set(AW_NX_PGO_FLAGS "")
+if(AW_NX_RUNTIME_PGO STREQUAL "generate")
+    # No value profiling: devkitA64's libgcov keeps the indirect-call
+    # profiler's variables thread-local through tpidr_el0, which Horizon's
+    # threads do not set (libnx keeps its thread data elsewhere), and a
+    # profiler that touches them faults. The counters are then plain
+    # globals, not updated atomically (-fprofile-correction at `use` allows
+    # for the races); only indirect-call promotion is lost. The prefix path
+    # keeps the profile's names to the object's path in the build folder, so
+    # the training build and the final one look for the same files. The names
+    # are the object's path under the build folder with '#' for '/': that path
+    # holds the source's whole path (CMake mirrors a source outside the build
+    # folder), so the final build must be of the same checkout, at the same
+    # path, as the training build.
+    set(AW_NX_PGO_FLAGS -fprofile-generate=sdmc:/aw-nx/pgo -fno-profile-values -fprofile-update=single
+        "-fprofile-prefix-path=${CMAKE_BINARY_DIR}")
+elseif(AW_NX_RUNTIME_PGO STREQUAL "use")
+    # A file the training run never reached has no profile and builds as
+    # without one: -Wno-missing-profile is what lets that pass quietly, so
+    # the names are looked for here, where a folder of another checkout's
+    # files (or none) would otherwise build everything without a profile.
+    file(GLOB found_profiles "${AW_NX_PGO_DIR}/*.gcda")
+    if(NOT found_profiles)
+        message(FATAL_ERROR "AW_NX_PGO_DIR=${AW_NX_PGO_DIR} has no .gcda file")
+    endif()
+    set(no_profile "")
+    foreach(source ${AW_NX_HOT_SOURCES})
+        string(REGEX REPLACE "\\.[A-Za-z]+$" "" stem "${ROOT}/runtime/${source}")
+        string(REPLACE "/" "#" name "CMakeFiles/aw_nx.dir${stem}")
+        if(NOT EXISTS "${AW_NX_PGO_DIR}/${name}.gcda")
+            list(APPEND no_profile "${source}")
+        endif()
+    endforeach()
+    if(no_profile)
+        message(WARNING "AW_NX_PGO_DIR has no profile of ${no_profile}: they build without one "
+                        "(the training build was of another checkout, or its run never reached them)")
+    endif()
+    set(AW_NX_PGO_FLAGS "-fprofile-use=${AW_NX_PGO_DIR}" "-fprofile-prefix-path=${CMAKE_BINARY_DIR}"
+        -fprofile-partial-training -fprofile-correction -Wno-missing-profile -Wno-coverage-mismatch)
+endif()
+foreach(source ${AW_NX_HOT_SOURCES})
+    if(AW_NX_RUNTIME_O3)
+        set_property(SOURCE "${ROOT}/runtime/${source}" APPEND PROPERTY COMPILE_OPTIONS -O3)
+    endif()
+    if(AW_NX_PGO_FLAGS)
+        set_property(SOURCE "${ROOT}/runtime/${source}" APPEND PROPERTY COMPILE_OPTIONS ${AW_NX_PGO_FLAGS})
+    endif()
+endforeach()
+if(AW_NX_RUNTIME_LTO)
+    # IR only in the objects (gcc-ar, the archiver the toolchain file picks,
+    # indexes them), so a build with it costs no more to compile than without.
+    target_compile_options(aw_nx PRIVATE -flto -fno-fat-lto-objects)
+endif()
+message(STATUS "runtime flags: O3=${AW_NX_RUNTIME_O3} LTO=${AW_NX_RUNTIME_LTO} PGO='${AW_NX_RUNTIME_PGO}'")
 
 # ---- the XMA decoder ---------------------------------------------------------
 add_subdirectory("${ROOT}/third_party/ffmpeg-xenia" ffmpeg-xenia)
@@ -262,6 +384,21 @@ if(NOT NINTENDO_SWITCH2)
     target_link_options(aw_nx PRIVATE "LINKER:--wrap=_malloc_r" "LINKER:--wrap=_free_r"
         "LINKER:--wrap=_realloc_r" "LINKER:--wrap=_calloc_r" "LINKER:--wrap=_memalign_r"
         "LINKER:--wrap=_malloc_usable_size_r")
+endif()
+if(AW_NX_RUNTIME_LTO)
+    target_link_options(aw_nx PRIVATE "-flto=${AW_NX_LTO_JOBS}")
+    # A wrapped symbol's definition (__wrap_X) is referenced only by the
+    # linker's renaming, which the LTO plugin does not see: named, so that
+    # the link keeps each.
+    get_target_property(AW_NX_LINK_OPTIONS aw_nx LINK_OPTIONS)
+    foreach(option ${AW_NX_LINK_OPTIONS})
+        if(option MATCHES "^LINKER:--wrap=(.+)$")
+            target_link_options(aw_nx PRIVATE "LINKER:--undefined=__wrap_${CMAKE_MATCH_1}")
+        endif()
+    endforeach()
+endif()
+if(AW_NX_RUNTIME_PGO STREQUAL "generate")
+    target_link_libraries(aw_nx PRIVATE gcov)
 endif()
 
 # ---- the homebrew ------------------------------------------------------------

@@ -10,6 +10,7 @@
 #include "disc.h"
 #include "report.h"
 #include "../../runtime/switch/home.h"
+#include "../../runtime/graphics_preset.h"
 #include "third_party/qrcodegen/qrcodegen.h"
 
 #include <dirent.h>
@@ -203,6 +204,29 @@ namespace
         bool secret = false;
     };
 
+#if !defined(__SWITCH2__)
+    // The CPU cores row's help, with the cores this launch was given: hbloader
+    // loads the game inside this process, so what the launcher has is what the
+    // game gets (runtime/switch/core3_switch.h, docs/fourth-core.md).
+    const char* CoresHelp()
+    {
+        static std::string text;
+        if (!text.empty()) return text.c_str();
+        u64 mask = 0;
+        const bool known = R_SUCCEEDED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0));
+        text = "A game on the Switch has three processor cores; the fourth is the system's, and a homebrew process "
+               "has it only if it was started for it (an hbl.nsp patched for four cores, or a forwarder made with "
+               "CPU Cores 4 in Sphaira). Automatic (the default): every thread may use the cores the process has. "
+               "3 cores: no thread uses the fourth. 4 cores: only the busiest threads may, and a failsafe takes it "
+               "away again if they hold it. On a console that gives the game three cores none of this changes "
+               "anything. ";
+        if (!known) text += "This start's cores are not known.";
+        else if (mask & 0b1000) text += "This start has all four cores.";
+        else text += "This start has three cores: this row does nothing now.";
+        return text.c_str();
+    }
+#endif
+
     // Printable ASCII, as a gamertag is; at most `longest` characters.
     std::string Plain(const std::string& text, size_t longest)
     {
@@ -274,12 +298,12 @@ namespace
         std::printf("\x1b[%d;%dH%s%s\x1b[0m", row, column, style, text.c_str());
     }
 
-    // `text` wrapped at `width` from `column`; the rows it took.
-    int Wrapped(int row, int column, int width, const char* style, const std::string& written)
+    // `written` in lines of `width` at most, broken at its spaces.
+    std::vector<std::string> Lines(int width, const std::string& written)
     {
         // The texts name sdmc:/aw-nx; the folder in use is put in its place.
         const std::string text = home::Text(written);
-        int used = 0;
+        std::vector<std::string> lines;
         size_t at = 0;
         while (at < text.size())
         {
@@ -289,11 +313,19 @@ namespace
                 const size_t space = text.rfind(' ', end);
                 if (space != std::string::npos && space > at) end = space;
             }
-            Print(row + used++, column, style, text.substr(at, end - at));
+            lines.push_back(text.substr(at, end - at));
             at = end;
             while (at < text.size() && text[at] == ' ') at++;
         }
-        return used;
+        return lines;
+    }
+
+    // `text` wrapped at `width` from `column`; the rows it took.
+    int Wrapped(int row, int column, int width, const char* style, const std::string& written)
+    {
+        const std::vector<std::string> lines = Lines(width, written);
+        for (size_t i = 0; i < lines.size(); i++) Print(row + int(i), column, style, lines[i]);
+        return int(lines.size());
     }
 
     class Launcher
@@ -379,6 +411,11 @@ namespace
         {
             std::vector<Choice> bots{ { "0", "None" } };
             for (int n = 1; n <= 11; n++) bots.push_back({ std::to_string(n), std::to_string(n) });
+            // Best first; the words are MW2_PRESET's (runtime/graphics_preset.h has every level's table).
+            std::vector<Choice> levels{ { "", "Default: as before" } };
+            for (int l = graphics_preset::kLevels - 1; l >= 0; l--)
+                levels.push_back({ graphics_preset::Info(graphics_preset::Level(l)).key,
+                                   graphics_preset::Info(graphics_preset::Level(l)).label });
             settings = {
                 { "MW2_NAME", "Player name",
                   "The name other players see, and your profile's. Up to 15 letters; the console's user name until "
@@ -447,6 +484,10 @@ namespace
                   "The frames shown in the last second, the longest of them and a graph of the last hundred, at "
                   "the top left of the screen: what a performance report needs.",
                   { { "", "Off" }, { "1", "On" } }, "" },
+                // The graphics levels. The text under the list is the chosen
+                // level's own (Help): what a level costs the picture is what
+                // is being chosen, so it is said where it is chosen.
+                { "MW2_PRESET", "Graphics level", "", levels, "" },
 #if !defined(__SWITCH2__)
                 // The Switch 2 has a fixed resolution, no dynamic one, and keeps
                 // the system's clocks (runtime/switch/system_switch.cpp): neither
@@ -456,15 +497,29 @@ namespace
                   "and distant models simpler, nearer 60 frames a second. Full quality keeps every pixel, shadow "
                   "and mesh, at 40 to 45 in a match.",
                   { { "", "Adaptive" }, { "0", "Full quality" } }, "" },
+                { "MW2_CAMPAIGN_SCENE_FLOOR", "Campaign picture",
+                  "With Adaptive graphics: how small the campaign's scene may be drawn while the console is "
+                  "behind. Softer gives one to three frames a second more in its heavier levels, for a plainly "
+                  "softer picture. Multiplayer and Exo Zombies gain nothing from it and keep Sharper.",
+                  { { "", "Sharper" }, { "46", "Softer, more frames" } }, "" },
                 { "MW2_CLOCKS", "Clocks",
                   "Console's own (the default): the game changes no clock. The CPU stays at 1020 MHz, the graphics "
                   "chip and memory at the console's own rates in the hand or docked, and sys-clk or Horizon-OC keep "
-                  "what they set. Nintendo's highest: CPU 1785, graphics 921.6, memory 1600 MHz, more frames for "
+                  "what they set. Handheld boost: in the hand the graphics chip runs at 460.8 MHz instead of 307.2, "
+                  "a rate the system itself gives games that ask for it (no overclock; docked is unchanged); it "
+                  "uses more battery. Nintendo's highest: CPU 1785, graphics 921.6, memory 1600 MHz, more frames for "
                   "more heat and battery. Overclock: 1963.5 and 1075.2 MHz with Horizon-OC (V2, Lite, OLED; keep its "
                   "RAM overclock off, which crashed the game), Nintendo's highest without it. The console's own "
-                  "come back when the game closes.",
-                  { { "", "Console's own" }, { "max", "Nintendo's highest" }, { "oc", "Overclock (Horizon-OC)" } },
+                  "come back when the game closes. With the battery under 30% and no charger that gives enough, "
+                  "Nintendo's highest and Overclock are not used: the game keeps the console's own clocks, and "
+                  "goes back to them if the battery falls that low while it plays.",
+                  { { "", "Console's own" },
+                    { "gpu460", "Handheld boost" },
+                    { "max", "Nintendo's highest" },
+                    { "oc", "Overclock (Horizon-OC)" } },
                   "" },
+                { "MW2_CPU_CORES", "CPU cores", CoresHelp(),
+                  { { "", "Automatic" }, { "3", "3 cores" }, { "4", "4 cores, the busiest threads" } }, "" },
 #else
                 // The Switch 2's fixed resolution and its edge smoothing
                 // (runtime/switch/system_switch.cpp, gpu/vulkan/sharpen.cpp).
@@ -489,6 +544,27 @@ namespace
             for (Setting& s : settings)
                 if (std::strcmp(s.key, key) == 0) return &s;
             return nullptr;
+        }
+
+        // The text under the list: a setting's own, and for the graphics level
+        // what the chosen level takes out of the picture, from the table the
+        // game reads. In multiplayer with Online or LAN the cuts that change
+        // what a player sees of another are held back, which is said too.
+        std::string Help(const Setting& s) const
+        {
+            if (std::strcmp(s.key, "MW2_PRESET") != 0) return s.help;
+            graphics_preset::Level level = graphics_preset::Level::High;
+            bool named = false;
+            graphics_preset::Parse(Value(s).c_str(), level, named);
+            std::string text = named ? std::string(graphics_preset::Info(level).loses)
+                                     : "Default: the port as it has been. The Graphics row below sets the scene's size, "
+                                       "the sun's shadows and the distant models, and depth of field, glow, lens veil "
+                                       "and distortion are left out.";
+            if (env.Get("MW2_NETWORK", "server") != "none")
+                text += " In multiplayer, Online or on a LAN, what changes how another player is seen (draw distance, "
+                        "shadows, dynamic lights, screen effects) is held back; model and texture detail, marks, "
+                        "bodies and clouds still change.";
+            return text;
         }
 
         std::string Value(const Setting& s) const { return env.Get(s.key, s.fallback); }
@@ -952,9 +1028,23 @@ namespace
 
         void DrawSettings()
         {
-            DrawHeader("SETTINGS");
-            int row = 6;
-            for (size_t i = 0; i < settings.size(); i++, row++)
+            // The list, a blank row, the chosen setting's text, a blank row and
+            // the "Saved in" line end on row 39, above the status line. Where
+            // the whole list does not fit over the text (the Clocks row's
+            // fourteen lines under twenty-one settings), as many of its rows as
+            // do are shown, the chosen one among them, and the header says which.
+            constexpr int kFirstRow = 6, kLastRow = 39;
+            const std::vector<std::string> help = Lines(kWidth - 10, Help(settings[setting]));
+            const size_t room = size_t(std::max(1, kLastRow - kFirstRow + 1 - 3 - int(help.size())));
+            const size_t shown = std::min(settings.size(), room);
+            const size_t first = std::min(setting - std::min(setting, shown / 2), settings.size() - shown);
+            const std::string where = shown == settings.size()
+                ? std::string("SETTINGS")
+                : "SETTINGS " + std::to_string(first + 1) + " to " + std::to_string(first + shown) + " of "
+                      + std::to_string(settings.size());
+            DrawHeader(where.c_str());
+            int row = kFirstRow;
+            for (size_t i = first; i < first + shown; i++, row++)
             {
                 const Setting& s = settings[i];
                 std::string line = (i == setting ? "  > " : "    ") + std::string(s.label);
@@ -963,8 +1053,9 @@ namespace
                 line.resize(kWidth - 6, ' ');
                 Print(row, 3, i == setting ? kSelected : kNormal, line);
             }
-            const int used = Wrapped(row + 1, 5, kWidth - 10, kNormal, settings[setting].help);
-            Wrapped(row + 2 + used, 5, kWidth - 10, kDim, "Saved in sdmc:/aw-nx/.env; the game reads them when it starts.");
+            row++;
+            for (const std::string& line : help) Print(row++, 5, kNormal, line);
+            Wrapped(row + 1, 5, kWidth - 10, kDim, "Saved in sdmc:/aw-nx/.env; the game reads them when it starts.");
             DrawFooter(settings[setting].choices.empty() ? "A Type    Up/Down Choose    B Back"
                                                          : "A/Right Next    Left Previous    Up/Down Choose    B Back");
         }

@@ -1,4 +1,6 @@
 #pragma once
+#include <cstddef>
+
 struct PPCContext;
 
 // Queues commands from MW2_CONSOLE into the title's command buffer. Call from
@@ -12,4 +14,8 @@ namespace console
     // The same for a command sent every frame, a camera being moved: the one
     // waiting is replaced instead of queued behind, and none of them is logged.
     void Place(const char* text);
+    // How many commands that are due the pump has not handed to the title
+    // yet. The pump runs with the title's own frame, which a start or a
+    // level's load keeps waiting while frames are still presented.
+    size_t Waiting();
 }

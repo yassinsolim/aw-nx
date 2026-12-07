@@ -6,7 +6,9 @@
 //   arena.cpp              D3D9's command-buffer arena and its progress reports
 //   census.cpp             what the stream holds, counted, and the dumps
 //   d3d_hooks.cpp          the hooks on the title's D3D9
+#include <cstddef>
 #include <cstdint>
+#include <vector>
 #include "registers.h"
 #include "../diagnostics.h"
 
@@ -32,6 +34,18 @@ namespace gpu::detail
     void ReportCommandProcessor();
     // Writes the records of the occlusion queries the GPU has finished counting.
     void DeliverOcclusionQueries();
+    // For a recorded command stream (stream.h). What the command processor
+    // carries from one packet to the next -- the register file, the shaders
+    // loaded, the bin select and mask, the display's colour table -- as a
+    // recording keeps it for a replay to start from.
+    void SaveProcessor(std::vector<uint8_t>& out);
+    bool RestoreProcessor(const uint8_t* bytes, size_t size);
+    // A replay has no title to answer a WAIT_REG_MEM or to take an interrupt:
+    // the one is not waited for and the other not raised.
+    void SetReplaying(bool on);
+    // Swap and draw packets executed so far.
+    uint64_t SwapsParsed();
+    uint64_t DrawPackets();
 
     // ---- gpu.cpp
     bool Running();

@@ -12,6 +12,8 @@
 #include "../env.h"
 #include "../frame_rate.h"
 #include "../live_options.h"
+#include "../graphics_preset.h"
+#include "../dvar_log.h"
 #include "../weapon_timing.h"
 #include "../guest.h"
 #include "../log.h"
@@ -222,7 +224,14 @@ namespace
             // A value set while this read the switch is the newer of the two.
             if (g_shadowsAsked.compare_exchange_strong(asked, given, std::memory_order_relaxed)) asked = given;
         }
-        if (asked != kUnset) return asked ? nullptr : "MW2_SHADOWS=0";
+        if (asked != kUnset)
+        {
+            // The preset's sun row says it through this same switch
+            // (graphics_preset.cpp), so what the log names is the level.
+            if (asked) return nullptr;
+            const char* const level = graphics_preset::SunOffReason();
+            return level ? level : "MW2_SHADOWS=0";
+        }
         return adaptive::WhyNoShadows();
 #endif
     }
@@ -246,6 +255,12 @@ namespace
     // (system_switch.cpp). Said once the title presents and every ten seconds
     // after, as a level's scripts set some of them again; a setting given the
     // value it has changes nothing.
+    //
+    // With MW2_PRESET the screen effects are a row of the level
+    // (graphics_preset.h): the preset asks for the same dvars, reads each back
+    // and keeps them, and this steps aside for it, whatever MW2_POST's default
+    // was. An MW2_POST given in .env is the more specific word and still
+    // decides, where the preset says so (OwnsScreenEffects).
     void PostEffects()
     {
         enum { kFull, kLight, kOff };
@@ -257,7 +272,7 @@ namespace
                            " veil, chromatic aberration or distortion");
             return chosen;
         }();
-        if (level == kFull) return;
+        if (level == kFull || graphics_preset::OwnsScreenEffects()) return;
         static std::chrono::steady_clock::time_point next{};   // the presenting thread's own
         const auto now = std::chrono::steady_clock::now();
         if (now < next) return;
@@ -319,6 +334,8 @@ GUEST_HOOK(T_D3D_Present)
     Pace(ctx.r3.u32);
     Shadows();
     PostEffects();
+    graphics_preset::Present();
+    dvar_log::Present();
     weapon_timing::Frame();
     WaitSleepFrame();
     GUEST_ORIG(T_D3D_Present)(ctx, base);

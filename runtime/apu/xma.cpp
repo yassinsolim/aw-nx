@@ -12,6 +12,10 @@
 #include "../guest.h"
 #include "../diagnostics.h"
 #include "../log.h"
+#include "xma_frame_cache.h"
+#include "../env.h"
+#include "../gpu/gpu.h"
+#include "../report.h"
 #ifdef MW2_ANDROID
 #include "../android/android.h"
 #elif defined(MW2_SWITCH)
@@ -32,8 +36,10 @@ extern "C" {
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <chrono>
 #include <cstring>
 #include <mutex>
+#include <memory>
 
 namespace
 {
@@ -77,6 +83,28 @@ namespace
     // Errors are per frame and a broken stream repeats them; keep the first few.
     std::atomic<uint32_t> g_errors{ 0 };
 #define XMAERR(...) do { if (g_errors++ < 20) LOGW("xma: " __VA_ARGS__); } while (false)
+
+    // What the decoder took of the thread that kicked it, the title's sound
+    // thread, which runs above every other: opening a codec, which a context
+    // does again whenever its next voice has another rate or channel count
+    // (FFmpeg then computes the tables of every transform size anew), and
+    // decoding the frames. Nanoseconds; said at the run's end.
+    std::atomic<uint64_t> g_opens{ 0 }, g_openNs{ 0 }, g_decodeNs{ 0 };
+    struct Timed
+    {
+        std::atomic<uint64_t>& into;
+        const std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+        explicit Timed(std::atomic<uint64_t>& total) : into(total) {}
+        ~Timed()
+        {
+            into.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                        std::chrono::steady_clock::now() - began).count()),
+                           std::memory_order_relaxed);
+        }
+    };
+
+    // The cache of decoded frames, made in Initialise.
+    std::unique_ptr<xmacache::Engine> g_cache;
 
     // ---- the context block --------------------------------------------------
     // Big-endian dwords in guest memory; swapped whole so the bitfields apply.
@@ -313,7 +341,8 @@ namespace
             frame_ = av_frame_alloc();
             codec_ = avcodec_find_decoder(AV_CODEC_ID_XMAFRAMES);
             if (!codec_) { LOGE("xma: the xmaframes codec is missing"); return false; }
-            if (!packet_ || !frame_) { LOGE("xma: out of memory for the decoder"); return false; }
+            replayPacket_ = av_packet_alloc();
+            if (!packet_ || !frame_ || !replayPacket_) { LOGE("xma: out of memory for the decoder"); return false; }
             return true;
         }
 
@@ -337,6 +366,7 @@ namespace
             loopFrameOutputLimit_ = 0;
             loopStartSkipPending_ = false;
             if (av_) avcodec_flush_buffers(av_);
+            stream_.Reset();
         }
 
         // Runs the context until its input is spent or its output ring is full.
@@ -617,6 +647,9 @@ namespace
             const int channels = stereo ? 2 : 1;
             if (av_ && av_->sample_rate == sampleRate && av_->ch_layout.nb_channels == channels)
                 return true;
+            const Timed timed(g_openNs);
+            g_opens.fetch_add(1, std::memory_order_relaxed);
+            stream_.Reset();
             avcodec_free_context(&av_);
             av_ = avcodec_alloc_context3(codec_);
             if (!av_) return false;
@@ -642,6 +675,7 @@ namespace
 
         bool DecodePacket()
         {
+            const Timed timed(g_decodeNs);
             int ret = avcodec_send_packet(av_, packet_);
             if (ret < 0)
             {
@@ -658,6 +692,41 @@ namespace
                 return false;
             }
             return true;
+        }
+
+        // Gives the decoder a frame it was spared, its samples dropped: the decode happens in receive_frame, so both are called.
+        void DiscardPacket(const uint8_t* packet, uint32_t size)
+        {
+            if (!av_ || size + AV_INPUT_BUFFER_PADDING_SIZE > replay_.size()) return;
+            std::memset(replay_.data(), 0, replay_.size());
+            std::memcpy(replay_.data(), packet, size);
+            replayPacket_->data = replay_.data();
+            replayPacket_->size = int(size);
+            if (avcodec_send_packet(av_, replayPacket_) == 0) avcodec_receive_frame(av_, frame_);
+        }
+
+        // What the cache engine decodes through: the frame in packet_ / xmaFrame_ is the one to decode.
+        struct Decoder
+        {
+            Context& context;
+            bool stereo;
+            bool Decode(const uint8_t*, uint32_t, uint8_t*, uint32_t& bytes)
+            {
+                if (!context.DecodePacket()) return false;
+                context.ConvertFrame(stereo);
+                bytes = kSamplesPerFrame * kBytesPerSample * (stereo ? 2 : 1);
+                return true;
+            }
+            void Discard(const uint8_t* packet, uint32_t size) { context.DiscardPacket(packet, size); }
+        };
+
+        // One frame, decoded or served from the cache of decoded frames (xma_frame_cache.h); its samples are in rawFrame_.
+        bool DecodeFrame(int rateId, bool stereo)
+        {
+            Decoder decoder{ *this, stereo };
+            uint32_t bytes = 0;
+            return g_cache->Frame(stream_, decoder, packet_->data, uint32_t(packet_->size), uint32_t(std::min(rateId, 3)), stereo ? 2u : 1u,
+                                  rawFrame_.data(), bytes);
         }
 
         // Planar float from FFmpeg to interleaved 16-bit big-endian PCM, saturated.
@@ -783,10 +852,9 @@ namespace
             xmaFrame_.fill(0);
             const uint32_t paddingStart = uint32_t(uint8_t(stream.Copy(xmaFrame_.data() + 1, info.currentFrameSize)));
             PreparePacket(info.currentFrameSize, paddingStart);
-            if (PrepareDecoder(int(data->sample_rate), bool(data->is_stereo)) && DecodePacket())
+            if (PrepareDecoder(int(data->sample_rate), bool(data->is_stereo)) && DecodeFrame(int(data->sample_rate), bool(data->is_stereo)))
             {
                 framesDecoded++;
-                ConvertFrame(bool(data->is_stereo));
                 remainingSubframes_ = uint8_t(4 << data->is_stereo);
                 loopFrameOutputLimit_ = isLoopEndFrame ? uint8_t((data->loop_subframe_end + 1) << data->is_stereo) : 0;
                 if (loopStartSkipPending_)
@@ -847,6 +915,11 @@ namespace
         uint8_t remainingSubframes_ = 0;
         uint8_t loopFrameOutputLimit_ = 0;
         bool    loopStartSkipPending_ = false;
+
+        // The frames this context's decoder was given, and those it was spared (xma_frame_cache.h).
+        xmacache::Stream stream_;
+        AVPacket* replayPacket_ = nullptr;
+        std::array<uint8_t, 1 + 4096 + AV_INPUT_BUFFER_PADDING_SIZE> replay_{};
     };
 
     // ---- the decoder ----------------------------------------------------------
@@ -903,6 +976,12 @@ void apu::xma::Initialise()
     *Register(kRegContextArrayAddress) = kernel::ToPhysical(g_contextBase);
     *Register(kRegCurrentContextIndex) = 0xFFFF;
     *Register(kRegNextContextIndex) = 1;
+
+    // The cache of decoded frames (xma_frame_cache.h): whatever the mode, every frame's key is counted against models of
+    // 4, 16 and 64 MB; MW2_XMA_CACHE=verify|on (and _TURN, _MB) are the rest.
+    g_cache = std::make_unique<xmacache::Engine>(native_check::FromEnvironment("MW2_XMA_CACHE"),
+                                                 size_t(std::min<uint64_t>(env::Number("MW2_XMA_CACHE_MB", 16), 256)), &gpu::FrameCount,
+                                                 [](bool serving) { report::Variant(serving ? "xma cache on" : "xma cache off"); });
 
     g_ready = true;
     LOGI("xma: %u contexts at %08X (physical %08X)", kContextCount, g_contextBase, kernel::ToPhysical(g_contextBase));
@@ -1021,4 +1100,11 @@ void apu::xma::Report()
     LOGI("xma: %u kicks, %u locks, %u clears, %u lock-all stores; %llu frames decoded on %u contexts (peak %u allocated); %u errors",
          g_kicks.load(), g_locks.load(), g_clears.load(), g_lockAllStores.load(),
          (unsigned long long)frames, used, g_peakAllocated, g_errors.load());
+    const uint64_t opens = g_opens.load(), openNs = g_openNs.load(), decodeNs = g_decodeNs.load();
+    LOGI("xma: on the threads that kicked it, decoding took %llu ms (%.0f us a frame) and opening a codec %llu ms:"
+         " %llu opens, %.2f ms each, one whenever a context's next voice has another rate or channel count",
+         (unsigned long long)(decodeNs / 1000000), frames ? double(decodeNs) / 1e3 / double(frames) : 0.0,
+         (unsigned long long)(openNs / 1000000), (unsigned long long)opens,
+         opens ? double(openNs) / 1e6 / double(opens) : 0.0);
+    if (g_cache) g_cache->Finish();
 }

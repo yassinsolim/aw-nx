@@ -8,6 +8,8 @@
 #include "memory_watch.h"
 #include "internal.h"
 #include "gpu.h"
+#include "stream.h"
+#include "draw_cuts.h"
 #include "texture_replace.h"
 #include "../crash.h"
 #include "../diagnostics.h"
@@ -126,6 +128,15 @@ namespace
         t_guestPcr = g.gpuPcr;
         LOGI("gpu: ring consumer started");
         g.consumerStarted = std::chrono::steady_clock::now();
+        if (gpu::stream::ReplayFile())
+        {
+            // A recorded stream in place of the ring, and the run ends with it.
+            gpu::stream::Replay();
+            g.consumerStopped = std::chrono::steady_clock::now();
+            LOGI("gpu: ring consumer stopped");
+            crash::RequestExit("the recorded command stream has been played");
+            return;
+        }
         // Laps in a row with nothing to read. The title hands the ring over
         // in small pieces, so the consumer runs dry hundreds of times a frame;
         // only a lull of a millisecond or so is worth waking the recorder for.
@@ -153,6 +164,7 @@ namespace
                 const auto beganTime = std::chrono::steady_clock::now();
                 g_batchStartTimeNs.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
                     beganTime.time_since_epoch()).count(), std::memory_order_relaxed);
+                gpu::stream::BeforeBatch(g.ring.base, g.ring.readIndex, g.ring.mask, available, idleLaps >= 10);
                 g_inBatch.store(true, std::memory_order_release);
                 {
                     stutters::Timed timed(stutters::kRingBatches);
@@ -160,6 +172,7 @@ namespace
                     ExecuteRing(g.ring.base, g.ring.readIndex, g.ring.mask, available);
                 }
                 g_inBatch.store(false, std::memory_order_release);
+                gpu::stream::AfterBatch();
                 pacing::Note(pacing::kBatchEnd);
                 if constexpr (diag::kOn)
                 {
@@ -356,6 +369,8 @@ void gpu::Initialise()
 {
     if (g.running.exchange(true)) return;
     g.start = std::chrono::steady_clock::now();
+    gpu::cuts::Start();
+    gpu::chip_cuts::Start();
     vk::Start();
     g.watch = std::thread(WatchFrames);
     // Eagerly, not on the first draw: a renderer that comes up on the first
@@ -373,7 +388,8 @@ void gpu::Initialise()
     g.gpuPcr = kernel::CreateThreadBlock(0xF000);
     g.vblankPcr = kernel::CreateThreadBlock(0xF001);
     g.worker = std::thread(Worker);
-    g.vblank = std::thread(VBlankWorker);
+    // No blank for a recorded stream: there is no title to take it.
+    if (!gpu::stream::ReplayFile()) g.vblank = std::thread(VBlankWorker);
 }
 
 void gpu::Shutdown()

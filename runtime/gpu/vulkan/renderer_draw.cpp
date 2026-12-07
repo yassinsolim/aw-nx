@@ -1,6 +1,7 @@
 // A draw: the render target and pass it goes into, its constants and
 // textures, the fixed-function state, and the command itself.
 #include "renderer_state.h"
+#include "../draw_cuts.h"
 #include "shader_build.h"
 #include "../../diagnostics.h"
 #include "../../report.h"
@@ -102,7 +103,10 @@ namespace vk::renderer::detail
     {
         uint64_t h = 0;
         for (uint32_t word : fetch) h = (h ^ word) * 0x9E3779B97F4A7C15ull;
-        return uint32_t(h >> 58);
+        static_assert(sizeof(State::recentTextures) / sizeof(State::TextureSlot) == size_t(1) << 10,
+                      "the place is the hash's top ten bits");
+        // Under MW2_DRAW_CUTS=0 the 64 places it had.
+        return uint32_t(h >> (gpu::cuts::On() ? 54 : 58));
     }
 
     // What the draw's record holds for each slot a shader samples
@@ -126,6 +130,7 @@ namespace vk::renderer::detail
         Stopwatch watch(g.textureNanoseconds);
         uint64_t ids[vk::textures::kSlots]{};
         const uint64_t epoch = vk::textures::Epoch();
+        const bool cuts = gpu::cuts::On();
         for (uint32_t bits = mask; bits; bits &= bits - 1)
         {
             const uint32_t slot = uint32_t(std::countr_zero(bits));
@@ -145,24 +150,40 @@ namespace vk::renderer::detail
             // an earlier draw bound in another, which the slot's own memory
             // has no way to know.
             State::TextureSlot& kept = g.textureSlots[slot];
-            const auto answers = [&](const State::TextureSlot& entry) {
-                return entry.valid && entry.epoch == epoch && entry.resolveEpoch == g.resolveEpoch &&
-                       std::memcmp(entry.fetch, fetch.d, sizeof entry.fetch) == 0;
+            // How an entry stands for this fetch: 2, as it is; 1, once its
+            // image is bound again (below); 0, not at all.
+            const auto answers = [&](const State::TextureSlot& entry) -> uint32_t {
+                if (!entry.valid || std::memcmp(entry.fetch, fetch.d, sizeof entry.fetch) != 0) return 0;
+                if (entry.epoch == epoch && entry.resolveEpoch == g.resolveEpoch) return 2;
+                return cuts && entry.plain && entry.named == vk::textures::NameOf(entry.id) &&
+                       entry.destinations == g.resolveDestinations ? 1 : 0;
             };
-            bool known = false;
+            uint32_t known = 0;
             if (!g.drawRecord)
             {
-                if (answers(kept)) known = true;
-                else if (const State::TextureSlot& recent = g.recentTextures[RecentTexture(fetch.d)];
-                         answers(recent))
-                {
-                    kept = recent;
-                    known = true;
-                }
+                known = answers(kept);
+                if (!known)
+                    if (const State::TextureSlot& recent = g.recentTextures[RecentTexture(fetch.d)];
+                        (known = answers(recent)) != 0)
+                        kept = recent;
+            }
+            if (known == 1)
+            {
+                // An epoch has moved -- a new segment or frame, a write to
+                // guest memory, a resolve, another image let go -- but this
+                // image has not lost its names since, so the fetch is still
+                // its, and no resolve has gone to a new address, so there
+                // is still no copy at this one: what the lookup below would
+                // do is bind the image again, and that is done without it.
+                vk::textures::Rebind(kept.id);
+                kept.epoch = epoch;
+                kept.resolveEpoch = g.resolveEpoch;
+                g.recentTextures[RecentTexture(fetch.d)] = kept;
+                g.textureSlotsBoundAgain++;
             }
             if (known)
             {
-                g.textureSlotsKept++;
+                if (known == 2) g.textureSlotsKept++;
                 ids[slot] = kept.id;
                 note(slot, kept.copyScale);
                 if constexpr (diag::kOn)
@@ -171,17 +192,28 @@ namespace vk::renderer::detail
                 continue;
             }
             g.textureSlotsLookedUp++;
-            const auto keep = [&](uint64_t id, uint32_t copyScale) {
+            const auto keep = [&](uint64_t id, uint32_t copyScale, bool plain) {
                 std::memcpy(kept.fetch, fetch.d, sizeof kept.fetch);
                 kept.id = id;
                 kept.copyScale = copyScale;
                 kept.epoch = epoch;
                 kept.resolveEpoch = g.resolveEpoch;
                 kept.valid = true;
+                // No image (an upload that found no room and waits to be made
+                // again, texture_room.h, or one that failed) is no answer to
+                // bind again: the fetch is asked of the cache at each epoch,
+                // as before, which is where the wait is counted down.
+                kept.plain = plain && id != vk::textures::kNone;
+                kept.named = vk::textures::NameOf(id);
+                kept.destinations = g.resolveDestinations;
                 g.recentTextures[RecentTexture(fetch.d)] = kept;
             };
 
-            const ResolveRing* const ring = ResolvedAt(fetch);
+            // Where no resolve has gone to the fetch's page there is no copy
+            // to find, and two hash tables are not asked for one.
+            const uint32_t page = (fetch.BaseAddress() >> 12) & ((1u << 17) - 1);
+            const ResolveRing* const ring =
+                !cuts || (g.resolvedPages[page >> 6] >> (page & 63) & 1) ? ResolvedAt(fetch) : nullptr;
             const Resolved* newest = ring ? &ring->copies[ring->newest] : nullptr;
             if (newest && newest->view)
             {
@@ -235,13 +267,22 @@ namespace vk::renderer::detail
                 if (ids[slot])
                 {
                     note(slot, newest->scale);
-                    keep(ids[slot], newest->scale);
+                    keep(ids[slot], newest->scale, false);
                     if (g.drawRecord) NoteDrawTexture(slot, fetch, ids[slot], true);
                     continue;
                 }
             }
+            // The lookup can itself retire the image it answers with: a texture
+            // found rewritten whose bytes now ask for another image (a player's
+            // replacement in place of the title's own, or the other way:
+            // texture_cache.cpp's Restage) loses its names inside Upload, and
+            // the count of them read afterwards (keep) would match at every
+            // later epoch -- the retired image bound again for good, and the
+            // one due in its place never made. An epoch that moved inside the
+            // lookup makes the answer this draw's alone.
+            const uint64_t asked = vk::textures::Epoch();
             ids[slot] = vk::textures::Upload(fetch, nullptr);
-            keep(ids[slot], 0);
+            keep(ids[slot], 0, ring == nullptr && vk::textures::Epoch() == asked);
             // MW2_MARK_EMPTY: the world pass is the multisampled one; the
             // interface and the post chain are not. A texture read from an empty
             // block matters when a draw into the world binds it.
@@ -795,7 +836,12 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
                  depthInfo.BaseTile(), unsigned(depthTarget->samples),
                  (unsigned long long)depthTarget->draws,
                  depthTarget->depthClearedIn == g.frames ? "this frame" : "not this frame");
-        depthTarget->depthEmpty = false;
+        // What the title's next clear of this depth target has to clear: before
+        // December 2026 whatever a pass had been opened on; with MW2_CHIP_CUTS
+        // what a draw that can write depth or stencil has been drawn into
+        // (below), since a pass loads and stores and writes nothing itself.
+        if (!gpu::chip_cuts::Depth()) depthTarget->depthEmpty = false;
+        depthTarget->depthOpened = true;
         BeginRendering(*colourTarget, *depthTarget, passWidth, passHeight);
     }
     else if (g.passUnsure) ResumeRendering();
@@ -803,6 +849,15 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
     if (Timing())
         g.setupNanoseconds += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - setupFrom).count());
+
+    // MW2_VIEW_CULL: a draw with every vertex beyond one plane of the view
+    // rasterises nothing. It is left out here, with its pass open as it
+    // would be and before anything of it is copied.
+    if (ViewCulled(r, call, scissor))
+    {
+        Skip("every vertex outside the view (MW2_VIEW_CULL)");
+        return;
+    }
 
     // Before the constants, because the highest index in the run is what says how
     // much of the vertex buffer the fetch constants have to bring across.
@@ -938,6 +993,14 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
     // The depth and stencil tests and the culling are set per draw (below),
     // not built into the pipeline.
     const uint32_t depthControl = noDepth ? 0 : r[gpu::RB_DEPTHCONTROL];
+    // The depth target holds something else than its clear's zero once a draw
+    // can write it: depth with the test and the write on (without the test
+    // nothing is written), stencil whenever its test is on.
+    if (depthTarget->depthEmpty)
+    {
+        const gpu::DepthControl tests{ depthControl };
+        if (tests.StencilEnable() || (tests.ZEnable() && tests.ZWrite())) depthTarget->depthEmpty = false;
+    }
     const uint32_t modeCntl = r[gpu::PA_SU_SC_MODE_CNTL];
     // One colour target, so four bits of the mask; and with none of them
     // set the blend says nothing, so such a draw's pipeline is made with
@@ -1368,7 +1431,8 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
                            ((program.colourMask & 1) || program.kills || program.writesDepth || program.writesMemory);
         const bool alphaTestOn = control.AlphaTest() && control.AlphaFunc() != 7;
         PassTimesNoteDraw(lateZ, lateZ && !alphaTestOn && !control.AlphaToMask() && !program.kills &&
-                                     !program.writesDepth && !program.writesMemory);
+                                     !program.writesDepth && !program.writesMemory,
+                          key.colourMask != 0, topology, op.count);
     }
     // MW2_DRAW_REFUSE=<n>, a test in a diagnostics build: one draw in n finds
     // no memory here, with its state noted as set and its command not yet
@@ -1380,6 +1444,10 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         static uint64_t made = 0;
         if (every && ++made % every == 0) throw std::bad_alloc();
     }
+    if constexpr (diag::kOn)
+        if (DumpingDraws())
+            DumpDraw(r, call, vertex->translation, lowestVertex, highestVertex,
+                     depthOnly || !key.colourMask, rectangles, op.joins);
     gpu::detail::SetCurrentDrawStage("Draw_Record");
     vk::record::Joining(op);
     colourTarget->draws++;

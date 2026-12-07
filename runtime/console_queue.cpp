@@ -99,6 +99,16 @@ bool console::Take(std::string& text, bool& placed)
     return true;
 }
 
+size_t console::Waiting()
+{
+    std::lock_guard g(g_lock);
+    if (!g_parsed) return 0;
+    const double now = SinceStart();
+    size_t waiting = 0;
+    for (const Entry& e : g_script) waiting += !e.done && now >= e.at;
+    return waiting;
+}
+
 double console::Elapsed()
 {
     std::lock_guard g(g_lock);

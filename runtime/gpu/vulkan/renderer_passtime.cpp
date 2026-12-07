@@ -6,6 +6,13 @@
 // pass's barrier out waits for the pass, so passes do not overlap much and the
 // split is close to what each costs. Uploads and copies between passes go to
 // "between passes".
+//
+// Inside an instance one more is written where the draws' colour write mask
+// goes from none to some or back: a scene's pass is its depth drawn alone and
+// then its colour, in one instance, and the two parts are told apart by it.
+// The pass's row keeps the whole; the parts are rows of their own after the
+// table. (On a tiling chip a timestamp inside an instance says little; on the
+// Switch's, which draws in order, it is the work before it.)
 #include "renderer_state.h"
 #include "gpu_time.h"
 #include "../../log.h"
@@ -27,12 +34,28 @@ namespace vk::renderer::detail
     {
         constexpr uint32_t kMarks = 4096;   // a slot's, a submission at most
         constexpr uint16_t kBetween = 0;
+        // The part of a pass a mark closes, by its draws: none of them wrote
+        // colour, or they did; and whether the pass goes on after the mark.
+        constexpr uint8_t kPartNone = 0, kPartDepth = 1, kPartColour = 2, kPartMask = 3, kGoesOn = 4;
+
+        struct Part
+        {
+            uint64_t ticks = 0, draws = 0, triangles = 0;
+        };
 
         struct Label
         {
             std::string name;
             uint64_t ticks = 0, instances = 0, draws = 0;
             uint64_t lateZ = 0, lateForAlphaTestOff = 0;
+            Part parts[2];          // depth alone, colour
+            uint64_t changes = 0;   // of the colour write mask inside an instance
+
+            void Clear()
+            {
+                ticks = instances = draws = lateZ = lateForAlphaTestOff = changes = 0;
+                parts[0] = parts[1] = Part{};
+            }
         };
 
         struct Times
@@ -42,12 +65,17 @@ namespace vk::renderer::detail
             VkQueryPool pool = VK_NULL_HANDLE;
             double nanosecondsPerTick = 1.0;
             uint64_t mask = ~0ull;
-            // What each mark of a slot's submission closes, and the draws
-            // made since the mark before.
+            // What each mark of a slot's submission closes, the draws and
+            // the triangles made since the mark before, and the part of its
+            // pass they were.
             std::vector<uint16_t> labels[kFrameSlots];
             std::vector<uint32_t> draws[kFrameSlots];
+            std::vector<uint32_t> triangles[kFrameSlots];
+            std::vector<uint8_t> parts[kFrameSlots];
             uint32_t slot = 0;
             uint64_t drawsAtMark = 0;
+            uint64_t trianglesDrawn = 0, trianglesAtMark = 0;
+            uint8_t part = kPartNone;   // of the pass open, by its draws since the last mark
             std::vector<Label> table;
             std::map<std::string, uint16_t> byName;
             uint16_t open = kBetween;   // the label of the pass open, kBetween when none
@@ -72,7 +100,7 @@ namespace vk::renderer::detail
             return at->second;
         }
 
-        void Mark(uint16_t label)
+        void Mark(uint16_t label, uint8_t part = kPartNone)
         {
             std::vector<uint16_t>& labels = t.labels[t.slot];
             if (labels.size() >= kMarks) return;
@@ -81,6 +109,9 @@ namespace vk::renderer::detail
             labels.push_back(label);
             t.draws[t.slot].push_back(uint32_t(g.draws - t.drawsAtMark));
             t.drawsAtMark = g.draws;
+            t.triangles[t.slot].push_back(uint32_t(t.trianglesDrawn - t.trianglesAtMark));
+            t.trianglesAtMark = t.trianglesDrawn;
+            t.parts[t.slot].push_back(part);
             Record([=](VkCommandBuffer command) {
                 vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, query);
             });
@@ -91,6 +122,8 @@ namespace vk::renderer::detail
         {
             std::vector<uint16_t>& labels = t.labels[slot];
             std::vector<uint32_t>& draws = t.draws[slot];
+            std::vector<uint32_t>& triangles = t.triangles[slot];
+            std::vector<uint8_t>& parts = t.parts[slot];
             if (labels.size() > 1 && t.counting)
             {
                 t.results.resize(labels.size());
@@ -101,15 +134,26 @@ namespace vk::renderer::detail
                     for (size_t i = 1; i < labels.size(); i++)
                     {
                         Label& label = t.table[labels[i]];
-                        label.ticks += (t.results[i] - t.results[i - 1]) & t.mask;
+                        const uint64_t ticks = (t.results[i] - t.results[i - 1]) & t.mask;
+                        label.ticks += ticks;
                         label.draws += draws[i];
-                        if (labels[i] != kBetween) label.instances++;
+                        if (labels[i] != kBetween && !(parts[i] & kGoesOn)) label.instances++;
+                        if (parts[i] & kGoesOn) label.changes++;
+                        if (const uint8_t part = parts[i] & kPartMask)
+                        {
+                            Part& of = label.parts[part - 1];
+                            of.ticks += ticks;
+                            of.draws += draws[i];
+                            of.triangles += triangles[i];
+                        }
                     }
                     t.submissions++;
                 }
             }
             labels.clear();
             draws.clear();
+            triangles.clear();
+            parts.clear();
         }
 
         void PrintPassTimes()
@@ -129,6 +173,25 @@ namespace vk::renderer::detail
                      double(label->instances) / double(frames), double(label->draws) / double(frames),
                      double(label->lateZ) / double(frames), double(label->lateForAlphaTestOff) / double(frames),
                      label->name.c_str());
+            // The passes whose colour write mask changed inside an instance,
+            // by part: what was drawn for depth alone and what with colour.
+            bool said = false;
+            for (const Label* label : order)
+            {
+                if (!label->changes) continue;
+                if (!said)
+                    LOGI("renderer: the passes that draw depth alone and colour in one instance, by part (a timestamp at each "
+                         "change of the colour write mask; what comes before a pass's first draw is its first part's):");
+                said = true;
+                const Part& depth = label->parts[kPartDepth - 1];
+                const Part& colour = label->parts[kPartColour - 1];
+                LOGI("renderer:   depth alone %6.2f ms a frame %7.1f draws %9.0f triangles | colour %6.2f ms a frame %7.1f draws "
+                     "%9.0f triangles | %5.1f changes  %s",
+                     ms(depth.ticks) / double(frames), double(depth.draws) / double(frames),
+                     double(depth.triangles) / double(frames), ms(colour.ticks) / double(frames),
+                     double(colour.draws) / double(frames), double(colour.triangles) / double(frames),
+                     double(label->changes) / double(frames), label->name.c_str());
+            }
         }
     }
 
@@ -173,13 +236,14 @@ namespace vk::renderer::detail
         else if (t.counting && t.every && std::chrono::steady_clock::now() - t.printed >= std::chrono::seconds(t.every))
         {
             PrintPassTimes();
-            for (Label& label : t.table) label.ticks = label.instances = label.draws = label.lateZ = label.lateForAlphaTestOff = 0;
+            for (Label& label : t.table) label.Clear();
             t.framesAtStart = g.frames;
             t.submissions = 0;
             t.printed = std::chrono::steady_clock::now();
         }
         t.slot = slot;
         t.open = kBetween;
+        t.part = kPartNone;
         t.openedThisFrame.clear();
         const VkQueryPool pool = t.pool;
         Record([=](VkCommandBuffer command) { vkCmdResetQueryPool(command, pool, slot * kMarks, kMarks); });
@@ -194,6 +258,7 @@ namespace vk::renderer::detail
         std::snprintf(name, sizeof name, "%ux%u %ux %s", colour.width * colour.scale, colour.height * colour.scale,
                       samples, gpu::ColorTargetFormatName(colour.guestFormat) ?: "?");
         t.open = LabelFor(name);
+        t.part = kPartNone;
         if (t.each)
         {
             // One expensive pass among a target's several (a post effect
@@ -207,8 +272,9 @@ namespace vk::renderer::detail
     void PassTimesClose()
     {
         if (!t.on || t.open == kBetween) return;
-        Mark(t.open);
+        Mark(t.open, t.part);
         t.open = kBetween;
+        t.part = kPartNone;
     }
 
     void PassTimesBetween()
@@ -217,10 +283,18 @@ namespace vk::renderer::detail
     }
 
     // Counted when the draw is recorded, which is before its frame's times
-    // come back; near enough for a table over many frames.
-    void PassTimesNoteDraw(bool lateZ, bool lateForAlphaTestOff)
+    // come back; near enough for a table over many frames. The draw's own
+    // command is not queued yet: a mark made here lies before it.
+    void PassTimesNoteDraw(bool lateZ, bool lateForAlphaTestOff, bool writesColour, VkPrimitiveTopology topology,
+                           uint32_t corners)
     {
-        if (!t.on || !t.counting || t.open == kBetween) return;
+        if (!t.on || t.open == kBetween) return;
+        // The pass's draws so far were the other part: it ends here.
+        const uint8_t part = writesColour ? kPartColour : kPartDepth;
+        if (t.part != kPartNone && t.part != part) Mark(t.open, uint8_t(t.part | kGoesOn));
+        t.part = part;
+        t.trianglesDrawn += TrianglesOf(topology, corners);
+        if (!t.counting) return;
         Label& label = t.table[t.open];
         label.lateZ += lateZ;
         label.lateForAlphaTestOff += lateForAlphaTestOff;

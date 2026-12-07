@@ -647,6 +647,7 @@ bool vk::renderer::Initialise()
          g.depthFormat == VK_FORMAT_D24_UNORM_S8_UINT ? "D24S8" : "D32S8", g.arenaBytes >> 20,
          g.shadowBase ? " and a shadow of guest memory behind it" : ", no shadow of guest memory");
     vk::pipeline::LogDeviceSummary();
+    NvkSwitchStart();   // the driver's own paths the patch leaves off (renderer_nvk_switch.cpp)
     StartPreparing();
     PrewarmFromCache();
     // A lost device ends the run, the way closing the window does.
@@ -728,6 +729,7 @@ void vk::renderer::Shutdown()
     g.fetchedWidth.clear();
     g.fetchedVolume.clear();
     g.resolveEpoch++;
+    g.resolveDestinations++;
     if (g.readBack) vkDestroyBuffer(g.device, g.readBack, nullptr);
     if (g.readBackMemory) vkFreeMemory(g.device, g.readBackMemory, nullptr);
     g.readBack = VK_NULL_HANDLE;

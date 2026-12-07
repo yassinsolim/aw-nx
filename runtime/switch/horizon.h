@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace horizon
 {
@@ -31,10 +32,12 @@ namespace horizon
 
     // The clocks MW2_CLOCKS chose (clock_choice.h: the console's own, which
     // the game only reads, unless the player chose Nintendo's highest or the
-    // overclock), after the switches are read; and the system's own again,
-    // first on every way out.
+    // overclock, and the battery's guard lets it), after the switches are
+    // read; and the system's own again, first on every way out. ClocksFrame:
+    // a frame is finished, on the renderer's thread, for MW2_CLOCKS_TURN.
     void SetClocks();
     void RestoreClocks();
+    void ClocksFrame(bool world);
 
     // The temporary CPU boost (load_boost.h): the CPU alone at Nintendo's
     // highest while the title starts up, loads a level, plays a movie or
@@ -251,6 +254,13 @@ namespace horizon
     // The audio mixer's own thread: the sound's priority and cores, or what
     // MW2_MIXER_PRIORITY and MW2_MIXER_CORE ask for it (platform_switch.cpp).
     void RaiseMixerPriority();
+    // The title's own name for the calling thread, for the threads' shares
+    // the log says (crash_switch.cpp).
+    void ThreadNamed(const char* name);
+    // The handle of every thread the process has made (platform_switch.cpp's
+    // threadCreate): the driver's and libnx's with the runtime's, which the
+    // cores' line sums where nobody registered them by name.
+    void CreatedThreads(std::vector<uint32_t>& handles);
 
     namespace audio
     {

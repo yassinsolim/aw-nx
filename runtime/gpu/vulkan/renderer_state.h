@@ -176,8 +176,10 @@ namespace vk::renderer::detail
         // are the same total and a different picture.
         uint64_t framesWithColour = 0;
         // A depth target holding what the EDRAM clear leaves, zero, in every
-        // sample: no instance has been opened on it since it was cleared.
-        bool depthEmpty = false;
+        // sample: no instance has been opened on it since it was cleared or,
+        // with MW2_CHIP_CUTS, none of the draws in those instances could
+        // write depth or stencil (`depthOpened`: one has been opened).
+        bool depthEmpty = false, depthOpened = false;
         // The lowest row a resolve has asked of it, which may be below what
         // it has: a draw whose scissor names no height grows it that far.
         uint32_t rowsRead = 0;
@@ -413,6 +415,9 @@ namespace vk::renderer::detail
             std::vector<std::pair<uint32_t, uint32_t>> keptFreed;
             uint32_t keptBytes = 0;
             Let keptLet = Let::None;
+            // Which range the last window from each megabyte was found in
+            // or after (KeptWindow), tried before the ranges are searched.
+            uint32_t keptHints[16]{};
         };
         Slot slots[kFrameSlots];
         uint32_t slot = kFrameSlots - 1;   // BeginFrame moves on before it records
@@ -571,7 +576,10 @@ namespace vk::renderer::detail
         // is not the last one's: good while no pipeline has been replaced
         // by its optimised form since (pipelinesOptimised).
         struct RecentPipeline { PipelineKey key{}; VkPipeline pipeline = VK_NULL_HANDLE; uint64_t swaps = 0; };
-        static constexpr uint32_t kRecentPipelines = 128;
+        // 1,024 places: with 128 and the five hundred pipelines of Modern
+        // Warfare 3's Survival, one change of pipeline in three took the
+        // lock and looked the map up.
+        static constexpr uint32_t kRecentPipelines = 1024;
         RecentPipeline recentPipelines[kRecentPipelines];
         // MW2_ASYNC_PIPELINES: the pipelines draws are being skipped for
         // while the workers build them (PipelineWhenReady). The consumer's
@@ -605,8 +613,10 @@ namespace vk::renderer::detail
         // their hash: draws come in runs with the same pair, a pass goes
         // round a few dozen pairs, and an entry stays where it is until the
         // map is cleared. With the last one alone remembered, every change
-        // of shader took the lock and walked the map.
-        static constexpr uint32_t kRecentShaders = 64;
+        // of shader took the lock and walked the map; with 64 places and
+        // the 670 shaders of Modern Warfare 3's Survival, so did most
+        // draws' (3% of the consumer on an AYN Thor).
+        static constexpr uint32_t kRecentShaders = 1024;
         struct { uint64_t hash; const Shader* shader; } lastShader[2][kRecentShaders]{};
         // The state-only libraries: the input assembly for each topology, and
         // the output stage for each OutputKey.
@@ -678,17 +688,26 @@ namespace vk::renderer::detail
         struct Scene
         {
             // The shares of the scene's width and height it is drawn at.
-            // The last two are for a chip nobody here has measured, which
+            // 64 and 58% are for a chip nobody here has measured, which
             // starts at the console's scene whatever it is: at 58% that
             // scene is the 582x336 an Adreno 650's own smaller one comes
-            // down to.
-            static constexpr float kShares[] = { 1.0f, 0.92f, 0.84f, 0.76f, 0.70f, 0.64f, 0.58f };
+            // down to. The three after them are nobody's unless asked for
+            // (MW2_SCENE_FLOOR): a softer picture than any device was given
+            // before December 2026, for a chip that is late even at 58%
+            // (the Switch at its own clocks sits there all match long).
+            static constexpr float kShares[] = { 1.0f, 0.92f, 0.84f, 0.76f, 0.70f, 0.64f, 0.58f,
+                                                 0.52f, 0.46f, 0.40f };
             static constexpr uint32_t kLevels = uint32_t(std::size(kShares));
+            // The step the load takes the scene down to and no further:
+            // 58% unless MW2_SCENE_FLOOR names another.
+            static constexpr uint32_t kFloor = 6;
+            uint32_t last = kFloor;
             bool on = false;
-            // MW2_SCENE_SHARE: no stepping, one step, or it and the whole
-            // scene in turn every so many frames.
+            // MW2_SCENE_SHARE: no stepping, one step, or it and another (the
+            // whole scene unless a third number names a share) in turn every
+            // so many frames.
             bool stepping = true;
-            uint32_t fixed = 0, turn = 0;
+            uint32_t fixed = 0, turn = 0, other = 0;
             uint32_t pitch = 0;             // of the scene's surfaces in EDRAM
             uint32_t width = 0, height = 0; // the title's scene
             // What this frame's scene is drawn as, and the step it is of.
@@ -735,6 +754,13 @@ namespace vk::renderer::detail
         // the volume's size: the next resolve there fills one as well.
         std::unordered_map<uint32_t, VolumeShape> fetchedVolume;
         uint64_t resolveEpoch = 0;     // moves on at every resolve: resolvedTo may have changed
+        // Moves on when a resolve goes to an address none has gone to
+        // before (ResolveCopyFor): until it does, a fetch that found no
+        // copy at its address finds none.
+        uint64_t resolveDestinations = 0;
+        // A bit for each 4 KB of the bank a resolve has gone to: a fetch
+        // from a page without one has no copy to be looked for.
+        uint64_t resolvedPages[(1u << 17) / 64]{};
 
         // The binding each texture slot got from the last draw that bound it,
         // kept while neither epoch has moved (TexturesFor).
@@ -742,13 +768,31 @@ namespace vk::renderer::detail
         {
             uint32_t fetch[6];
             uint64_t id, epoch, resolveEpoch;
+            // For a fetch that found no resolve's copy at its address and
+            // was answered by the texture cache (`plain`): what
+            // vk::textures::NameOf said of the id, and resolveDestinations,
+            // then. While both stand the id is still the fetch's when an
+            // epoch has moved, and binding it again is vk::textures::Rebind.
+            uint64_t destinations;
+            uint32_t named;
             uint32_t copyScale;   // the scale of the resolve's copy bound, 0 for none
-            bool valid;
+            bool valid, plain;
         };
         TextureSlot textureSlots[vk::textures::kSlots]{};
-        // The last answers for any slot, by a hash of the fetch: 64 entries.
-        TextureSlot recentTextures[64]{};
-        uint64_t textureSlotsKept = 0, textureSlotsLookedUp = 0;
+        // The last answers for any slot, by a hash of the fetch. 1,024
+        // places: Modern Warfare 3's Survival draws with a few hundred
+        // textures at a time, and with 64 places most answers had been
+        // pushed out by another's before they were asked for again -- nine
+        // in ten of the lookups a frame made were for that.
+        TextureSlot recentTextures[1024]{};
+        uint64_t textureSlotsKept = 0, textureSlotsBoundAgain = 0, textureSlotsLookedUp = 0;
+        // The title's clears of a depth target (ClearAliasedDepth): made, with
+        // their bytes; not needed because no pass had been opened on the
+        // target since its last clear; and not needed, with their bytes,
+        // because the passes opened on it drew nothing that could write depth
+        // or stencil (MW2_CHIP_CUTS).
+        uint64_t depthClears = 0, depthClearBytes = 0, depthClearsUnopened = 0;
+        uint64_t depthClearsUnwritten = 0, depthClearBytesUnwritten = 0;
         std::map<uint32_t, ResolveSurface> resolveSurfaces;
         std::map<RenderPassKey, VkRenderPass> legacyRenderPasses;
         std::map<FramebufferKey, VkFramebuffer> legacyFramebuffers;
@@ -840,6 +884,20 @@ namespace vk::renderer::detail
     void NoteIndices(const uint8_t* bytes, size_t size);
     // The frame whose picture carries this renderer frame number is done.
     void EndFrameDraws(uint64_t frame, bool worldDrawn);
+
+    // ---- MW2_DUMP_DRAWS (renderer_drawdump.cpp) ----
+    // Whether a frame's draws are being written, each with what it read.
+    bool DumpingDraws();
+    void DumpDraw(const gpu::RegisterFile& r, const DrawCall& call, const shader::Translation& program,
+                  uint32_t lowestVertex, uint32_t highestVertex, bool depthOnly, uint32_t rectangles, bool joins);
+    void DumpDrawsFrame(uint64_t frame, bool worldDrawn);
+
+    // ---- MW2_VIEW_CULL (renderer_viewcull.cpp) ----
+    // Whether every vertex of the draw is beyond one plane of the view, so
+    // that it rasterises nothing and is not made.
+    bool ViewCulled(const gpu::RegisterFile& r, const DrawCall& call, const VkRect2D& scissor);
+    void ViewCullFrame(bool world);
+    void ReportViewCull();
 
     inline void Skip(const char* why)
     {
@@ -1083,6 +1141,11 @@ namespace vk::renderer::detail
     // A world frame finished, which takes MW2_EARLY_Z_TURN's comparison a
     // step (renderer_draw.cpp).
     void EarlyZFrame(bool world);
+    // NVK's three paths that stay off until asked (renderer_nvk_switch.cpp):
+    // asked once at start-up, and a frame finished, which takes the _TURN
+    // keys' comparison a step.
+    void NvkSwitchStart();
+    void NvkSwitchFrame(bool world);
 
     // The scene drawn smaller (renderer_scene.cpp). Whether the device and
     // the switches have it, decided once at start-up; a frame finished, which
@@ -1269,6 +1332,14 @@ namespace vk::renderer::detail
     // that reaches the recorder; reported at the end of the run.
     void NoteVertexWeight(uint64_t vertexHash, const shader::Translation& program, uint32_t vertices);
     void ReportVertexWeight();
+    // The triangles of a draw of `corners` indices; none for points and lines.
+    inline uint32_t TrianglesOf(VkPrimitiveTopology topology, uint32_t corners)
+    {
+        return topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ? corners / 3
+             : topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP ||
+               topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN ? (corners > 2 ? corners - 2 : 0)
+             : 0;
+    }
     // MW2_COUNT_PRIMITIVES=1: one draw that reached the recorder. `corners`
     // is its index count; `pixelStateChanged`, that its record's alpha test
     // or pixel texture handles are not those of the draw before.
@@ -1357,8 +1428,9 @@ namespace vk::renderer::detail
     // because a frame read back has to be waited for.
     struct FrameReadBacks
     {
-        bool dump = false, keep = false;
-        bool Any() const { return dump || keep; }
+        // `hash`: MW2_FRAME_HASHES, a line a frame of what its pixels sign as.
+        bool dump = false, keep = false, hash = false;
+        bool Any() const { return dump || keep || hash; }
     };
     FrameReadBacks PlanReadBacks();
     ResolveRing* ResolvedAt(const gpu::TextureFetch& fetch);
@@ -1387,8 +1459,12 @@ namespace vk::renderer::detail
     void PassTimesBetween();
     // What came since the last mark, by a name of its own (printf's format).
     void PassTimesMark(const char* format, ...);
-    // A draw of the pass open: whether the hardware tests its depth after its
-    // pixel shader (it may discard and the draw writes depth or stencil), and
-    // whether it does only for the alpha test's discard with the test off.
-    void PassTimesNoteDraw(bool lateZ, bool lateForAlphaTestOff);
+    // A draw of the pass open, before its command is queued: whether the
+    // hardware tests its depth after its pixel shader (it may discard and the
+    // draw writes depth or stencil), whether it does only for the alpha test's
+    // discard with the test off, and whether it writes colour at all. Where
+    // that last changes inside an instance a timestamp is written, and the
+    // pass's time, draws and triangles are told by part: depth alone, colour.
+    void PassTimesNoteDraw(bool lateZ, bool lateForAlphaTestOff, bool writesColour, VkPrimitiveTopology topology,
+                           uint32_t corners);
 }

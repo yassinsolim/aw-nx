@@ -105,6 +105,7 @@ namespace
         bool loaded = false;
         platform::Load last, inPlay;
         uint64_t playNanoseconds = 0;
+        bool threadsRead = false;   // the threads' clocks have been read once
         // MW2_REPORT_SECONDS: what the second since the last reading held.
         uint64_t frames = 0, onTime = 0, spentAtSample[report::kTimeCount]{};
         report::Work workAtSample{};
@@ -148,9 +149,14 @@ namespace
             m.inPlay.process += load.process - m.last.process;
             m.inPlay.busy += load.busy - m.last.busy;
             m.inPlay.total += load.total - m.last.total;
-            m.playNanoseconds += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(since).count());
         }
+        // The play the threads' times above are of: from the second sample
+        // on, as theirs are. Where the system gives no load figures (the
+        // Switch) the threads' shares are still said.
+        if (play && (loaded ? m.loaded : m.threadsRead))
+            m.playNanoseconds += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(since).count());
         if (loaded) { m.last = load; m.loaded = true; }
+        m.threadsRead = true;
         const gpu::watch::Costs watch = gpu::watch::CostsSoFar();
         if (play)
         {
@@ -194,6 +200,18 @@ void report::ThreadEnded()
     if (read && t_thread->read) t_thread->unsampled = now - t_thread->last;
     t_thread->ended = true;
     t_thread = nullptr;
+}
+
+void report::ThreadNamed(const char* name)
+{
+    if (!t_thread || !name || !name[0]) return;
+    std::lock_guard lock(g_threadsLock);
+    // "Server (guest thread 18)": the name it was registered under ends at
+    // the first bracket the title's own name is put before.
+    std::string registered = t_thread->name;
+    if (const size_t at = registered.rfind(" ("); at != std::string::npos)
+        registered = registered.substr(at + 2, registered.size() - at - 3);
+    t_thread->name = std::string(name) + " (" + registered + ")";
 }
 
 void report::ShaderBuilt(int fromCache)
@@ -396,15 +414,18 @@ void report::Write()
                      ? double(s.lateInPlay[kToScreen]) / 1e6 / double(s.lateCountInPlay[kToScreen]) : 0.0,
                  (unsigned long long)s.lateCountInPlay[kToScreen]);
     }
-    if (m.playNanoseconds && m.inPlay.total)
+    if (m.playNanoseconds)
     {
-        const unsigned threads = std::max(1u, std::thread::hardware_concurrency());
-        const double total = double(m.inPlay.total);
-        const uint64_t others = m.inPlay.busy > m.inPlay.process ? m.inPlay.busy - m.inPlay.process : 0;
-        LOGI("report: in play, the processor's %u threads were %.0f%% busy: %.0f%% with this game, %.0f%% with"
-             " other programs",
-             threads, 100.0 * double(m.inPlay.busy) / total, 100.0 * double(m.inPlay.process) / total,
-             100.0 * double(others) / total);
+        if (m.inPlay.total)
+        {
+            const unsigned threads = std::max(1u, std::thread::hardware_concurrency());
+            const double total = double(m.inPlay.total);
+            const uint64_t others = m.inPlay.busy > m.inPlay.process ? m.inPlay.busy - m.inPlay.process : 0;
+            LOGI("report: in play, the processor's %u threads were %.0f%% busy: %.0f%% with this game, %.0f%% with"
+                 " other programs",
+                 threads, 100.0 * double(m.inPlay.busy) / total, 100.0 * double(m.inPlay.process) / total,
+                 100.0 * double(others) / total);
+        }
         // The busiest of ours; the rest has the driver's and the system's threads in it.
         std::vector<std::pair<uint64_t, std::string>> busiest, readiest;
         {
@@ -419,7 +440,13 @@ void report::Write()
         const double wall = double(m.playNanoseconds) / 100.0;   // one thread's time, in %
         std::string list;
         uint64_t listed = 0;
-        for (size_t i = 0; i < busiest.size() && i < 8 && double(busiest[i].first) / wall >= 1.0; i++)
+        // Without the process's own time (the Switch) there is no rest to
+        // name, so more of the threads are, and their sum: against the
+        // cores the process may use, it says whether they are all taken.
+        const size_t most = m.inPlay.total ? 8 : 16;
+        uint64_t all = 0;
+        for (const auto& thread : busiest) all += thread.first;
+        for (size_t i = 0; i < busiest.size() && i < most && double(busiest[i].first) / wall >= 1.0; i++)
         {
             char entry[96];
             std::snprintf(entry, sizeof entry, "%s%s %.0f", list.empty() ? "" : ", ", busiest[i].second.c_str(),
@@ -429,9 +456,12 @@ void report::Write()
         }
         if (!list.empty())
         {
-            char rest[48];
-            std::snprintf(rest, sizeof rest, ", the rest %.0f",
-                          double(m.inPlay.process > listed ? m.inPlay.process - listed : 0) / wall);
+            char rest[64];
+            if (m.inPlay.total)
+                std::snprintf(rest, sizeof rest, ", the rest %.0f",
+                              double(m.inPlay.process > listed ? m.inPlay.process - listed : 0) / wall);
+            else
+                std::snprintf(rest, sizeof rest, "; all of them %.0f", double(all) / wall);
             LOGI("report: in play, the game's threads in %% of one processor thread: %s%s", list.c_str(), rest);
         }
         std::sort(readiest.begin(), readiest.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
