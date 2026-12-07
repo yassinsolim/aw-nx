@@ -407,6 +407,9 @@ namespace loadboost
     void Poll();
     void Stop();
     void Report();
+    // Whether a raise is held now, from any thread: what the sound's load
+    // cushion follows (MW2_AUDIO_LOAD_CUSHION, switch/audio_switch.cpp).
+    bool Raised();
     // Where there is no clock to set: with MW2_LOAD_BOOST_LOG=1, the rules on
     // a thread of their own, logging what they decide.
     void BeginTrace();

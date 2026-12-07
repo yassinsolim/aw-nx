@@ -10,9 +10,12 @@
 // if audout had it, left audout nothing to play every time the mixer was a
 // little late: in the campaign's opening, 832 gaps in 88 seconds of sound.
 #include "horizon.h"
+#include "../load_boost.h"
 #include "../log.h"
+#include "../mixer_timing.h"
 
 #include <switch.h>
+#include <cstdlib>
 #include <malloc.h>
 
 #include <algorithm>
@@ -164,7 +167,29 @@ uint32_t horizon::audio::QueuedFrames()
 
 uint32_t horizon::audio::DeviceFrames() { return kDeviceFrames; }
 
-uint32_t horizon::audio::CushionFrames() { return kDeviceFrames + g_lateFrames.load(std::memory_order_relaxed); }
+// MW2_AUDIO_LOAD_CUSHION=<frames> (off unless set): while the load boost holds
+// its raise -- the start-up, a level's load, a movie, an in-engine cutscene --
+// audout is kept that full at least, whether or not the mixer has been late
+// yet, so a stall shorter than that is no gap, and frames mixed late are not
+// dropped until it is full. The sound is that much further ahead of the
+// device meanwhile: the mixer runs a fiftieth fast to fill it, and a
+// two-hundredth slow to let it down again after the raise (apu/audio.cpp).
+uint32_t horizon::audio::CushionFrames()
+{
+    static const uint32_t floor = [] {
+        const char* text = std::getenv("MW2_AUDIO_LOAD_CUSHION");
+        const uint32_t frames = mixer_timing::ParseCushion(text, kBuffers - 8);
+        if (text && *text && !frames)
+            LOGW("audout: MW2_AUDIO_LOAD_CUSHION=%s is not a number of frames from 5 to %u: no load cushion", text,
+                 kBuffers - 8);
+        else if (frames)
+            LOGI("audout: %u frames (%u ms) held at least while the load boost holds its raise (MW2_AUDIO_LOAD_CUSHION)",
+                 frames, unsigned(frames * kFrameNs / 1'000'000));
+        return frames;
+    }();
+    const uint32_t cushion = kDeviceFrames + g_lateFrames.load(std::memory_order_relaxed);
+    return floor && loadboost::Raised() ? std::max(cushion, floor) : cushion;
+}
 
 void horizon::audio::MixedLate(int64_t nanoseconds)
 {

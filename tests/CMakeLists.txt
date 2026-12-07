@@ -207,6 +207,16 @@ add_executable(load-boost-test
 target_include_directories(load-boost-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME load-boost COMMAND load-boost-test)
 
+# ---- the audio mixer's timing and its thread's placement --------------------
+# What MW2_MIXER_LOG says a second at a time (runtime/mixer_timing.h): a frame
+# late past one frame, put where its time went (the thread started it late, the
+# callback ran, the callback was off its core), the gaps of silence in the mix;
+# and what MW2_MIXER_PRIORITY, MW2_MIXER_CORE and MW2_AUDIO_LOAD_CUSHION take.
+add_executable(mixer-timing-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/mixer_timing_test.cpp")
+target_include_directories(mixer-timing-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME mixer-timing COMMAND mixer-timing-test)
+
 # ---- the Switch's zone of large pieces --------------------------------------
 # Where the Switch's large allocations go (runtime/switch/heap_zone.h): from the
 # heap's end downwards in whole granules, a hole taking the next piece of its
@@ -282,6 +292,7 @@ if(WIN32)
     target_link_options(pipeline-cache-test PRIVATE -static)
     target_link_options(clock-choice-test PRIVATE -static)
     target_link_options(load-boost-test PRIVATE -static)
+    target_link_options(mixer-timing-test PRIVATE -static)
     target_link_options(heap-zone-test PRIVATE -static)
     target_link_options(stale-disconnect-test PRIVATE -static)
     target_link_options(warmup-floor-test PRIVATE -static)

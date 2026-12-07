@@ -136,6 +136,9 @@ namespace horizon
     // threads, the mixer and the title's audio threads it waits for, which
     // late are a gap in the sound (apu/audio.cpp, apu/xma.cpp).
     void RaiseAudioPriority();
+    // The audio mixer's own thread: the sound's priority and cores, or what
+    // MW2_MIXER_PRIORITY and MW2_MIXER_CORE ask for it (platform_switch.cpp).
+    void RaiseMixerPriority();
 
     namespace audio
     {

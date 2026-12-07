@@ -5,6 +5,7 @@
 #include "kernel.h"
 #include "objects.h"
 #include "../guest.h"
+#include "../env.h"
 #include "../log.h"
 #include "../crash.h"
 #include "../diagnostics.h"
@@ -435,12 +436,34 @@ PPC_FUNC(__imp__ObReferenceObjectByHandle)
     // (Handle, ObjectType, Object*): the object's dispatcher header, which the
     // Ke* calls take. The title references each thread it creates this way to
     // set its priority and start it.
+    //
+    // The title's GetCurrentThread() is (HANDLE)-2, NT's own name for the
+    // calling thread (-1 is the process's), and Bink asks it for the priority
+    // of the thread that opens a film, to set its own threads' relative to it.
+    // Unanswered, GetThreadPriority says 0x7FFFFFFF (its error) and Bink's
+    // sums come out as the extremes: its film decoders ("BinkAsy2", "BinkAsy5")
+    // at time critical, the sound's own priority on Horizon, where on the cores
+    // they share with the audio mixer the mixer started its frames 8 to 12 ms
+    // late while a film played (Induction's loading screen and title card);
+    // "Bink Snd" and "Bink IO", the threads that carry a film's sound and read
+    // its file, at the lowest priority the game has, under the loader.
+    // MW2_SELF_HANDLE=1 answers -2 as the calling thread (off unless set: every
+    // title call that names its own thread by it then takes effect, and the
+    // film's threads sit one step above the title's others, under the
+    // runtime's). Said once either way, the first time it is asked.
+    static const bool selfHandle = env::Flag("MW2_SELF_HANDLE");
     auto* out = GuestPtr<be32>(ctx.r5.u32);
     uint32_t header = 0;
-    if (ctx.r3.u32 == kCurrentThreadHandle)
+    const bool self = ctx.r3.u32 == 0xFFFFFFFEu;
+    if (ctx.r3.u32 == kCurrentThreadHandle || (selfHandle && self))
         header = *GuestPtr<be32>(ctx.r13.u32 + 256);   // KPCR.CurrentThread
     else
         header = HeaderOf(LookupHandle(ctx.r3.u32));
+    static std::atomic<bool> s_said{ false };
+    if (self && !s_said.exchange(true, std::memory_order_relaxed))
+        LOGI("kernel: the title names its own thread by (HANDLE)-2 (from %08X): %s", uint32_t(ctx.lr),
+             selfHandle ? "answered as the calling thread (MW2_SELF_HANDLE=1)"
+                        : "not answered (MW2_SELF_HANDLE=1 answers it)");
     if (out) *out = header;
     ctx.r3.u64 = header ? X_STATUS_SUCCESS : X_STATUS_INVALID_HANDLE;
 }

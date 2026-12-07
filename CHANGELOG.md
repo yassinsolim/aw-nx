@@ -7,6 +7,26 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **Switches for the sound while a film plays, all off unless set
+  (`docs/switches.md`).** On Induction's first loading screen and its title
+  card the audio mixer started its frames 8 to 12 ms late: the title's
+  `GetCurrentThread()` is `(HANDLE)-2`, which the runtime did not answer, and
+  with that Bink's sums put its film decoders at time critical, the sound's
+  own priority, on the cores the mixer runs on, where Horizon lets the first
+  of a priority keep its core. `MW2_SELF_HANDLE=1` answers it: in two launches
+  of Induction with the load boost on, 7 and 1 frames of five minutes were
+  late and the mixer was never late for long, against 461 without it; the
+  load took as long. While a film plays, the mix the title hands over has
+  short gaps of silence with or without it (269 in the run without, 374 and
+  601 with it, the 601 in a launch whose load the boost did not raise), which
+  it does not fix.
+  `MW2_MIXER_LOG=1|2` says the mixer's frames, where a late one's time went
+  and the gaps in the mix. `MW2_MIXER_PRIORITY` and `MW2_MIXER_CORE` were
+  tried and were no better or worse; `MW2_AUDIO_LOAD_CUSHION` and
+  `MW2_DISPATCH_INHERIT` are built and not yet tried on the console. The log
+  now says each priority a thread asks for, four at most a thread, where it
+  said the first 64 asks of a run.
+
 - **The sound on the first loading screen and in cutscenes: the CPU is raised
   while they last, and play stays at the console's own clocks.** At the
   console's own 1020 MHz, which 0.3.1 made the default, the mixer finished its

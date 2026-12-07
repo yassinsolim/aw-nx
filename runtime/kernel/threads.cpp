@@ -16,7 +16,10 @@
 #include <algorithm>
 #include <cstdio>
 #include <memory>
+#include <mutex>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 using namespace kernel;
 
@@ -262,7 +265,10 @@ PPC_FUNC(__imp__KeSetAffinityThread)
 }
 // KeSetBasePriorityThread(thread, increment): the console's priorities, which
 // Horizon needs as the console did (platform::GuestThreadPriority). Answers
-// the increment the thread had before.
+// the increment the thread had before. Said once for each increment a thread
+// asks, four at most a thread: the Database thread asks for +1 and +0 many
+// times a second, and with one count for every thread the first 64 lines of a
+// run were all its and no film's threads were ever said.
 PPC_FUNC(__imp__KeSetBasePriorityThread)
 {
     constexpr uint32_t kCurrentThreadOffset = 256;   // KPCR.CurrentThread
@@ -284,9 +290,19 @@ PPC_FUNC(__imp__KeSetBasePriorityThread)
         id = 1;
         platform::GuestThreadPriority(increment, 0);
     }
-    static std::atomic<uint32_t> s_said{ 0 };
-    if (s_said.fetch_add(1, std::memory_order_relaxed) < 64)
-        LOGI("thread %u (routine %08X) asks for priority %+d (was %+d)", id, routine, increment, before);
+    static std::mutex s_askedLock;
+    static std::unordered_map<uint32_t, std::vector<int32_t>> s_asked;   // by the thread's id
+    bool say = false;
+    {
+        std::lock_guard asked(s_askedLock);
+        std::vector<int32_t>& seen = s_asked[id];
+        if (seen.size() < 4 && std::find(seen.begin(), seen.end(), increment) == seen.end())
+        {
+            seen.push_back(increment);
+            say = true;
+        }
+    }
+    if (say) LOGI("thread %u (routine %08X) asks for priority %+d (was %+d)", id, routine, increment, before);
     ctx.r3.u64 = uint32_t(before);
 }
 PPC_FUNC(__imp__KeQueryBasePriorityThread)

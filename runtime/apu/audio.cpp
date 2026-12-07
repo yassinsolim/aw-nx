@@ -27,6 +27,8 @@
 namespace sink = android::audio;
 #elif defined(MW2_SWITCH)
 #include "../switch/horizon.h"
+#include "../kernel/objects.h"
+#include "../mixer_timing.h"
 namespace sink = horizon::audio;
 #endif
 
@@ -93,6 +95,90 @@ namespace
 #if defined(MW2_ANDROID) || defined(MW2_SWITCH)
     // The frame being mixed was due more than a frame ago (WorkerMain).
     std::atomic<bool> g_catchingUp{ false };
+#endif
+
+#ifdef MW2_SWITCH
+    // MW2_MIXER_LOG=1 (a diagnostic, off unless set): the mixer's own timing a
+    // second at a time (mixer_timing.h) -- how many frames were late and where
+    // their time went, the gaps of silence in the mix, what audout had, the
+    // dispatcher lock's sleeps -- a line for each second with a frame late,
+    // dry, dropped or broken by a gap; =2 a line every second. The run's whole
+    // with the end's report. Only the mixer's thread touches it.
+    int MixerLogLevel()
+    {
+        static const int level = int(diag::Number("MW2_MIXER_LOG", 0));
+        return level;
+    }
+
+    struct MixerLog
+    {
+        mixer_timing::Totals run;
+        mixer_timing::Second second;
+        mixer_timing::Gaps gaps;
+        Clock::time_point began{}, ends{};
+        uint64_t dry = 0, dropped = 0, pumps = 0, lockSleeps = 0, lockSleptNs = 0;
+
+        static int64_t Ns(Clock::time_point t)
+        {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
+        }
+
+        // What the counters read as a second begins.
+        void Mark();
+        void Flush();
+
+        void Frame(Clock::time_point due, Clock::time_point start, Clock::time_point end, int64_t cpuNs,
+                   int64_t waitNs, int64_t lockNs)
+        {
+            if (began == Clock::time_point{})
+            {
+                began = end;
+                ends = end + std::chrono::seconds(1);
+                Mark();
+            }
+            run.Frame(Ns(due), Ns(start), Ns(end), cpuNs, waitNs, lockNs);
+            second.t.Frame(Ns(due), Ns(start), Ns(end), cpuNs, waitNs, lockNs);
+            if (end < ends) return;
+            Flush();
+            while (ends <= end) ends += std::chrono::seconds(1);
+        }
+
+        // A frame the title handed over: its loudest sample, and what audout
+        // then had and was to have.
+        void Mix(float peak, uint32_t held, uint32_t cushion)
+        {
+            if (gaps.Frame(peak)) { run.gaps++; second.t.gaps++; }
+            second.Sink(held, cushion);
+        }
+
+        double Seconds() const
+        {
+            return began == Clock::time_point{} ? 0.0 : std::chrono::duration<double>(Clock::now() - began).count();
+        }
+    };
+    MixerLog g_mixerLog;
+
+    void MixerLog::Mark()
+    {
+        dry = horizon::audio::Underruns();
+        dropped = g_dropped.load();
+        pumps = g_earlyPumps.load();
+        kernel::LockSleeps(lockSleeps, lockSleptNs);
+    }
+
+    void MixerLog::Flush()
+    {
+        const uint64_t wasDry = dry, wasDropped = dropped, wasPumps = pumps, wasSleeps = lockSleeps,
+                       wasSleptNs = lockSleptNs;
+        Mark();
+        second.dry = uint32_t(dry - wasDry);
+        second.dropped = uint32_t(dropped - wasDropped);
+        second.pumps = uint32_t(pumps - wasPumps);
+        second.lockSleeps = lockSleeps - wasSleeps;
+        second.lockSleptNs = int64_t(lockSleptNs - wasSleptNs);
+        if (second.Notable() || MixerLogLevel() >= 2) LOGI("%s", second.Text().c_str());
+        second = mixer_timing::Second{};
+    }
 #endif
 
 #ifdef MW2_USE_SDL
@@ -273,8 +359,9 @@ namespace
         Clock::time_point due{};
 #elif defined(MW2_SWITCH)
         // Horizon lets a thread keep its core until it waits, whoever else
-        // of its priority is ready: this one goes ahead of all of them.
-        horizon::RaiseAudioPriority();
+        // of its priority is ready: this one goes ahead of all of them, or
+        // where MW2_MIXER_PRIORITY and MW2_MIXER_CORE put it.
+        horizon::RaiseMixerPriority();
         Clock::time_point due{};
 #endif
 
@@ -374,6 +461,13 @@ namespace
             lastPump = Clock::now();
 #endif
             g_callbacks++;
+#ifdef MW2_SWITCH
+            // The thread's own clock and sleeps, for MW2_MIXER_LOG.
+            const bool timed = MixerLogLevel() > 0;
+            const uint64_t cpu0 = timed ? horizon::ThreadCpuNanoseconds() : 0,
+                           wait0 = timed ? kernel::WaitSleptNanoseconds() : 0,
+                           lock0 = timed ? kernel::LockSleptNanoseconds() : 0;
+#endif
             // The callback takes the context it registered: the title's own object.
             const auto began = Clock::now();
             caller.Call(callback, context);
@@ -386,6 +480,12 @@ namespace
             const int64_t lateNs = std::chrono::duration_cast<std::chrono::nanoseconds>(ended - due).count();
             if (lateNs > int64_t(std::chrono::nanoseconds(kFrameInterval).count())) g_mixedLate++;
             sink::MixedLate(lateNs);
+#endif
+#ifdef MW2_SWITCH
+            if (timed)
+                g_mixerLog.Frame(due, began, ended, int64_t(horizon::ThreadCpuNanoseconds() - cpu0),
+                                 int64_t(kernel::WaitSleptNanoseconds() - wait0),
+                                 int64_t(kernel::LockSleptNanoseconds() - lock0));
 #endif
         }
     }
@@ -473,6 +573,23 @@ void apu::audio::SubmitFrame(uint32_t handle, uint32_t samplesGuestAddress)
     }
 #if defined(MW2_ANDROID) || defined(MW2_SWITCH)
     if (!g_outputOpen) return;
+#ifdef MW2_SWITCH
+    // MW2_MIXER_LOG: the frame's loudest sample, for the gaps of silence in
+    // the mix the title hands over, whatever the sink then does with it.
+    if (MixerLogLevel() > 0)
+    {
+        const uint32_t* in = reinterpret_cast<const uint32_t*>(guest::Base() + guest::Fold(samplesGuestAddress));
+        float peak = 0.0f;
+        for (uint32_t k = 0; k < kFrameFloats; k++)
+        {
+            uint32_t bits; std::memcpy(&bits, &in[k], 4);
+            bits = __builtin_bswap32(bits) & 0x7FFFFFFFu;
+            float level; std::memcpy(&level, &bits, 4);
+            if (level > peak) peak = level;   // a NaN compares false and is no sound
+        }
+        g_mixerLog.Mix(peak, sink::QueuedFrames(), sink::CushionFrames());
+    }
+#endif
     if (sink::QueuedFrames() > kHighWaterFrames) { g_dropped++; return; }
     // The device played silence where a late frame should have been, so the
     // frames mixed late are owed to nobody once the sink holds what it does
@@ -545,4 +662,9 @@ void apu::audio::Report()
          ""
 #endif
     );
+#ifdef MW2_SWITCH
+    // Read from another thread while the mixer may still run: a figure or two
+    // of the last frame may be off by one.
+    if (MixerLogLevel() > 0) LOGI("%s", mixer_timing::TotalText(g_mixerLog.run, g_mixerLog.Seconds()).c_str());
+#endif
 }
