@@ -467,6 +467,12 @@ namespace
             const uint64_t cpu0 = timed ? horizon::ThreadCpuNanoseconds() : 0,
                            wait0 = timed ? kernel::WaitSleptNanoseconds() : 0,
                            lock0 = timed ? kernel::LockSleptNanoseconds() : 0;
+            // MW2_CORE_TRACE: the core the callback begins on, and where a long
+            // one's time went.
+            const int core0 = horizon::CoreTraceCore();
+            const uint64_t traceCpu0 = core0 >= 0 ? horizon::ThreadCpuNanoseconds() : 0,
+                           traceWait0 = core0 >= 0 ? kernel::WaitSleptNanoseconds() : 0,
+                           traceOther0 = core0 >= 0 ? kernel::OtherSleptNanoseconds() : 0;
 #endif
             // The callback takes the context it registered: the title's own object.
             const auto began = Clock::now();
@@ -486,6 +492,11 @@ namespace
                 g_mixerLog.Frame(due, began, ended, int64_t(horizon::ThreadCpuNanoseconds() - cpu0),
                                  int64_t(kernel::WaitSleptNanoseconds() - wait0),
                                  int64_t(kernel::LockSleptNanoseconds() - lock0));
+            if (core0 >= 0)
+                horizon::CoreTraceMixer(core0, tookNs, horizon::ThreadCpuNanoseconds() - traceCpu0,
+                                        kernel::WaitSleptNanoseconds() - traceWait0,
+                                        kernel::OtherSleptNanoseconds() - traceOther0);
+            horizon::CoreTraceMark();
 #endif
         }
     }

@@ -7,6 +7,33 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **The second mission's loading film: where its breaks come from, and two
+  switches (off).** Atlas's loading film (`recovery_load.bik`, read out of the
+  install disc's package on the SD card) broke up 2.1-2.3 times a second with
+  the film boost and 6.7-7.6 without. It is not the processor: with
+  `MW2_CORE_TRACE=1` the four cores were 43, 41, 27 and 53 % busy through the
+  load (the system's share of the fourth among them), no core was ever over
+  90 % in a second, and the game's threads together used 1.2 cores; Bink's
+  two decoders took 23 % of a core each at 13.5 ms a frame, as in Induction.
+  The level's load waits for the card (its loader, `Database`, reads 256 KB
+  at a time, one at a time, 2.9 MB a second), and the film stood still 55 to
+  80 times for 0.1 to 1 s: where its own 128 KB reads waited 100 to 180 ms
+  behind the level's, and where the audio mixer's callback, ready to run on
+  the first two cores, did not run for 50 to 515 ms (not on a core, not
+  waiting for the title's objects, its spin locks or its delays).
+  `MW2_FILM_READAHEAD=<MB>` reads a film with sound ahead of the title on a
+  thread of its own, 512 KB at a time, that many megabytes ahead: on the
+  console (one launch, 8 MB) 268 of the film's 273 reads came from memory,
+  the film stood still 55 times instead of 70-80 and its load took 64.7 s
+  against 72.5-79.5 with the boost, but the breaks stayed at 2.3 a second, so
+  it stays off. `MW2_CORE_TRACE=1` (diagnostics) writes a `cores:` line a
+  second: each core's busy share, the game's threads' shares, cores,
+  priorities, masks and file reads, the card's reads and the film's steps; and
+  a mixer callback over 20 ms with where its time went.
+  (`runtime/film_ahead.h`, `runtime/kernel/files.cpp`,
+  `runtime/switch/core_trace.cpp`, `tests/film_ahead_test.cpp`,
+  `docs/switches.md`.)
+
 - **The sound of the first loading screen and the mission's title card no
   longer breaks off: while a movie with sound plays in the hand, the graphics
   chip and the memory are raised too.** The game shows a movie one frame for

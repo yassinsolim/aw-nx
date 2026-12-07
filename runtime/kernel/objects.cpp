@@ -20,6 +20,7 @@ extern "C" {
 #include <switch/kernel/svc.h>
 #include <switch/kernel/mutex.h>
 }
+#include "../switch/horizon.h"
 #endif
 
 namespace kernel
@@ -56,7 +57,7 @@ namespace
     DispatcherMutex g_dispatcher;
 
     // Sleeps for the dispatcher lock and in waits (LockSleptNanoseconds).
-    thread_local uint64_t t_lockSleptNs = 0, t_waitSleptNs = 0;
+    thread_local uint64_t t_lockSleptNs = 0, t_waitSleptNs = 0, t_otherSleptNs = 0;
     std::atomic<uint64_t> g_lockSleeps{ 0 }, g_lockSleptNs{ 0 };
 
     [[maybe_unused]] uint64_t SinceNs(Clock::time_point from)
@@ -295,6 +296,8 @@ void kernel::DispatcherMutex::UnlockInheriting() { mutexUnlock(reinterpret_cast<
 
 uint64_t kernel::LockSleptNanoseconds() { return t_lockSleptNs; }
 uint64_t kernel::WaitSleptNanoseconds() { return t_waitSleptNs; }
+uint64_t kernel::OtherSleptNanoseconds() { return t_otherSleptNs; }
+void kernel::NoteOtherSleep(uint64_t nanoseconds) { t_otherSleptNs += nanoseconds; }
 
 void kernel::LockSleeps(uint64_t& count, uint64_t& nanoseconds)
 {
@@ -541,6 +544,7 @@ uint32_t kernel::Wait(Dispatcher* const* objects, uint32_t count, bool all,
                                                             deadline - Clock::now()).count())
                                  : -1;
         const Clock::time_point slept = Clock::now();
+        horizon::CoreTraceMark();
         svcWaitForAddress(&block.woken, ArbitrationType_WaitIfEqual, 0, ns);
         t_waitSleptNs += SinceNs(slept);
         held.lock();

@@ -22,6 +22,7 @@
 #include "../log.h"
 #include "../movie_trace.h"
 #include "../load_boost.h"
+#include "../film_ahead.h"
 #if defined(MW2_SWITCH)
 #include "../switch/horizon.h"
 #endif
@@ -86,6 +87,9 @@ namespace
         // picture and a sound track.
         bool movieChecked = false;
         loadboost::Kind movie = loadboost::Kind::Other;
+        // A film with sound read ahead of the title (MW2_FILM_READAHEAD,
+        // film_ahead.h): what the window holds is read from memory.
+        std::unique_ptr<filmahead::Window> ahead;
         // Xenia exposes Harddisk0\\Partition0 as a zero-length NullDevice;
         // it has a handle but no host FILE* backing it.
         bool nullDevice = false;
@@ -107,6 +111,16 @@ namespace
         const char* TypeName() const override { return "file"; }
         ~FileObject() override
         {
+            if (ahead)
+            {
+                const filmahead::Counts c = ahead->Totals();
+                LOGI("movies: %s read ahead: %llu of %llu reads from memory; %.1f MB in %llu pieces, %.0f ms a piece on"
+                     " average, the slowest %.0f ms%s", path.filename().string().c_str(),
+                     (unsigned long long)c.fromMemory, (unsigned long long)c.takes, double(c.bytes) / 1048576.0,
+                     (unsigned long long)c.pieces, c.pieces ? c.readMs / double(c.pieces) : 0.0, c.slowestMs,
+                     c.failed ? "; the card answered short and the rest was read as the title asked" : "");
+                ahead.reset();
+            }
             if (movie != loadboost::Kind::Other) loadboost::MovieClosed(movie);
             // Writable is only ever true inside a mounted save package -- the
             // disc is read-only and a write anywhere else is discarded before it
@@ -125,6 +139,52 @@ namespace
             }
         }
     };
+
+    // MW2_FILM_READAHEAD (film_ahead.h): a film with sound read ahead of the
+    // title from `from` on, on a thread of its own and through a descriptor
+    // (or, for a file of the game folder, a FILE) of its own, so that neither
+    // the title's reads nor the file's lock wait for it.
+    void ReadAhead(FileObject& file, uint64_t from)
+    {
+        static const uint64_t window = uint64_t(filmahead::WindowMB(std::getenv("MW2_FILM_READAHEAD"))) << 20;
+        if (!window || file.ahead) return;
+        filmahead::Reader reader;
+        uint64_t size = 0;
+        if (file.entry && file.volume)
+        {
+            std::shared_ptr<ReadVolume> volume = file.volume;
+            const ReadVolume::Entry* entry = file.entry;
+            const int descriptor = volume->Acquire();
+            // Given back with the last copy of the reader.
+            std::shared_ptr<void> own(nullptr, [volume, descriptor](void*) { volume->Release(descriptor); });
+            reader = [volume, entry, descriptor, own](uint64_t at, void* out, size_t n) {
+                return volume->Read(descriptor, *entry, at, out, n);
+            };
+            size = entry->size;
+        }
+        else if (file.handle && !file.writable)
+        {
+            std::FILE* opened = Open(file.path, "rb");
+            if (!opened) return;
+            std::shared_ptr<std::FILE> own(opened, [](std::FILE* f) { std::fclose(f); });
+            reader = [own](uint64_t at, void* out, size_t n) {
+                Seek(own.get(), int64_t(at));
+                return std::fread(out, 1, n, own.get());
+            };
+            size = file.size;
+        }
+        else return;
+        file.ahead = std::make_unique<filmahead::Window>(
+            std::move(reader), size, from, window, filmahead::kPieceBytes, [](bool started) {
+#if defined(MW2_SWITCH)
+                // Its reads in MW2_CORE_TRACE's lines.
+                if (started) horizon::CoreTraceThread("film read-ahead");
+                else horizon::CoreTraceThreadEnded();
+#else
+                (void)started;
+#endif
+            });
+    }
 
     struct XAnsiString { be16 length; be16 maximumLength; be32 pointer; };
     struct XObjectAttributes { be32 rootDirectory; be32 namePointer; be32 attributes; };
@@ -698,11 +758,18 @@ PPC_FUNC(__imp__NtReadFile)
         size_t got;
         uint64_t from;   // where in the file this read begins
         const double began = movies::On() ? movies::Clock() : 0.0;
+#if defined(MW2_SWITCH)
+        const uint64_t traced = horizon::CoreTraceReadBegin();
+#endif
+        // A film read ahead (MW2_FILM_READAHEAD): what the window holds comes
+        // from memory, the rest from the card as before.
+        bool fromMemory = false;
         if (file->entry)
         {
             const uint64_t at = offset >= 0 ? uint64_t(offset) : file->position;
             from = at;
-            got = file->volume->Read(file->descriptor, *file->entry, at, bounce.data(), length);
+            fromMemory = file->ahead && file->ahead->Take(at, bounce.data(), length, got);
+            if (!fromMemory) got = file->volume->Read(file->descriptor, *file->entry, at, bounce.data(), length);
             file->position = at + got;
         }
         else
@@ -712,8 +779,13 @@ PPC_FUNC(__imp__NtReadFile)
             if (offset >= 0) Seek(file->handle, offset);
             else if (file->writable) std::fseek(file->handle, 0, SEEK_CUR);
             from = offset >= 0 ? uint64_t(offset) : Tell(file->handle);
-            got = std::fread(bounce.data(), 1, length, file->handle);
+            fromMemory = file->ahead && file->ahead->Take(from, bounce.data(), length, got);
+            if (fromMemory) Seek(file->handle, int64_t(from + got));
+            else got = std::fread(bounce.data(), 1, length, file->handle);
         }
+#if defined(MW2_SWITCH)
+        horizon::CoreTraceReadEnd(traced, got, file->movie != loadboost::Kind::Sound ? 0 : fromMemory ? 2 : 1);
+#endif
         // A movie's first read is its 44-byte header, which says whether it has
         // a picture and a sound track: the load boost counts those while they
         // are open (runtime/load_boost.h), and the file's closing says when it ended.
@@ -725,6 +797,7 @@ PPC_FUNC(__imp__NtReadFile)
             {
                 file->movie = loadboost::Counted(loadboost::ClassifyMovie(bounce.data(), got), stem.c_str());
                 loadboost::MovieOpened(file->movie);
+                if (file->movie == loadboost::Kind::Sound) ReadAhead(*file, from + got);
             }
         }
         if (movies::On())

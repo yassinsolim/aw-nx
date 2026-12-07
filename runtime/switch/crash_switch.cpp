@@ -442,6 +442,7 @@ void crash::Install()
     CrashFile();
     ExitFile();
     ProfileFile();
+    horizon::CoreTraceStart();
     if (const unsigned seconds = unsigned(diag::Number("MW2_WATCHDOG")))
     {
         LOGI("watchdog armed for %u seconds", seconds);
@@ -579,6 +580,7 @@ void crash::Install()
 void crash::RegisterThread(const char* name)
 {
     report::ThreadStarted(name);
+    horizon::CoreTraceThread(name);
     std::lock_guard g(g_threadsLock);
     t_name = g_names.emplace_back(name).c_str();
     g_handles.push_back({ t_name, threadGetCurHandle() });
@@ -594,7 +596,11 @@ void crash::RegisterThread(const char* name)
 }
 
 const char* crash::CurrentThreadName() { return t_name; }
-void crash::UnregisterThread() { report::ThreadEnded(); }
+void crash::UnregisterThread()
+{
+    horizon::CoreTraceThreadEnded();
+    report::ThreadEnded();
+}
 
 void crash::DumpAllThreads(const char* reason)
 {

@@ -9,6 +9,9 @@
 #include "../crash.h"
 #include "../platform.h"
 #include "../title.h"
+#if defined(MW2_SWITCH)
+#include "../switch/horizon.h"
+#endif
 
 #include <atomic>
 #include <cstdlib>
@@ -177,14 +180,18 @@ namespace
 
 uint32_t kernel::NewThreadId() { return g_nextThreadId++; }
 
-// The thread named by the id the title gives it (0 or -1: the caller). With
-// MW2_BINK_PRIORITY=1, a film's sound and file threads take the film's
-// priority (platform::FilmThreadPriority) and keep it.
+// The thread named by the id the title gives it (0 or -1: the caller): the
+// name goes to MW2_CORE_TRACE's lines. With MW2_BINK_PRIORITY=1, a film's
+// sound and file threads take the film's priority
+// (platform::FilmThreadPriority) and keep it.
 void kernel::ThreadNamed(uint32_t threadId, const char* name)
 {
+    if (threadId == 0 || threadId == 0xFFFFFFFFu) threadId = GuestThread::t_self ? GuestThread::t_self->threadId : 0;
+#if defined(MW2_SWITCH)
+    horizon::CoreTraceNamed(threadId, name);
+#endif
     static const bool films = env::Flag("MW2_BINK_PRIORITY");
     if (!films || !name || !FilmThread(name)) return;
-    if (threadId == 0 || threadId == 0xFFFFFFFFu) threadId = GuestThread::t_self ? GuestThread::t_self->threadId : 0;
     std::shared_ptr<GuestThread> t;
     {
         std::lock_guard held(g_byIdLock);

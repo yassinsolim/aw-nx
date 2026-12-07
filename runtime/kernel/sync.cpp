@@ -236,7 +236,10 @@ namespace
 {
     void AcquireSpinLock(uint32_t lock, uint32_t owner)
     {
-        for (uint32_t tries = 0; !CompareExchange(lock, 0, owner); tries++)
+        if (CompareExchange(lock, 0, owner)) return;
+        // How long it took, beside the mixer's long callbacks (MW2_CORE_TRACE).
+        const auto began = std::chrono::steady_clock::now();
+        for (uint32_t tries = 1; !CompareExchange(lock, 0, owner); tries++)
         {
 #ifdef MW2_SWITCH
             // Horizon's yield gives the core only to a thread of the same
@@ -248,6 +251,8 @@ namespace
 #endif
             std::this_thread::yield();
         }
+        kernel::NoteOtherSleep(uint64_t(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count()));
     }
 }
 

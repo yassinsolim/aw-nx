@@ -18,6 +18,7 @@
 #include "../switch/horizon.h"
 #endif
 #include "../kernel/kernel.h"
+#include "../kernel/objects.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -29,6 +30,7 @@ extern "C" {
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -978,8 +980,12 @@ void apu::xma::RegisterStore(uint32_t address, uint32_t value)
         // The title is about to edit these contexts: wait out a decode in flight
         // on another thread.
         g_locks++;
+        // The time it took, beside the mixer's long callbacks (MW2_CORE_TRACE).
+        const auto began = std::chrono::steady_clock::now();
         ForEachContext((r - kRegLock0) * 32, value,
                        [](Context& c) { std::lock_guard<std::mutex> guard(c.lock); });
+        kernel::NoteOtherSleep(uint64_t(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - began).count()));
     }
     else if (r >= kRegClear0 && r < kRegClear0 + 10)
     {

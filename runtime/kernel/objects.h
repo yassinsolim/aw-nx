@@ -199,6 +199,13 @@ namespace kernel
     uint64_t LockSleptNanoseconds();
     uint64_t WaitSleptNanoseconds();
     void LockSleeps(uint64_t& count, uint64_t& nanoseconds);
+    // Time the calling thread spent waiting the title's other ways: for a
+    // spin lock, in a delay it asked for (Sleep, a yield), for the XMA
+    // decoder's lock. MW2_CORE_TRACE puts it beside a long mixer callback, so
+    // that what is left of the callback's time is time it was ready and not
+    // run.
+    uint64_t OtherSleptNanoseconds();
+    void NoteOtherSleep(uint64_t nanoseconds);
 
     // The dispatcher lock. Held while reading or changing a Dispatcher's state.
     DispatcherMutex& DispatcherLock();

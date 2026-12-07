@@ -62,6 +62,38 @@ namespace horizon
     // elsewhere read CLOCK_THREAD_CPUTIME_ID (newlib has no such clock).
     uint64_t ThreadCpuNanoseconds();
 
+    // MW2_CORE_TRACE=1 (switch/core_trace.cpp): a `cores:` line a second with
+    // each core's busy share (every process's: the kernel's count of that
+    // core's idle time, read there by a thread kept on it), and each of the
+    // game's registered threads' share of a core, the cores its time went to,
+    // its priority, the cores it may use, and the file reads it waited for;
+    // with the film's steps and decode beside them. Off, each hook below is a
+    // load of a flag. CoreTraceStart: once the switches are read.
+    // CoreTraceThread: the calling thread, as crash::RegisterThread names it
+    // ("guest thread 13 (routine ...)", "recorder"); CoreTraceThreadEnded as
+    // it goes. CoreTraceNamed: the title named its thread `guest` (kernel's
+    // ThreadNamed). CoreTraceMark: the calling thread is about to wait or
+    // sleep, and the time it ran since its last mark is put on the core it is
+    // on. CoreTraceReadBegin / End: a file read on the calling thread (0 when
+    // off); `film` 1 for a film's read from the card, 2 for one the read-ahead
+    // answered (MW2_FILM_READAHEAD). CoreTraceStep: the title stepped a film
+    // frame decoded in `decodeMs`. CoreTraceCore: the core the calling thread
+    // is on, -1 when off; CoreTraceMixer: the mixer's callback took `tookNs`,
+    // begun on core `began`, `cpuNs` of it on a core, `waitNs` waiting for the
+    // title's objects and `otherNs` the title's other ways (kernel's
+    // OtherSleptNanoseconds): logged when it was long, the rest of it being
+    // time it was ready and not run.
+    void CoreTraceStart();
+    void CoreTraceThread(const char* name);
+    void CoreTraceThreadEnded();
+    void CoreTraceNamed(uint32_t guest, const char* name);
+    void CoreTraceMark();
+    uint64_t CoreTraceReadBegin();
+    void CoreTraceReadEnd(uint64_t began, uint64_t bytes, int film);
+    void CoreTraceStep(double decodeMs);
+    int CoreTraceCore();
+    void CoreTraceMixer(int began, uint64_t tookNs, uint64_t cpuNs, uint64_t waitNs, uint64_t otherNs);
+
     // What malloc can still give, in bytes. The process takes all of its
     // memory at the start, so this, not the system's figure, is what is left:
     // the guest's memory, the driver's and the runtime's all come out of it.

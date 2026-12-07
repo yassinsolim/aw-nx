@@ -217,6 +217,17 @@ add_executable(mixer-timing-test
 target_include_directories(mixer-timing-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME mixer-timing COMMAND mixer-timing-test)
 
+# ---- a film's file read ahead of the title ----------------------------------
+# MW2_FILM_READAHEAD (runtime/film_ahead.h): a film with sound read ahead on a
+# thread of its own, a window of it in memory that follows the title's reads;
+# the file's bytes and only them, each piece read once, the window's size kept,
+# a jump and the file's end, a card that answers short, a window closed while
+# its thread reads.
+add_executable(film-ahead-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/film_ahead_test.cpp")
+target_include_directories(film-ahead-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME film-ahead COMMAND film-ahead-test)
+
 # ---- the Switch's zone of large pieces --------------------------------------
 # Where the Switch's large allocations go (runtime/switch/heap_zone.h): from the
 # heap's end downwards in whole granules, a hole taking the next piece of its
@@ -267,6 +278,7 @@ find_package(Threads)
 if(Threads_FOUND)
     target_link_libraries(warmup-floor-test PRIVATE Threads::Threads)
     target_link_libraries(warmup-list-test PRIVATE Threads::Threads)
+    target_link_libraries(film-ahead-test PRIVATE Threads::Threads)
 endif()
 add_test(NAME warmup-list-there COMMAND warmup-list-test there)
 add_test(NAME warmup-list-player COMMAND warmup-list-test player)
@@ -297,4 +309,5 @@ if(WIN32)
     target_link_options(stale-disconnect-test PRIVATE -static)
     target_link_options(warmup-floor-test PRIVATE -static)
     target_link_options(warmup-list-test PRIVATE -static)
+    target_link_options(film-ahead-test PRIVATE -static)
 endif()

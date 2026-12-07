@@ -8,6 +8,10 @@
 #include "../log.h"
 #include "../crash.h"
 #include "../install/install.h"
+#include "objects.h"
+#if defined(MW2_SWITCH)
+#include "../switch/horizon.h"
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -157,6 +161,18 @@ PPC_FUNC(__imp__RtlTimeFieldsToTime)
 
 namespace
 {
+    // The time a delay of the title's took, beside the mixer's long callbacks
+    // (kernel::NoteOtherSleep, MW2_CORE_TRACE).
+    struct DelayNoted
+    {
+        const std::chrono::steady_clock::time_point from = std::chrono::steady_clock::now();
+        ~DelayNoted()
+        {
+            kernel::NoteOtherSleep(uint64_t(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count()));
+        }
+    };
+
     // KeDelayExecutionThread with no interval: Sleep(0), a yield to threads
     // of the caller's own priority -- the console's, and Horizon's
     // svcSleepThread(-1), which is what std::this_thread::yield is there. The
@@ -176,7 +192,9 @@ namespace
     // yield every time.
     void DelayNone()
     {
+        const DelayNoted noted;
 #ifdef MW2_SWITCH
+        horizon::CoreTraceMark();
         static const int64_t sleepUs = int64_t(std::min<uint64_t>(env::Number("MW2_SPIN_SLEEP_US", 20), 1000));
         constexpr auto kApart = std::chrono::microseconds(20);    // closer: nobody else ran
         constexpr uint32_t kYields = 32;                          // yields before a sleep
@@ -221,7 +239,13 @@ PPC_FUNC(__imp__KeDelayExecutionThread)
                 LOGW("KeDelayExecutionThread: sleeping %.1f seconds", double(ns) / 1e9);
             const bool traced = pacing::On();
             if (traced) { pacing::Note(pacing::kSleep, uint32_t(ctx.lr)); pacing::NoteCallers(ctx.r1.u32); }
-            std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+#ifdef MW2_SWITCH
+            horizon::CoreTraceMark();
+#endif
+            {
+                const DelayNoted noted;
+                std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
+            }
             if (traced) pacing::Note(pacing::kKernelWaitEnd);
         }
         else
