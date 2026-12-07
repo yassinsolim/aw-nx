@@ -7,6 +7,32 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **The sound of the first loading screen and the mission's title card no
+  longer breaks off: while a movie with sound plays in the hand, the graphics
+  chip and the memory are raised too.** The game shows a movie one frame for
+  every two frames it draws, and Bink hands the movie's sound over with its
+  frames. At the console's own graphics clock (307.2 MHz in the hand)
+  Induction's loading screen draws 52 frames a second and its title card 30,
+  so the films played at 25 and 15 frames a second instead of 30 and their
+  sound broke off 6 and 12 to 13 times a second. Now, where the load boost
+  runs, the film boost raises the GPU to 921.6 MHz and the memory to 1600 MHz
+  (Nintendo's highest, `MW2_CLOCKS=max`'s) for as long as such a movie counts
+  for the load boost, and gives them back half a second after it ends: on the
+  console (two launches against two) the loading screen then drew 60 frames a
+  second, the films played at 28, and the breaks fell to 0.04-0.27 a second on
+  the loading screen and 0.08-0.15 on the title card; the chip peaked at 45-46
+  C against 42-44, the board at 47-48 against 45-47. The in-engine drop pod,
+  where no film with sound plays, and play itself are not raised for. Docked, the
+  console's own rates (768 and 1600 MHz) are left as they are, and docking
+  during a movie gives them back at once. An override the player holds in
+  Horizon-OC is left as it is, for each clock on its own, as the CPU's is
+  (the load boost's rule for `hoc-clk`'s lag now covers all three clocks).
+  `MW2_FILM_BOOST=0` turns it off. `MW2_FILM_PACE=1`, a test, begins the
+  title's frames with one frame fewer in flight while a movie plays, which
+  was to let a movie step at every frame: on the console it changed nothing.
+  (`runtime/load_boost.h`, `runtime/switch/system_switch.cpp`,
+  `runtime/film_pace.cpp`, `tests/load_boost_test.cpp`.)
+
 - **The load boost no longer leaves a level's load at the console's own
   clocks when the load follows the menu at once.** On the console the boost
   gave the CPU back as the start-up ended at the title's first menu, the

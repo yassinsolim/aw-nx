@@ -1,6 +1,8 @@
 #pragma once
-// The temporary CPU boost: when the game takes the Switch's highest CPU rate
-// for itself, and when it gives the console's own back. The rules are here,
+// The temporary CPU boost, and the film boost beside it: when the game takes
+// the Switch's highest CPU rate for itself (and, while a movie with sound
+// plays, the highest graphics and memory rates), and when it gives the
+// console's own back. The rules are here,
 // kept apart from the runtime and libnx so tests/load_boost_test.cpp checks
 // them on a PC; runtime/load_boost.cpp feeds them what the runtime knows, and
 // runtime/switch/system_switch.cpp carries a decision out with the clock code
@@ -44,10 +46,26 @@
 //     clocks (about 125-142 s and 155-202 s of a launch).
 // Bink's own header says what a movie is: the 44 bytes the title reads first.
 //
+// The film boost (MW2_FILM_BOOST): while a movie with sound counts, the
+// graphics chip and the memory are raised as well, to MW2_CLOCKS=max's rates,
+// in the hand alone. The title steps a movie one frame each time the
+// cinematic's update (sub_8258CB98) may decode into one of its two frame
+// buffers, which is after the frame that last drew it has been swapped: one
+// movie frame every two of the game's frames. Bink's sound comes with its
+// frames, so a movie played under 30 frames a second runs out of sound. At
+// the console's own clocks in the hand (GPU 307.2 MHz) Induction's loading
+// screen draws 51-53 frames a second and its title card 18-37: the movies ran
+// at 26 and 9-18, and their sound broke off 6-11 times a second; with the
+// GPU at 921.6 and the memory at 1600 MHz both drew about 60, and the breaks
+// were 0.04-0.12 a second (console, 7 Dec). Docked the console's own rates
+// (GPU 768, memory 1600 MHz) are not raised over: nothing measured says that
+// is safe, and docking gives the two back at once.
+//
 // The player's own choice wins: with MW2_CLOCKS=max or oc nothing here runs,
-// and MW2_LOAD_BOOST=0 turns it off. Never above MW2_CLOCKS=max's rate, never
-// Horizon-OC's overclock, and a CPU override the player holds in Horizon-OC is
-// left as it is (system_switch.cpp).
+// and MW2_LOAD_BOOST=0 turns both off, MW2_FILM_BOOST=0 the film boost alone.
+// Never above MW2_CLOCKS=max's rates, never Horizon-OC's overclock, and an
+// override the player holds in Horizon-OC is left as it is, a clock at a time
+// (system_switch.cpp).
 #include "switch/clock_choice.h"
 
 #include <cstddef>
@@ -68,6 +86,15 @@ namespace loadboost
     inline bool Enabled(clocks::Choice choice, const char* setting)
     {
         return choice == clocks::Choice::Console && On(setting);
+    }
+
+    // MW2_FILM_BOOST, read only where the load boost runs: unset or empty,
+    // kFilmByDefault; 0, off; 1 or anything else, on (Known says which are
+    // choices).
+    inline constexpr bool kFilmByDefault = true;
+    inline bool FilmOn(const char* setting)
+    {
+        return !setting || !*setting ? kFilmByDefault : std::strcmp(setting, "0") != 0;
     }
 
     // ---- what an in-engine cutscene is ------------------------------------
@@ -92,10 +119,14 @@ namespace loadboost
         }
     }
 
-    // The one clock it takes, and the rate: MW2_CLOCKS=max's, whatever
-    // MW2_CPU_MHZ says (that is for max and oc only).
+    // The clocks it takes, and their rates: MW2_CLOCKS=max's, whatever
+    // MW2_CPU_MHZ, MW2_GPU_MHZ or MW2_EMC_MHZ say (those are for max and oc
+    // only). The load boost takes the CPU; the film boost takes the graphics
+    // chip and the memory beside it.
     inline constexpr clocks::Module kModule = clocks::kCpu;
-    inline uint32_t RateHz() { return clocks::WantedHz(clocks::Choice::Max, kModule, nullptr); }
+    inline constexpr uint32_t Bit(clocks::Module module) { return 1u << module; }
+    inline constexpr uint32_t kFilmModules = Bit(clocks::kGpu) | Bit(clocks::kMemory);
+    inline uint32_t RateHz(clocks::Module module) { return clocks::WantedHz(clocks::Choice::Max, module, nullptr); }
 
     // ---- what a movie is -------------------------------------------------
 
@@ -204,7 +235,7 @@ namespace loadboost
 
     enum class Reason : uint8_t { None, Start, Loading, Movie, Cutscene };
     enum class Change : uint8_t { None, Raise, GiveBack };
-    enum class Ended : uint8_t { PlayBegan, MenuUp, MovieEnded, TookTooLong, OutOfFocus, CutsceneEnded };
+    enum class Ended : uint8_t { PlayBegan, MenuUp, MovieEnded, TookTooLong, OutOfFocus, CutsceneEnded, Docked };
 
     // The words of the log: "clocks: raised for the loading screen", "clocks:
     // given back, play began".
@@ -228,6 +259,7 @@ namespace loadboost
             case Ended::MovieEnded: return "the movie ended";
             case Ended::CutsceneEnded: return "the cutscene ended";
             case Ended::TookTooLong: return "it took too long";
+            case Ended::Docked: return "the console was docked";
             default: return "the game is not in front";
         }
     }
@@ -239,6 +271,7 @@ namespace loadboost
     {
         int64_t now = 0;           // ms, one clock
         bool inFocus = true;       // the game is in front (not behind the HOME menu)
+        bool handheld = true;      // the console is in the hand (not docked)
         bool playing = false;      // WorldRun::Playing
         bool movie = false;        // a movie with a picture and a sound track is open
         bool cutscene = false;     // the title says an in-engine cutscene has the view
@@ -252,13 +285,19 @@ namespace loadboost
         Reason reason = Reason::None;   // for a raise: what it is for
         Ended ended = Ended::PlayBegan; // for a give-back: why
         int64_t heldMs = 0;             // for a give-back: how long the raise lasted
+        // The film boost's own change, beside the CPU's: the graphics chip
+        // and the memory, while a movie with sound plays, in the hand.
+        Change film = Change::None;
+        Ended filmEnded = Ended::MovieEnded;
+        int64_t filmHeldMs = 0;
     };
 
     class Machine
     {
     public:
-        // The process began at `now`: the start-up is under way.
-        explicit Machine(int64_t now) : startAt_(now) {}
+        // The process began at `now`: the start-up is under way. `film`: the
+        // film boost runs beside the CPU's.
+        explicit Machine(int64_t now, bool film = false) : startAt_(now), film_(film) {}
 
         Decision Update(const Signals& s)
         {
@@ -311,6 +350,41 @@ namespace loadboost
             if (cutsceneNow_ && !cutscene && !cutsceneIgnored_) ended_ = Ended::CutsceneEnded;
             cutsceneNow_ = cutscene;
 
+            // The film boost: the graphics chip and the memory as well while a
+            // movie with sound counts (the CPU's own movie, caps and all), in
+            // the hand and in front alone. Its own hold, as the CPU's: two
+            // seconds at least, half a second of nothing before the give-back;
+            // docked, at once. A raise that was refused (an override in
+            // Horizon-OC that is the player's) waits for the next movie.
+            Decision decision;
+            if (!movieNow_) filmRefused_ = false;
+            const bool film = film_ && movieNow_ && s.inFocus && s.handheld && !filmRefused_;
+            if (!filmHeld_)
+            {
+                if (film)
+                {
+                    filmHeld_ = true;
+                    filmAt_ = s.now;
+                    filmQuietFrom_ = -1;
+                    decision.film = Change::Raise;
+                }
+            }
+            else if (film) filmQuietFrom_ = -1;
+            else
+            {
+                if (filmQuietFrom_ < 0) filmQuietFrom_ = s.now;
+                if (!s.handheld || (s.now - filmQuietFrom_ >= kQuietMs && s.now - filmAt_ >= kMinHoldMs))
+                {
+                    filmHeld_ = false;
+                    decision.film = Change::GiveBack;
+                    decision.filmEnded = !s.handheld                 ? Ended::Docked
+                                       : movieNow_ && !s.inFocus     ? Ended::OutOfFocus
+                                       : movieIgnored_               ? Ended::TookTooLong
+                                                                     : Ended::MovieEnded;
+                    decision.filmHeldMs = s.now - filmAt_;
+                }
+            }
+
             if (s.levelLoads != loads_)
             {
                 loads_ = s.levelLoads;
@@ -348,7 +422,6 @@ namespace loadboost
             if (reason == Reason::None) refused_ = false;
             const bool wanted = reason != Reason::None && s.inFocus && !refused_;
 
-            Decision decision;
             if (!held_)
             {
                 if (!wanted) return decision;
@@ -384,7 +457,17 @@ namespace loadboost
             refused_ = true;
         }
 
+        // The film boost's raise was not carried out (each of the two clocks
+        // is held at an override of the player's, say): nothing is held, and
+        // it is not asked for again until this movie is over.
+        void FilmRefused()
+        {
+            filmHeld_ = false;
+            filmRefused_ = true;
+        }
+
         bool Held() const { return held_; }
+        bool FilmHeld() const { return filmHeld_; }
 
     private:
         int64_t startAt_;
@@ -399,32 +482,37 @@ namespace loadboost
         bool held_ = false, refused_ = false, menuQuiet_ = false;
         int64_t raisedAt_ = 0, quietFrom_ = -1;
         Ended ended_ = Ended::PlayBegan;
+        bool film_ = false, filmHeld_ = false, filmRefused_ = false;
+        int64_t filmAt_ = 0, filmQuietFrom_ = -1;
     };
 }
 
 namespace loadboost
 {
-    // ---- whose CPU override Horizon-OC's hoc-clk shows ----------------------
+    // ---- whose override Horizon-OC's hoc-clk shows, a clock at a time -------
     //
     // system_switch.cpp asks hoc-clk for the overrides it holds before every
-    // raise: a CPU override there is the player's (his overlay's slider), and
-    // the boost leaves it. But hoc-clk takes an override at its next tick (300
-    // ms by default) and answers the one it had until then, so read right
-    // after the boost gave the CPU back, it still shows the boost's own rate.
-    // On the console the boost gave back, the level's load began, and 70 ms
-    // after the give-back it read its own 1785 MHz as the player's and left
-    // the whole load at the console's own clocks (37.4 s instead of 26.9).
+    // raise: an override there is the player's (his overlay's slider), and
+    // the boost leaves that clock. But hoc-clk takes an override at its next
+    // tick (300 ms by default) and answers the one it had until then, so read
+    // right after the boost gave a clock back, it still shows the boost's own
+    // rate. On the console the boost gave the CPU back, the level's load
+    // began, and 70 ms after the give-back it read its own 1785 MHz as the
+    // player's and left the whole load at the console's own clocks (37.4 s
+    // instead of 26.9). The film boost's graphics chip and memory are asked of
+    // hoc-clk the same way, and are read the same way.
     //
     // So the player's setting is the one hoc-clk showed before the boost
     // raised anything, or one he has set since: a value other than the boost's
     // own, or any value once hoc-clk has been seen without the boost's rate
     // after its give-back. The boost's own rate shown while its give-back has
-    // not landed is the boost's, and the player's is still what it was.
-    class PlayersCpu
+    // not landed is the boost's, and the player's is still what it was. One
+    // of these for each clock the boost takes.
+    class PlayersClock
     {
     public:
-        // hoc-clk's CPU override, read before a raise: the override that is the
-        // player's (0: none, and the boost may raise).
+        // hoc-clk's override of this clock, read before a raise: the override
+        // that is the player's (0: none, and the boost may raise).
         uint32_t Before(uint32_t shown)
         {
             if (!read_)
@@ -444,9 +532,9 @@ namespace loadboost
             pending_ = false;
         }
         void GaveBack() { pending_ = own_ != 0; }
-        // hoc-clk's CPU override read at another moment (every two seconds
-        // while a give-back is pending): once it no longer shows the boost's
-        // rate, the give-back has landed.
+        // hoc-clk's override of this clock read at another moment (every two
+        // seconds while a give-back is pending): once it no longer shows the
+        // boost's rate, the give-back has landed.
         void Seen(uint32_t shown)
         {
             if (pending_ && shown != own_) pending_ = false;
@@ -473,17 +561,21 @@ namespace loadboost
     void WorldFrame(bool world);
 
     // The process has begun and the boost may run (the player's choice is the
-    // console's own, MW2_LOAD_BOOST is not 0): the start-up is under way.
+    // console's own, MW2_LOAD_BOOST is not 0): the start-up is under way, and
+    // `film` says whether the film boost runs beside it (MW2_FILM_BOOST).
     // Poll is the rules' tick -- the presenter's, once a pass of its loop on
     // the Switch. Stop: no more raises, the process is ending. Report: the
     // run's total, in the log.
-    void Begin();
+    void Begin(bool film);
     void Poll();
     void Stop();
     void Report();
     // Whether a raise is held now, from any thread: what the sound's load
     // cushion follows (MW2_AUDIO_LOAD_CUSHION, switch/audio_switch.cpp).
     bool Raised();
+    // Whether a movie with a picture and a sound track is open now, from any
+    // thread, whether or not a boost runs (MW2_FILM_PACE, film_pace.cpp).
+    bool SoundMovieOpen();
     // Where there is no clock to set: with MW2_LOAD_BOOST_LOG=1, the rules on
     // a thread of their own, logging what they decide.
     void BeginTrace();

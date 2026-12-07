@@ -1,6 +1,7 @@
-// The temporary CPU boost's rules (runtime/load_boost.h), checked on a PC
-// against a console made of three rates, driven the way runtime/load_boost.cpp
-// and runtime/switch/system_switch.cpp drive them.
+// The temporary CPU boost's rules (runtime/load_boost.h), and the film
+// boost's beside them, checked on a PC against a console made of three
+// rates, driven the way runtime/load_boost.cpp and
+// runtime/switch/system_switch.cpp drive them.
 //
 //   * A recorded run -- the campaign's Induction as the PC logged it (the log
 //     times are in the comments): the start-up, the logo movie, the start
@@ -11,8 +12,15 @@
 //     title card over the first world frames), the in-engine cutscene and the
 //     movie, gives the console's own back at the menu, at the title card's
 //     end and at each cutscene's end, and does nothing else: not in play.
-//   * It takes the CPU alone, at MW2_CLOCKS=max's rate and no higher; the
-//     graphics chip and the memory are never set.
+//   * The load boost takes the CPU alone, at MW2_CLOCKS=max's rate and no
+//     higher; without the film boost the graphics chip and the memory are
+//     never set.
+//   * The film boost takes the graphics chip and the memory as well, at
+//     MW2_CLOCKS=max's rates, while a movie with sound counts and only in the
+//     hand: the logo, the loading screen and the title card after it as one,
+//     a cutscene's movie; not the in-engine cutscene, not play, never docked
+//     (docking gives them back at once). A clock whose override in
+//     Horizon-OC is the player's is left; MW2_FILM_BOOST=0 turns it off.
 //   * A raise lasts two seconds at least, and a movie that ends as the next
 //     begins is one raise. The console's own is back within a second of the
 //     last of what asked for the raise.
@@ -54,20 +62,35 @@ namespace
     using loadboost::Kind;
     using loadboost::Reason;
 
-    // A Mariko console without Horizon-OC, in the hand: the system's own
-    // rates, and what a set lands on (the table's highest: Nintendo's).
+    // A Mariko console without Horizon-OC: the system's own rates in the hand
+    // and docked, and what a set lands on (the table's highest: Nintendo's).
     struct Console
     {
-        uint32_t rate[clocks::kModules] = { 1020000000u, 307200000u, 1331200000u };
+        static constexpr uint32_t kHand[clocks::kModules] = { 1020000000u, 307200000u, 1331200000u };
+        static constexpr uint32_t kDocked[clocks::kModules] = { 1020000000u, 768000000u, 1600000000u };
+        uint32_t rate[clocks::kModules] = { kHand[0], kHand[1], kHand[2] };
         uint32_t sets[clocks::kModules]{};
         uint32_t most[clocks::kModules] = { 1785000000u, 921600000u, 1600000000u };
+        bool docked = false;
+        uint32_t raisedDocked = 0;   // sets of the graphics chip or the memory above their docked rates, docked
+        uint32_t OwnRate(int module) const { return docked ? kDocked[module] : kHand[module]; }
         void Set(int module, uint32_t hz)
         {
             sets[module]++;
             rate[module] = hz < most[module] ? hz : most[module];
+            if (docked && module != clocks::kCpu && rate[module] > kDocked[module]) raisedDocked++;
+        }
+        // The system's own rates for the mode, set by the system itself.
+        void Dock(bool on)
+        {
+            docked = on;
+            rate[clocks::kGpu] = OwnRate(clocks::kGpu);
+            rate[clocks::kMemory] = OwnRate(clocks::kMemory);
         }
         bool CpuOwn() const { return rate[clocks::kCpu] == 1020000000u; }
-        bool Own() const { return CpuOwn() && rate[1] == 307200000u && rate[2] == 1331200000u; }
+        bool FilmOwn() const { return rate[1] == OwnRate(1) && rate[2] == OwnRate(2); }
+        bool FilmRaised() const { return rate[1] == 921600000u && rate[2] == 1600000000u; }
+        bool Own() const { return CpuOwn() && FilmOwn(); }
         uint32_t Sets() const { return sets[0] + sets[1] + sets[2]; }
     };
 
@@ -78,13 +101,17 @@ namespace
         std::string why;
     };
 
-    // runtime/load_boost.cpp's Poll and system_switch.cpp's BoostRaise and
-    // BoostGiveBack, on that console: what the runtime knows is set here as the
-    // title and the renderer would set it, and Tick is the presenter's pass.
+    // runtime/load_boost.cpp's Poll and system_switch.cpp's BoostRaise,
+    // BoostGiveBack, FilmRaise and FilmGiveBack, on that console: what the
+    // runtime knows is set here as the title and the renderer would set it,
+    // and Tick is the presenter's pass. `film`: the film boost runs beside the
+    // CPU's (MW2_FILM_BOOST).
     struct Run
     {
+        explicit Run(bool film = false) : machine(0, film) {}
+
         Console console;
-        loadboost::Machine machine{ 0 };
+        loadboost::Machine machine;
         loadboost::WorldRun world;
         bool enabled = true;
         bool refuse = false;           // the CPU override Horizon-OC holds is the player's
@@ -96,6 +123,12 @@ namespace
         bool held = false;
         uint32_t raises = 0;
         std::vector<Change_> changes;
+        // The film boost: the film's clocks whose override in Horizon-OC is the
+        // player's (a bit each, load_boost.h's Bit), the raises asked for, the
+        // clocks it holds, and its changes.
+        uint32_t playersFilm = 0;
+        uint32_t filmAttempts = 0, filmRaises = 0, filmTaken = 0;
+        std::vector<Change_> filmChanges;
 
         // Horizon-OC's hoc-clk, with `hoc` on (system_switch.cpp's path there):
         // the CPU override asked of it, by the boost or by the player's
@@ -105,7 +138,7 @@ namespace
         bool hoc = false;
         uint32_t hocAsked = 0, hocShown = 0, hocBefore = 0;
         int64_t hocTickMs = 300, hocPhaseMs = 0, nextLook = 0;
-        loadboost::PlayersCpu players;
+        loadboost::PlayersClock players;
 
         void HocTick(int64_t now)
         {
@@ -126,12 +159,36 @@ namespace
             loadboost::Signals s;
             s.now = now;
             s.inFocus = inFocus;
+            s.handheld = !console.docked;
             s.playing = world.Playing(now);
             s.movie = soundMovies > 0;
             s.cutscene = cutscene;
             s.levelLoads = levelLoads;
             s.menuMovies = menuMovies;
             const loadboost::Decision d = machine.Update(s);
+            // FilmRaise and FilmGiveBack: each of the film's clocks on its
+            // own, one whose override is the player's left as it is.
+            if (d.film == Change::Raise)
+            {
+                filmAttempts++;
+                const uint32_t take = loadboost::kFilmModules & ~playersFilm;
+                if (!take) machine.FilmRefused();
+                else
+                {
+                    for (const clocks::Module m : { clocks::kGpu, clocks::kMemory })
+                        if (take & loadboost::Bit(m)) console.Set(m, loadboost::RateHz(m));
+                    filmTaken = take;
+                    filmRaises++;
+                    filmChanges.push_back({ now, true, "a film" });
+                }
+            }
+            else if (d.film == Change::GiveBack)
+            {
+                for (const clocks::Module m : { clocks::kGpu, clocks::kMemory })
+                    if (filmTaken & loadboost::Bit(m)) console.Set(m, console.OwnRate(m));
+                filmTaken = 0;
+                filmChanges.push_back({ now, false, loadboost::GivenBackFor(d.filmEnded) });
+            }
             if (d.change == Change::Raise)
             {
                 attempts++;
@@ -144,11 +201,11 @@ namespace
                 if (hoc)
                 {
                     hocBefore = players.Player();
-                    hocAsked = loadboost::RateHz();
+                    hocAsked = loadboost::RateHz(loadboost::kModule);
                     players.Raised(hocAsked);
                     nextLook = now + 2000;
                 }
-                else console.Set(loadboost::kModule, loadboost::RateHz());
+                else console.Set(loadboost::kModule, loadboost::RateHz(loadboost::kModule));
                 held = true;
                 raises++;
                 changes.push_back({ now, true, loadboost::RaisedFor(d.reason) });
@@ -159,7 +216,7 @@ namespace
                 // raise where it is still the boost's (clock_choice.h's UndoHoc).
                 if (hoc)
                 {
-                    if (hocShown == loadboost::RateHz()) hocAsked = hocBefore;
+                    if (hocShown == loadboost::RateHz(loadboost::kModule)) hocAsked = hocBefore;
                     players.GaveBack();
                     nextLook = now + 2000;
                 }
@@ -174,6 +231,9 @@ namespace
         {
             if (held) console.Set(loadboost::kModule, 1020000000u);
             held = false;
+            for (const clocks::Module m : { clocks::kGpu, clocks::kMemory })
+                if (filmTaken & loadboost::Bit(m)) console.Set(m, console.OwnRate(m));
+            filmTaken = 0;
         }
 
         // The title opens and closes a movie with a picture and a sound track.
@@ -375,8 +435,9 @@ namespace
         // Only the CPU was ever set, at Nintendo's highest and no higher, never
         // Horizon-OC's overclock.
         Check(run.console.sets[1] == 0 && run.console.sets[2] == 0, name + "the graphics chip and the memory never set");
-        Check(loadboost::RateHz() == 1785000000u && loadboost::RateHz() == clocks::kRows[clocks::kCpu].maxHz &&
-                  loadboost::RateHz() < clocks::kRows[clocks::kCpu].overclockHz,
+        Check(loadboost::RateHz(loadboost::kModule) == 1785000000u &&
+                  loadboost::RateHz(loadboost::kModule) == clocks::kRows[clocks::kCpu].maxHz &&
+                  loadboost::RateHz(loadboost::kModule) < clocks::kRows[clocks::kCpu].overclockHz,
               name + "MW2_CLOCKS=max's rate, under the overclock's");
         Check(loadboost::kModule == clocks::kCpu, name + "the CPU is the clock it takes");
         Check(run.console.sets[0] == 8, name + "eight sets of the CPU, one a change");
@@ -1120,6 +1181,319 @@ namespace
                   !loadboost::SameName("", loadboost::kCutsceneDvar) && !loadboost::SameName(nullptr, loadboost::kCutsceneDvar),
               "and no other name is it");
     }
+
+    // ---- the film boost ----------------------------------------------------
+
+    std::string FilmSaid(const Run& run)
+    {
+        std::string text;
+        for (const Change_& c : run.filmChanges)
+            text += (c.raise ? "film raise " : "film give back ") + c.why + " at " + std::to_string(double(c.ms) / 1000.0) + "; ";
+        return text;
+    }
+
+    void TheFilmBoostInInduction(int64_t tickMs)
+    {
+        // The recorded run of TheCampaignsInduction with the film boost on:
+        // the CPU's eight changes as they were, and the graphics chip and the
+        // memory raised for the logo, for the loading screen and the title
+        // card after it (one raise: 63 ms apart), and for the cutscene's
+        // movie; not for the in-engine cutscene, not in play, not at the menu.
+        const std::string name = "the film boost in Induction, a pass every " + std::to_string(tickMs) + " ms: ";
+        Run run(true);
+        Clock clock(run, tickMs);
+        clock.To(5.4);
+        Check(run.held && run.console.FilmOwn() && run.filmChanges.empty(), name + "the start-up raises the CPU alone");
+        run.MovieOpens(Kind::Sound);                  // 5.501 s: the logo
+        clock.To(6.0);
+        Check(run.console.FilmRaised() && run.console.rate[0] == 1785000000u, name + "the logo: all three raised");
+        clock.To(37.896);
+        Check(run.console.FilmRaised(), name + "held through the logo");
+        run.MovieCloses(Kind::Sound);
+        clock.To(37.899);
+        run.MovieOpens(Kind::Silent);                 // the start screen's loop
+        clock.To(38.6);
+        Check(run.console.FilmOwn() && run.held, name + "the logo over: the graphics chip and the memory back, the CPU held"
+                                                       " for the menu's three seconds: " + FilmSaid(run));
+        clock.To(47.573);
+        run.LevelLoads();
+        run.MovieOpens(Kind::Sound);                  // seoul_load.bik
+        clock.To(48.0);
+        Check(run.console.FilmRaised() && run.held, name + "the loading screen: all three raised");
+        clock.To(56.571);
+        clock.WorldOn(true);
+        clock.To(56.585);
+        run.MovieCloses(Kind::Sound);
+        clock.To(56.648);
+        run.MovieOpens(Kind::Sound);                  // the title card, over the world
+        clock.To(60.0);
+        Check(run.console.FilmRaised() && run.filmRaises == 2, name + "the title card follows the load's movie in the same"
+                                                                      " raise: " + FilmSaid(run));
+        clock.To(65.69);
+        run.MovieCloses(Kind::Sound);
+        clock.To(66.5);
+        Check(run.console.FilmOwn() && !run.held, name + "the title card over: all three back: " + FilmSaid(run));
+        run.cutscene = true;                          // 70 s: the drop pod, no movie
+        clock.To(109.99);
+        Check(run.held && run.console.FilmOwn() && run.filmRaises == 2,
+              name + "the in-engine cutscene raises the CPU alone: " + FilmSaid(run));
+        run.cutscene = false;
+        clock.To(120.0);
+        clock.WorldOn(false);
+        clock.To(120.05);
+        run.MovieOpens(Kind::Sound);                  // a cutscene's movie
+        clock.To(121.0);
+        Check(run.console.FilmRaised() && run.filmRaises == 3, name + "a cutscene's movie: all three raised");
+        clock.To(149.99);
+        run.MovieCloses(Kind::Sound);
+        clock.To(150.2);
+        clock.WorldOn(true);
+        clock.To(151.4);
+        Check(run.console.Own(), name + "after the cutscene: the console's own");
+        clock.To(200.0);
+        run.Exit();
+        Check(run.console.Own(), name + "the console's own at exit");
+
+        Check(run.changes.size() == 8, name + "the CPU's eight changes as without the film boost: " + Said(run));
+        Check(run.filmChanges.size() == 6, name + "three film raises and three give-backs: " + FilmSaid(run));
+        if (run.filmChanges.size() == 6)
+        {
+            const auto& f = run.filmChanges;
+            Check(At(f[0], 5.4, 0.12, true, "a film"), name + "first: the logo: " + FilmSaid(run));
+            Check(At(f[1], 38.39, 0.12, false, "the movie ended"), name + "second: the logo ended: " + FilmSaid(run));
+            Check(At(f[2], 47.573, 0.1, true, "a film"), name + "third: the loading screen: " + FilmSaid(run));
+            Check(At(f[3], 66.18, 0.12, false, "the movie ended"), name + "fourth: the title card ended: " + FilmSaid(run));
+            Check(At(f[4], 120.05, 0.1, true, "a film"), name + "fifth: the cutscene's movie: " + FilmSaid(run));
+            Check(At(f[5], 150.48, 0.12, false, "the movie ended"), name + "sixth: it ended: " + FilmSaid(run));
+        }
+        Check(run.console.sets[1] == 6 && run.console.sets[2] == 6, name + "the graphics chip and the memory set at each change");
+    }
+
+    void TheFilmBoostDocked()
+    {
+        // Docked from the start: the CPU's raises as ever, the graphics chip
+        // and the memory never touched.
+        {
+            Run run(true);
+            run.console.Dock(true);
+            Clock clock(run, 16);
+            run.menuMovies++;
+            clock.To(40.0);
+            run.LevelLoads();
+            run.MovieOpens(Kind::Sound);
+            clock.To(60.0);
+            run.MovieCloses(Kind::Sound);
+            clock.WorldOn(true);
+            clock.To(61.0);
+            run.MovieOpens(Kind::Sound);
+            clock.To(80.0);
+            run.MovieCloses(Kind::Sound);
+            clock.To(82.0);
+            Check(run.raises == 1 && run.held == false && run.filmAttempts == 0 && run.console.sets[1] == 0 &&
+                      run.console.sets[2] == 0 && run.console.raisedDocked == 0,
+                  "docked: the CPU raised through the load and the title card, the graphics chip and the memory never: " +
+                      Said(run) + FilmSaid(run));
+        }
+        // Docked in the middle of a movie, inside its first two seconds: given
+        // back in that pass, and raised again when it is in the hand again
+        // and the movie still plays.
+        for (const int64_t tick : { int64_t(16), int64_t(100) })
+        {
+            const std::string name = "docked mid-film, a pass every " + std::to_string(tick) + " ms: ";
+            Run run(true);
+            Clock clock(run, tick);
+            run.menuMovies++;
+            clock.To(40.0);
+            run.MovieOpens(Kind::Sound);
+            clock.To(40.3);
+            Check(run.console.FilmRaised(), name + "raised in the hand");
+            run.console.Dock(true);
+            const int64_t docked = clock.now;
+            clock.To(40.3 + double(tick) / 1000.0 + 0.001);
+            Check(run.filmChanges.size() == 2 && !run.filmChanges[1].raise && run.filmChanges[1].ms - docked <= tick &&
+                      run.filmChanges[1].why == "the console was docked" && run.console.FilmOwn() &&
+                      run.console.raisedDocked == 0,
+                  name + "given back in the next pass, inside the minimum hold: " + FilmSaid(run));
+            clock.To(45.0);
+            Check(run.filmRaises == 1 && run.held, name + "not raised docked; the CPU held for the movie");
+            run.console.Dock(false);
+            clock.To(45.0 + double(tick) / 1000.0 + 0.001);
+            Check(run.filmRaises == 2 && run.console.FilmRaised(), name + "in the hand again, the movie on: raised: " + FilmSaid(run));
+            clock.To(50.0);
+            run.MovieCloses(Kind::Sound);
+            clock.To(51.0);
+            Check(run.console.Own() && run.filmChanges.back().why == "the movie ended", name + "the movie over: " + FilmSaid(run));
+        }
+    }
+
+    void TheFilmBoostsSwitch()
+    {
+        Check(loadboost::FilmOn(nullptr) == loadboost::kFilmByDefault && loadboost::FilmOn("") == loadboost::kFilmByDefault,
+              "MW2_FILM_BOOST unset or empty: the default");
+        Check(!loadboost::FilmOn("0") && loadboost::FilmOn("1") && loadboost::FilmOn("yes"), "MW2_FILM_BOOST: 0 off, else on");
+        Check(loadboost::kFilmByDefault, "the film boost is on by default");
+        // Off: a run through a load and two movies sets the CPU alone.
+        {
+            Run run(false);
+            Clock clock(run, 16);
+            run.LevelLoads();
+            run.MovieOpens(Kind::Sound);
+            clock.To(30.0);
+            run.MovieCloses(Kind::Sound);
+            clock.WorldOn(true);
+            clock.To(40.0);
+            run.MovieOpens(Kind::Sound);
+            clock.To(50.0);
+            Check(run.console.sets[1] == 0 && run.console.sets[2] == 0 && run.filmAttempts == 0 && run.raises >= 1,
+                  "MW2_FILM_BOOST=0: the CPU alone");
+        }
+        // MW2_LOAD_BOOST=0 or the player's own clocks: no boost, so no film boost.
+        {
+            Run run(true);
+            run.enabled = false;
+            Clock clock(run, 16);
+            run.MovieOpens(Kind::Sound);
+            clock.To(30.0);
+            Check(run.console.Sets() == 0 && run.filmChanges.empty(), "the load boost off: no film boost either");
+        }
+        // The rates: MW2_CLOCKS=max's, under the overclock's; the CPU is not one of them.
+        Check(loadboost::RateHz(clocks::kGpu) == 921600000u && loadboost::RateHz(clocks::kGpu) == clocks::kRows[clocks::kGpu].maxHz &&
+                  loadboost::RateHz(clocks::kGpu) < clocks::kRows[clocks::kGpu].overclockHz,
+              "the film's GPU rate: Nintendo's highest, 921.6 MHz");
+        Check(loadboost::RateHz(clocks::kMemory) == 1600000000u &&
+                  loadboost::RateHz(clocks::kMemory) == clocks::kRows[clocks::kMemory].maxHz,
+              "the film's memory rate: 1600 MHz");
+        Check(loadboost::kFilmModules == (loadboost::Bit(clocks::kGpu) | loadboost::Bit(clocks::kMemory)) &&
+                  !(loadboost::kFilmModules & loadboost::Bit(loadboost::kModule)),
+              "the film boost takes the graphics chip and the memory, not the CPU");
+        Check(std::string(loadboost::GivenBackFor(Ended::Docked)) == "the console was docked", "the log's words for docking");
+    }
+
+    void TheFilmClocksThePlayerHolds()
+    {
+        // Both overrides the player's: the film's raise is refused, asked once
+        // a movie and not every pass; the CPU still raised.
+        {
+            Run run(true);
+            run.playersFilm = loadboost::kFilmModules;
+            Clock clock(run, 16);
+            run.menuMovies++;
+            clock.To(40.0);
+            run.MovieOpens(Kind::Sound);
+            clock.To(60.0);
+            Check(run.filmAttempts == 1 && run.console.sets[1] == 0 && run.console.sets[2] == 0 && run.held,
+                  "his GPU and memory overrides: asked once, nothing set, the CPU raised: " + std::to_string(run.filmAttempts));
+            run.MovieCloses(Kind::Sound);
+            clock.To(62.0);
+            run.MovieOpens(Kind::Sound);
+            clock.To(70.0);
+            Check(run.filmAttempts == 2 && run.console.sets[1] == 0, "his overrides, the next movie: asked once more");
+        }
+        // His GPU override alone: the memory is raised, the GPU left.
+        {
+            Run run(true);
+            run.playersFilm = loadboost::Bit(clocks::kGpu);
+            Clock clock(run, 16);
+            run.menuMovies++;
+            clock.To(40.0);
+            run.MovieOpens(Kind::Sound);
+            clock.To(45.0);
+            Check(run.console.sets[1] == 0 && run.console.rate[2] == 1600000000u,
+                  "his GPU override: the memory raised alone");
+            run.MovieCloses(Kind::Sound);
+            clock.To(46.0);
+            Check(run.console.sets[1] == 0 && run.console.rate[2] == 1331200000u, "and given back alone");
+        }
+        // The boost's own leftover is not the player's, a clock at a time: the
+        // GPU's 921.6 MHz shown before hoc-clk's next tick, after a give-back.
+        {
+            loadboost::PlayersClock gpu;
+            Check(gpu.Before(0) == 0, "the GPU: none before the boost");
+            gpu.Raised(921600000u);
+            gpu.GaveBack();
+            Check(gpu.Leftover(921600000u) && gpu.Before(921600000u) == 0, "the GPU: its own rate shown after a give-back is not his");
+            gpu.Seen(0);
+            Check(!gpu.Pending() && gpu.Before(921600000u) == 921600000u, "the GPU: once seen given back, that rate is his");
+        }
+    }
+
+    void TheFilmBoostsHolds()
+    {
+        // A movie of a third of a second: held two seconds, no longer.
+        {
+            Run run(true);
+            Clock clock(run, 16);
+            run.menuMovies++;
+            clock.WorldOn(true);
+            clock.To(70.0);
+            clock.WorldOn(false);
+            clock.To(70.6);
+            run.MovieOpens(Kind::Sound);
+            clock.To(70.9);
+            run.MovieCloses(Kind::Sound);
+            clock.To(75.0);
+            const int64_t held = run.filmChanges.size() == 2 ? run.filmChanges[1].ms - run.filmChanges[0].ms : -1;
+            Check(held >= loadboost::kMinHoldMs && held < loadboost::kMinHoldMs + 40,
+                  "a short film: held two seconds, no longer: " + std::to_string(held) + " ms");
+        }
+        // Twelve movies 300 ms apart: one raise, one give-back.
+        {
+            Run run(true);
+            Clock clock(run, 16);
+            run.menuMovies++;
+            clock.To(70.6);
+            double at = 70.6;
+            for (int movie = 0; movie < 12; movie++)
+            {
+                run.MovieOpens(Kind::Sound);
+                at += 0.4 + 0.2 * (movie % 3);
+                clock.To(at);
+                run.MovieCloses(Kind::Sound);
+                at += 0.3;
+                clock.To(at);
+            }
+            clock.To(at + 2.0);
+            Check(run.filmChanges.size() == 2, "twelve films, one after another: one film raise, one give-back: " + FilmSaid(run));
+        }
+        // The HOME menu over a movie: given back, and raised again in front.
+        {
+            Run run(true);
+            Clock clock(run, 16);
+            run.menuMovies++;
+            clock.To(40.0);
+            run.MovieOpens(Kind::Sound);
+            clock.To(45.0);
+            run.inFocus = false;
+            clock.To(46.0);
+            Check(run.console.FilmOwn() && run.filmChanges.back().why == "the game is not in front",
+                  "HOME over a film: given back: " + FilmSaid(run));
+            run.inFocus = true;
+            clock.To(46.5);
+            Check(run.console.FilmRaised() && run.filmChanges.back().raise, "back in front, the film on: raised: " + FilmSaid(run));
+        }
+        // A movie left open over a world: given back at 40 s with the CPU, and
+        // not raised again until the next movie.
+        {
+            Run run(true);
+            Clock clock(run, 16);
+            run.menuMovies++;
+            clock.WorldOn(true);
+            clock.To(60.0);
+            run.MovieOpens(Kind::Sound);
+            clock.To(99.0);
+            Check(run.console.FilmRaised(), "a film over the world: raised at 39 s");
+            clock.To(101.0);
+            Check(run.console.FilmOwn() && run.filmChanges.back().why == "it took too long" && !run.held,
+                  "a film over the world: given back at 40 s with the CPU: " + FilmSaid(run));
+            clock.To(200.0);
+            Check(run.filmRaises == 1, "a film left open: not raised again");
+            run.MovieCloses(Kind::Sound);
+            clock.To(201.0);
+            run.MovieOpens(Kind::Sound);
+            clock.To(202.0);
+            Check(run.filmRaises == 2 && run.console.FilmRaised(), "the next film: raised");
+        }
+    }
 }
 
 int main()
@@ -1142,6 +1516,12 @@ int main()
     AnInEngineCutscene();
     ALevelRightAfterTheMenu();
     TheBoostsOwnRateIsNotThePlayers();
+    TheFilmBoostInInduction(16);
+    TheFilmBoostInInduction(100);
+    TheFilmBoostDocked();
+    TheFilmBoostsSwitch();
+    TheFilmClocksThePlayerHolds();
+    TheFilmBoostsHolds();
     std::printf("load boost: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

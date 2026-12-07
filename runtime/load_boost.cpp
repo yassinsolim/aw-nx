@@ -1,7 +1,7 @@
-// The temporary CPU boost's side of the runtime (load_boost.h): what the
-// title's files, the renderer and, in the campaign, the title's own cutscene
-// dvar say, gathered into the signals the rules read, and the poll that
-// carries a decision out.
+// The temporary CPU boost's side of the runtime (load_boost.h), and the film
+// boost's beside it: what the title's files, the renderer and, in the
+// campaign, the title's own cutscene dvar say, gathered into the signals the
+// rules read, and the poll that carries a decision out.
 //
 // On the Switch the poll is the presenter's, once a pass of its loop
 // (horizon::Pump, through KeepClocks: its clock code is that thread's); the
@@ -41,6 +41,9 @@ namespace
     std::atomic<bool> g_raised{ false };   // a raise is held (Raised)
     uint32_t g_raises = 0;
     int64_t g_raisedAt = 0, g_heldMs = 0;
+    // The film boost's own count, beside the CPU's.
+    uint32_t g_filmRaises = 0;
+    int64_t g_filmRaisedAt = 0, g_filmHeldMs = 0;
 
     // The dvar that says an in-engine cutscene has the view (load_boost.h's
     // kCutsceneDvar), once the title has registered it; 0 until then, and in
@@ -80,6 +83,15 @@ namespace
 #endif
     }
 
+    bool Handheld()
+    {
+#if defined(MW2_SWITCH)
+        return !horizon::Docked();
+#else
+        return true;
+#endif
+    }
+
     bool Raise(loadboost::Reason reason)
     {
 #if defined(MW2_SWITCH)
@@ -97,6 +109,26 @@ namespace
 #else
         LOGI("clocks: given back, %s (raise %u, held %.1f s; this build sets no clock)", loadboost::GivenBackFor(ended),
              g_raises, double(heldMs) / 1000.0);
+#endif
+    }
+
+    bool FilmRaise()
+    {
+#if defined(MW2_SWITCH)
+        return horizon::FilmBoost(true, "a film", g_filmRaises + 1, 0.0);
+#else
+        LOGI("clocks: raised for a film (film raise %u; this build sets no clock)", g_filmRaises + 1);
+        return true;
+#endif
+    }
+
+    void FilmGiveBack(loadboost::Ended ended, int64_t heldMs)
+    {
+#if defined(MW2_SWITCH)
+        horizon::FilmBoost(false, loadboost::GivenBackFor(ended), g_filmRaises, double(heldMs) / 1000.0);
+#else
+        LOGI("clocks: given back, %s (film raise %u, held %.1f s; this build sets no clock)",
+             loadboost::GivenBackFor(ended), g_filmRaises, double(heldMs) / 1000.0);
 #endif
     }
 }
@@ -124,10 +156,10 @@ void loadboost::WorldFrame(bool world)
     g_world.Frame(now, true);
 }
 
-void loadboost::Begin()
+void loadboost::Begin(bool film)
 {
     if (g_machine) return;
-    g_machine = new Machine(NowMs());
+    g_machine = new Machine(NowMs(), film);
     Poll();
 }
 
@@ -139,6 +171,7 @@ void loadboost::Poll()
     Signals signals;
     signals.now = NowMs();
     signals.inFocus = InFront();
+    signals.handheld = Handheld();
     {
         std::lock_guard lock(g_worldLock);
         signals.playing = g_world.Playing(signals.now);
@@ -165,17 +198,42 @@ void loadboost::Poll()
         g_raised.store(false, std::memory_order_relaxed);
         GiveBack(decision.ended, decision.heldMs);
     }
+    if (decision.film == Change::Raise)
+    {
+        if (FilmRaise())
+        {
+            g_filmRaises++;
+            g_filmRaisedAt = signals.now;
+        }
+        else g_machine->FilmRefused();
+    }
+    else if (decision.film == Change::GiveBack)
+    {
+        g_filmHeldMs += decision.filmHeldMs;
+        FilmGiveBack(decision.filmEnded, decision.filmHeldMs);
+    }
 }
 
 bool loadboost::Raised() { return g_raised.load(std::memory_order_relaxed); }
 
+bool loadboost::SoundMovieOpen() { return g_soundMovies.load(std::memory_order_relaxed) > 0; }
+
 void loadboost::Report()
 {
-    if (!g_machine || !g_raises) return;
+    if (!g_machine) return;
     // A raise still held is counted to now: the run is ending.
-    const int64_t held = g_heldMs + (g_machine->Held() ? NowMs() - g_raisedAt : 0);
-    LOGI("clocks: the load boost raised the CPU %u time%s, %.1f s in all", g_raises, g_raises == 1 ? "" : "s",
-         double(held) / 1000.0);
+    if (g_raises)
+    {
+        const int64_t held = g_heldMs + (g_machine->Held() ? NowMs() - g_raisedAt : 0);
+        LOGI("clocks: the load boost raised the CPU %u time%s, %.1f s in all", g_raises, g_raises == 1 ? "" : "s",
+             double(held) / 1000.0);
+    }
+    if (g_filmRaises)
+    {
+        const int64_t held = g_filmHeldMs + (g_machine->FilmHeld() ? NowMs() - g_filmRaisedAt : 0);
+        LOGI("clocks: the film boost raised the graphics chip and the memory %u time%s, %.1f s in all", g_filmRaises,
+             g_filmRaises == 1 ? "" : "s", double(held) / 1000.0);
+    }
 }
 
 void loadboost::BeginTrace()
@@ -184,8 +242,10 @@ void loadboost::BeginTrace()
     // MW2_LOAD_BOOST_LOG=1: a build with no clock to set runs the rules and
     // logs them.
     if (!env::Flag("MW2_LOAD_BOOST_LOG") || !On(std::getenv("MW2_LOAD_BOOST"))) return;
-    LOGI("clocks: MW2_LOAD_BOOST_LOG=1: the load boost's decisions are logged; this build sets no clock");
-    Begin();
+    const bool film = FilmOn(std::getenv("MW2_FILM_BOOST"));
+    LOGI("clocks: MW2_LOAD_BOOST_LOG=1: the load boost's decisions are logged%s; this build sets no clock",
+         film ? ", the film boost's with them" : "");
+    Begin(film);
     platform::StartThread([](void*) {
         for (;;)
         {

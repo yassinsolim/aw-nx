@@ -685,6 +685,18 @@
 #define T_Bink_DoFrameAsync       82714718   // (bink, first thread, second thread)
 #define T_Bink_DoFrameAsyncWait   82714570   // (bink, microseconds): nonzero once decoded
 #define T_Bink_NextFrame          82713AF0
+// The renderer's frame begins (film_pace.cpp, MW2_FILM_PACE): it sleeps a
+// millisecond at a time while the frames begun (849907B0) are more than two
+// ahead of the frames swapped (849907AC, which the swap callback sub_825ABC20
+// counts), then counts one more begun and hands the number to the backend
+// (+6364 of the structure at 84A01534), where the cinematic's draw
+// (sub_8258ACA0) records it beside the movie frame buffer it shows. The
+// cinematic's update decodes into that buffer again only once the frames
+// swapped have reached the record. Its callers are the three frame starts
+// (sub_825ACCF0, sub_825C3130, sub_825E4690).
+#define T_R_BeginFrame            825AC2E8
+#define T_DATA_FramesSwapped      0x849907ACu
+#define T_DATA_FramesBegun        0x849907B0u
 
 // the kernel's data imports, as the multiplayer's
 #define T_DATA_TimeStampBundlePtr 0x82000874u   // the KeTimeStampBundle import record
