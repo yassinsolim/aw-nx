@@ -7,19 +7,41 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
-- **Switches for the sound while a film plays, all off unless set
-  (`docs/switches.md`).** On Induction's first loading screen and its title
-  card the audio mixer started its frames 8 to 12 ms late: the title's
-  `GetCurrentThread()` is `(HANDLE)-2`, which the runtime did not answer, and
-  with that Bink's sums put its film decoders at time critical, the sound's
-  own priority, on the cores the mixer runs on, where Horizon lets the first
-  of a priority keep its core. `MW2_SELF_HANDLE=1` answers it: in two launches
-  of Induction with the load boost on, 7 and 1 frames of five minutes were
-  late and the mixer was never late for long, against 461 without it; the
-  load took as long. While a film plays, the mix the title hands over has
-  short gaps of silence with or without it (269 in the run without, 374 and
-  601 with it, the 601 in a launch whose load the boost did not raise), which
-  it does not fix.
+- **The load boost no longer leaves a level's load at the console's own
+  clocks when the load follows the menu at once.** On the console the boost
+  gave the CPU back as the start-up ended at the title's first menu, the
+  level's load began 70 ms later, and Horizon-OC's `hoc-clk`, which takes an
+  override at its next tick, still showed the boost's own 1785 MHz: the boost
+  took that for an override of the player's, left it alone, and the whole
+  load ran at 1020 MHz (37.4 s instead of 26.9). Now the player's override is
+  the one `hoc-clk` held before the boost raised anything, or one he has set
+  since; the boost's own rate shown before its give-back has landed is not
+  his. And the start-up's raise is held three seconds at the first menu
+  instead of half a second, so a level opened from the menu at once loads at
+  the start-up's raise instead of being handed back a moment before it.
+  (`runtime/load_boost.h`, `tests/load_boost_test.cpp`: the console's launch
+  replayed, and `hoc-clk`'s lag.)
+
+- **The sound while a film plays: the mixer is on time.** On Induction's
+  first loading screen and its title card the audio mixer started its frames
+  8 to 12 ms late: the title's `GetCurrentThread()` is `(HANDLE)-2`, which the
+  runtime did not answer, and with that Bink's sums put its film decoders at
+  time critical, the sound's own priority, on the cores the mixer runs on,
+  where Horizon lets the first of a priority keep its core. It is now
+  answered as the calling thread (`MW2_SELF_HANDLE=0` leaves it as it was):
+  in six launches of Induction with the load boost on, 1 to 7 frames of five
+  minutes were late and the mixer was never late for long, against 441 to
+  462 without it; the load took as long. Two more calls of the campaign's
+  name their own thread this way and now take effect (`docs/switches.md`).
+  While a film plays, its sound still has short silences, 6 a second on the
+  loading screen and 10 on the title card: they are not in the films (their
+  sound tracks have none) and not the threads' priorities
+  (`MW2_BINK_PRIORITY=1`, a test, puts the film's sound and file threads
+  above everything but the sound and leaves them as they are). The title
+  steps a film one frame for every two frames it draws, and Bink hands its
+  sound over at the film's pace; at the console's own graphics clock the
+  loading screen runs at 52 fps and the title card at 37, so the films play
+  at 26 and 18 frames a second instead of 30 and their sound runs short.
   `MW2_MIXER_LOG=1|2` says the mixer's frames, where a late one's time went
   and the gaps in the mix. `MW2_MIXER_PRIORITY` and `MW2_MIXER_CORE` were
   tried and were no better or worse; `MW2_AUDIO_LOAD_CUSHION` and

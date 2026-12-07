@@ -446,24 +446,30 @@ PPC_FUNC(__imp__ObReferenceObjectByHandle)
     // they share with the audio mixer the mixer started its frames 8 to 12 ms
     // late while a film played (Induction's loading screen and title card);
     // "Bink Snd" and "Bink IO", the threads that carry a film's sound and read
-    // its file, at the lowest priority the game has, under the loader.
-    // MW2_SELF_HANDLE=1 answers -2 as the calling thread (off unless set: every
-    // title call that names its own thread by it then takes effect, and the
-    // film's threads sit one step above the title's others, under the
-    // runtime's). Said once either way, the first time it is asked.
-    static const bool selfHandle = env::Flag("MW2_SELF_HANDLE");
+    // its file, at the lowest priority the game has, under the loader. So -2
+    // is answered as the calling thread: every title call that names its own
+    // thread by it takes effect, and the film's threads sit one step above the
+    // title's others, under the runtime's. MW2_SELF_HANDLE=0 leaves it
+    // unanswered, as before. Said once either way, the first time it is asked.
+    //
+    // -1, the process's, has always been answered here as the calling thread
+    // (the two were taken for each other), and still is.
+    static const bool selfHandle = [] {
+        const char* asked = env::Text("MW2_SELF_HANDLE");
+        return !(asked && asked[0] == '0' && !asked[1]);
+    }();
     auto* out = GuestPtr<be32>(ctx.r5.u32);
     uint32_t header = 0;
-    const bool self = ctx.r3.u32 == 0xFFFFFFFEu;
-    if (ctx.r3.u32 == kCurrentThreadHandle || (selfHandle && self))
+    const bool self = ctx.r3.u32 == kCurrentThreadHandle;
+    if (ctx.r3.u32 == kCurrentProcessHandle || (selfHandle && self))
         header = *GuestPtr<be32>(ctx.r13.u32 + 256);   // KPCR.CurrentThread
     else
         header = HeaderOf(LookupHandle(ctx.r3.u32));
     static std::atomic<bool> s_said{ false };
     if (self && !s_said.exchange(true, std::memory_order_relaxed))
         LOGI("kernel: the title names its own thread by (HANDLE)-2 (from %08X): %s", uint32_t(ctx.lr),
-             selfHandle ? "answered as the calling thread (MW2_SELF_HANDLE=1)"
-                        : "not answered (MW2_SELF_HANDLE=1 answers it)");
+             selfHandle ? "answered as the calling thread (MW2_SELF_HANDLE=0 leaves it unanswered)"
+                        : "not answered (MW2_SELF_HANDLE=0)");
     if (out) *out = header;
     ctx.r3.u64 = header ? X_STATUS_SUCCESS : X_STATUS_INVALID_HANDLE;
 }

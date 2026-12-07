@@ -127,6 +127,9 @@ namespace
     // XAudio2's thread waited behind the game's own and the mixer ran at 86%
     // of real time in the campaign.
     constexpr s32 kAudioPriority  = 0x2A;
+    // A film's sound and file threads (FilmThreadPriority): one step under
+    // the sound's, above the runtime's own threads and the film's decoders.
+    constexpr s32 kFilmPriority   = 0x2B;
 
     // MW2_MIXER_PRIORITY=<n>: the audio mixer's own, above the sound's other
     // threads where n is less than 0x2A. Horizon gives a core to a thread of
@@ -231,6 +234,19 @@ void platform::GuestThreadPriority(int increment, uintptr_t handle)
     const Handle thread = handle ? Handle(handle) : CUR_THREAD_HANDLE;
     svcSetThreadPriority(thread, priority);
     if (priority == kAudioPriority) KeepOffConsumerCore(thread);
+}
+
+// Bink asks for its film threads as the console's increments, relative to the
+// thread that opens the film (the title's "Cinematic", +1): the decoders
+// ("BinkAsy2", "BinkAsy5") at its +1, the file reader ("Bink IO") at +2, the
+// thread that hands the film's sound to XAudio2 ("Bink Snd") at +3, so that
+// on the console the sound and the reading preempt the decoding. Above,
+// every increment from +1 to +14 is one priority, 0x2D, the decoders' and the
+// Cinematic thread's too, and Horizon does not take a core from a thread for
+// another of its priority: "Bink Snd" waits for a decoder to finish its frame.
+void platform::FilmThreadPriority(uintptr_t handle)
+{
+    svcSetThreadPriority(handle ? Handle(handle) : CUR_THREAD_HANDLE, kFilmPriority);
 }
 
 // Three cores, or four where the process has the system's. The ring consumer,

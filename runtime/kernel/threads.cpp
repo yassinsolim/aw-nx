@@ -4,6 +4,7 @@
 #include "kernel.h"
 #include "objects.h"
 #include "../guest.h"
+#include "../env.h"
 #include "../log.h"
 #include "../crash.h"
 #include "../platform.h"
@@ -59,6 +60,9 @@ namespace
         std::atomic<uint32_t> hostThread{ 0 };   // platform::ThreadId, once it runs
         std::atomic<uintptr_t> hostHandle{ 0 };  // platform::ThreadHandle, once it runs
         std::atomic<int32_t> priority{ 0 };      // KeSetBasePriorityThread's increment
+        // A film's sound or file thread, by the name the title gave it, with
+        // MW2_BINK_PRIORITY=1: it runs at the film's priority whatever it asks.
+        std::atomic<bool> film{ false };
         bool exited = false;      // under the dispatcher lock
         Event resumeGate;         // signalled when the thread may run
 
@@ -110,6 +114,8 @@ namespace
             // The title may have set its priority while it was suspended.
             hostHandle = platform::ThreadHandle();
             if (const int32_t asked = priority.load()) platform::GuestThreadPriority(asked, 0);
+            if (film.load()) platform::FilmThreadPriority(0);
+            t_self = this;
 
             // ExCreateThread's fourth argument is XAPI's thread-startup shim, and the
             // kernel enters that rather than the routine: it installs the per-thread state
@@ -142,12 +148,53 @@ namespace
             fn(ctx, guest::Base());
             LOGK("thread %u returned", threadId);
             crash::UnregisterThread();
+            t_self = nullptr;
+            Forget(threadId);
             Exit();
         }
+        static thread_local GuestThread* t_self;
+        static void Forget(uint32_t id);
     };
+    thread_local GuestThread* GuestThread::t_self = nullptr;
+
+    // The title's threads by id, for the names it gives them by id.
+    std::mutex g_byIdLock;
+    std::unordered_map<uint32_t, std::weak_ptr<GuestThread>> g_byId;
+
+    void GuestThread::Forget(uint32_t id)
+    {
+        std::lock_guard held(g_byIdLock);
+        g_byId.erase(id);
+    }
+
+    // MW2_BINK_PRIORITY=1: Bink's film threads that carry the sound and read
+    // the file, by the names the title gives them.
+    bool FilmThread(const char* name)
+    {
+        return std::strcmp(name, "Bink Snd") == 0 || std::strcmp(name, "Bink IO") == 0;
+    }
 }
 
 uint32_t kernel::NewThreadId() { return g_nextThreadId++; }
+
+// The thread named by the id the title gives it (0 or -1: the caller). With
+// MW2_BINK_PRIORITY=1, a film's sound and file threads take the film's
+// priority (platform::FilmThreadPriority) and keep it.
+void kernel::ThreadNamed(uint32_t threadId, const char* name)
+{
+    static const bool films = env::Flag("MW2_BINK_PRIORITY");
+    if (!films || !name || !FilmThread(name)) return;
+    if (threadId == 0 || threadId == 0xFFFFFFFFu) threadId = GuestThread::t_self ? GuestThread::t_self->threadId : 0;
+    std::shared_ptr<GuestThread> t;
+    {
+        std::lock_guard held(g_byIdLock);
+        if (auto found = g_byId.find(threadId); found != g_byId.end()) t = found->second.lock();
+    }
+    if (!t || t->film.exchange(true)) return;
+    // Suspended, it takes the priority as it starts (Body); running, now.
+    if (const uintptr_t handle = t->hostHandle.load()) platform::FilmThreadPriority(handle);
+    LOGI("thread %u \"%s\" runs at the film's priority, whatever it asks (MW2_BINK_PRIORITY=1)", t->threadId, name);
+}
 
 PPC_FUNC(__imp__ExCreateThread)
 {
@@ -196,6 +243,10 @@ PPC_FUNC(__imp__ExCreateThread)
     constexpr uint8_t kThreadObject = 6;
     AttachHeader(t, *GuestPtr<be32>(t->pcr + kCurrentThreadOffset), kThreadObject);
 
+    {
+        std::lock_guard held(g_byIdLock);
+        g_byId[t->threadId] = t;
+    }
     GuestThread::Launch(t);
     constexpr uint32_t kCreateSuspended = 1;
     if (!(creationFlags & kCreateSuspended)) t->resumeGate.Set();
@@ -282,7 +333,12 @@ PPC_FUNC(__imp__KeSetBasePriorityThread)
         before = t->priority.exchange(increment);
         id = t->threadId;
         routine = t->startAddress;
-        if (const uintptr_t handle = t->hostHandle.load()) platform::GuestThreadPriority(increment, handle);
+        if (const uintptr_t handle = t->hostHandle.load())
+        {
+            // A film's sound or file thread keeps the film's priority.
+            if (t->film.load()) platform::FilmThreadPriority(handle);
+            else platform::GuestThreadPriority(increment, handle);
+        }
     }
     else if (object == *GuestPtr<be32>(ctx.r13.u32 + kCurrentThreadOffset))
     {

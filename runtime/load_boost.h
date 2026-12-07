@@ -179,6 +179,13 @@ namespace loadboost
     // With a tick of 100 ms at most, the give-back is within a second of the
     // last of it.
     inline constexpr int64_t kQuietMs = 500;
+    // The start-up's end at the title's first menu waits this long instead: a
+    // menu passed through on the way to a level (the console's own `devmap`,
+    // a Continue pressed at once) is no end, and the start-up's raise runs on
+    // into the level's load rather than being given back moments before it.
+    // On the console the level opened 0.6 to 2.4 s after the menu in four
+    // launches, and in one the give-back came 70 ms before it.
+    inline constexpr int64_t kMenuQuietMs = 3000;
     // A start-up that finds no menu, a load that finds no play, a movie that
     // does not end: held this long at most, then the console's own, until what
     // began it is over and something else begins.
@@ -317,7 +324,13 @@ namespace loadboost
             if (s.menuMovies != menus_)
             {
                 menus_ = s.menuMovies;
-                if (start_) { start_ = false; ended_ = Ended::MenuUp; }
+                if (start_)
+                {
+                    start_ = false;
+                    ended_ = Ended::MenuUp;
+                    // The start-up's raise ends at the menu: kMenuQuietMs.
+                    menuQuiet_ = held_;
+                }
             }
             if (loading_ && !s.playing) sawNoPlay_ = true;
             if (s.playing)
@@ -349,11 +362,14 @@ namespace loadboost
             if (wanted)
             {
                 quietFrom_ = -1;
+                menuQuiet_ = false;
                 return decision;
             }
             if (quietFrom_ < 0) quietFrom_ = s.now;
-            if (s.now - quietFrom_ < kQuietMs || s.now - raisedAt_ < kMinHoldMs) return decision;
+            const int64_t quiet = menuQuiet_ && s.inFocus ? kMenuQuietMs : kQuietMs;
+            if (s.now - quietFrom_ < quiet || s.now - raisedAt_ < kMinHoldMs) return decision;
             held_ = false;
+            menuQuiet_ = false;
             decision.change = Change::GiveBack;
             decision.ended = reason != Reason::None && !s.inFocus ? Ended::OutOfFocus : ended_;
             decision.heldMs = s.now - raisedAt_;
@@ -380,9 +396,67 @@ namespace loadboost
         int64_t movieAt_ = -1, overAt_ = -1;
         bool cutsceneNow_ = false, cutsceneIgnored_ = false;
         int64_t cutsceneAt_ = -1;
-        bool held_ = false, refused_ = false;
+        bool held_ = false, refused_ = false, menuQuiet_ = false;
         int64_t raisedAt_ = 0, quietFrom_ = -1;
         Ended ended_ = Ended::PlayBegan;
+    };
+}
+
+namespace loadboost
+{
+    // ---- whose CPU override Horizon-OC's hoc-clk shows ----------------------
+    //
+    // system_switch.cpp asks hoc-clk for the overrides it holds before every
+    // raise: a CPU override there is the player's (his overlay's slider), and
+    // the boost leaves it. But hoc-clk takes an override at its next tick (300
+    // ms by default) and answers the one it had until then, so read right
+    // after the boost gave the CPU back, it still shows the boost's own rate.
+    // On the console the boost gave back, the level's load began, and 70 ms
+    // after the give-back it read its own 1785 MHz as the player's and left
+    // the whole load at the console's own clocks (37.4 s instead of 26.9).
+    //
+    // So the player's setting is the one hoc-clk showed before the boost
+    // raised anything, or one he has set since: a value other than the boost's
+    // own, or any value once hoc-clk has been seen without the boost's rate
+    // after its give-back. The boost's own rate shown while its give-back has
+    // not landed is the boost's, and the player's is still what it was.
+    class PlayersCpu
+    {
+    public:
+        // hoc-clk's CPU override, read before a raise: the override that is the
+        // player's (0: none, and the boost may raise).
+        uint32_t Before(uint32_t shown)
+        {
+            if (!read_)
+            {
+                read_ = true;
+                player_ = shown;
+            }
+            else if (!Leftover(shown)) player_ = shown;
+            return player_;
+        }
+        // What Before would take for the boost's own leftover, for the log.
+        bool Leftover(uint32_t shown) const { return pending_ && own_ && shown == own_; }
+        // The boost asked hoc-clk for its rate, or for the player's back.
+        void Raised(uint32_t own)
+        {
+            own_ = own;
+            pending_ = false;
+        }
+        void GaveBack() { pending_ = own_ != 0; }
+        // hoc-clk's CPU override read at another moment (every two seconds
+        // while a give-back is pending): once it no longer shows the boost's
+        // rate, the give-back has landed.
+        void Seen(uint32_t shown)
+        {
+            if (pending_ && shown != own_) pending_ = false;
+        }
+        bool Pending() const { return pending_; }
+        uint32_t Player() const { return player_; }
+
+    private:
+        bool read_ = false, pending_ = false;
+        uint32_t player_ = 0, own_ = 0;
     };
 }
 

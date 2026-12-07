@@ -97,9 +97,32 @@ namespace
         uint32_t raises = 0;
         std::vector<Change_> changes;
 
+        // Horizon-OC's hoc-clk, with `hoc` on (system_switch.cpp's path there):
+        // the CPU override asked of it, by the boost or by the player's
+        // overlay, and the one its answer shows -- the asked one only from its
+        // next tick, every hocTickMs at hocPhaseMs. The CPU runs at the shown
+        // one (the console's own with none).
+        bool hoc = false;
+        uint32_t hocAsked = 0, hocShown = 0, hocBefore = 0;
+        int64_t hocTickMs = 300, hocPhaseMs = 0, nextLook = 0;
+        loadboost::PlayersCpu players;
+
+        void HocTick(int64_t now)
+        {
+            if ((now - hocPhaseMs) % hocTickMs) return;
+            hocShown = hocAsked;
+            console.rate[0] = hocShown ? hocShown : 1020000000u;
+        }
+
         void Tick(int64_t now)
         {
             if (!enabled) return;
+            // KeepClocks's look every two seconds while a give-back is pending.
+            if (hoc && now >= nextLook)
+            {
+                nextLook = now + 2000;
+                if (players.Pending()) players.Seen(hocShown);
+            }
             loadboost::Signals s;
             s.now = now;
             s.inFocus = inFocus;
@@ -112,19 +135,35 @@ namespace
             if (d.change == Change::Raise)
             {
                 attempts++;
-                if (refuse)
+                // BoostRaise: what hoc-clk shows, judged by whose it is.
+                if (refuse || (hoc && players.Before(hocShown)))
                 {
                     machine.Refused();
                     return;
                 }
-                console.Set(loadboost::kModule, loadboost::RateHz());
+                if (hoc)
+                {
+                    hocBefore = players.Player();
+                    hocAsked = loadboost::RateHz();
+                    players.Raised(hocAsked);
+                    nextLook = now + 2000;
+                }
+                else console.Set(loadboost::kModule, loadboost::RateHz());
                 held = true;
                 raises++;
                 changes.push_back({ now, true, loadboost::RaisedFor(d.reason) });
             }
             else if (d.change == Change::GiveBack)
             {
-                console.Set(loadboost::kModule, 1020000000u);
+                // PutClocksBack: hoc-clk's override back to the one before the
+                // raise where it is still the boost's (clock_choice.h's UndoHoc).
+                if (hoc)
+                {
+                    if (hocShown == loadboost::RateHz()) hocAsked = hocBefore;
+                    players.GaveBack();
+                    nextLook = now + 2000;
+                }
+                else console.Set(loadboost::kModule, 1020000000u);
                 held = false;
                 changes.push_back({ now, false, loadboost::GivenBackFor(d.ended) });
             }
@@ -173,6 +212,7 @@ namespace
                     run.world.Frame(now, true);
                     nextFrame = now + 17;
                 }
+                if (run.hoc) run.HocTick(now);
                 if (now % tickMs == 0) run.Tick(now);
                 now++;
             }
@@ -242,8 +282,12 @@ namespace
         run.MovieOpens(Kind::Silent);
         clock.To(38.3);
         Check(run.held, name + "not given back before the quiet is over");
-        clock.To(38.9);
-        Check(!run.held && run.console.CpuOwn(), name + "given back once the menu is up: " + Said(run));
+        // The first menu is held on three seconds (kMenuQuietMs): a level that
+        // follows it at once is loaded at the start-up's raise.
+        clock.To(40.8);
+        Check(run.held, name + "held on at the first menu, for a level that may follow");
+        clock.To(41.0);
+        Check(!run.held && run.console.CpuOwn(), name + "given back once the menu has been up three seconds: " + Said(run));
 
         // 47.574 s: the title asks for "seoul_load.bik": the level's loading
         // screen and its movie (3269 frames, sound).
@@ -319,7 +363,7 @@ namespace
         if (run.changes.size() == 8)
         {
             Check(At(run.changes[0], 0.0, 0.05, true, "the start-up"), name + "first: the start-up: " + Said(run));
-            Check(At(run.changes[1], 38.4, 0.2, false, "the menu is up"), name + "second: the menu: " + Said(run));
+            Check(At(run.changes[1], 40.9, 0.2, false, "the menu is up"), name + "second: the menu: " + Said(run));
             Check(At(run.changes[2], 47.574, 0.2, true, "the loading screen"), name + "third: the loading screen: " + Said(run));
             Check(At(run.changes[3], 66.1, 0.4, false, "the movie ended"), name + "fourth: the title card ended: " + Said(run));
             Check(At(run.changes[4], 70.0, 0.2, true, "an in-engine cutscene"), name + "fifth: an in-engine cutscene: " + Said(run));
@@ -505,6 +549,107 @@ namespace
         run.MovieOpens(Kind::Sound);
         clock.To(102.0);
         Check(run.held && run.console.rate[0] == 1785000000u, "the override gone: the next movie raises it");
+    }
+
+    void ALevelRightAfterTheMenu()
+    {
+        // The console's launch la_c2 (7 Dec): the menu's loop opened at 57.531
+        // s and `devmap seoul` opened the level at 58.094. The start-up's raise
+        // was given back 70 ms before the level, and the load's was refused.
+        // Now the start-up's raise runs on into the load, and is given back
+        // when play begins.
+        Run run;
+        run.hoc = true;
+        Clock clock(run, 16);
+        clock.To(57.530);
+        run.MovieOpens(Kind::Silent);
+        clock.To(58.093);
+        run.LevelLoads();
+        run.MovieOpens(Kind::Sound);
+        clock.To(84.0);
+        Check(run.held && run.changes.size() == 1 && run.console.rate[0] == 1785000000u,
+              "a level 0.56 s after the menu: the start-up's raise held on into the load: " + Said(run));
+        run.MovieCloses(Kind::Sound);
+        clock.WorldOn(true);
+        clock.To(88.0);
+        Check(!run.held && run.changes.size() == 2 && run.changes.back().why == "play began",
+              "a level 0.56 s after the menu: given back when play began: " + Said(run));
+        clock.To(89.0);
+        Check(run.hocShown == 0 && run.console.CpuOwn(), "a level 0.56 s after the menu: hoc-clk holds no override after");
+    }
+
+    void TheBoostsOwnRateIsNotThePlayers()
+    {
+        // The give-back is asked of hoc-clk, and a raise 64 ms later reads
+        // hoc-clk's answer before its next tick: the boost's own 1785 MHz.
+        // That is not the player's, and the load is raised; what is given
+        // back after is the player's none, not that leftover.
+        {
+            Run run;
+            run.hoc = true;
+            run.hocPhaseMs = 50;            // hoc-clk's ticks at ...350, ...650, ...950 ms
+            Clock clock(run, 16);
+            clock.To(57.530);
+            run.MovieOpens(Kind::Silent);  // the menu; the give-back 3 s on, at 60.544
+            clock.To(60.6);
+            Check(!run.held && run.changes.size() == 2 && run.hocAsked == 0 && run.hocShown == 1785000000u,
+                  "a level 3.07 s after the menu: given back, hoc-clk still shows the boost's rate: " + Said(run));
+            run.LevelLoads();               // raised at 60.608, 64 ms after the give-back
+            run.MovieOpens(Kind::Sound);
+            clock.To(60.62);
+            Check(run.held && run.raises == 2 && run.changes.back().why == "the loading screen" &&
+                      run.changes.back().ms - run.changes[1].ms < 100,
+                  "a level 3.07 s after the menu: the boost's own leftover is not the player's, the load is raised: " +
+                      Said(run));
+            clock.To(84.0);
+            run.MovieCloses(Kind::Sound);
+            clock.WorldOn(true);
+            clock.To(88.0);
+            Check(!run.held && run.hocAsked == 0 && run.hocShown == 0 && run.console.CpuOwn(),
+                  "a level 3.07 s after the menu: the player's none put back at play, not the leftover: " + Said(run));
+        }
+        // The player's own override, set in his overlay: before the game, it is
+        // never raised over; set while the boost holds the CPU, it stays his at
+        // the give-back and the next raise is refused; set after a give-back
+        // has landed, at the boost's very rate, it is his too.
+        {
+            Run run;
+            run.hoc = true;
+            run.hocAsked = run.hocShown = 1428000000u;
+            Clock clock(run, 16);
+            clock.To(30.0);
+            Check(!run.held && run.raises == 0 && run.hocShown == 1428000000u,
+                  "his override before the game: nothing raised over it: " + Said(run));
+        }
+        {
+            Run run;
+            run.hoc = true;
+            Clock clock(run, 16);
+            clock.To(10.0);
+            run.hocAsked = 1428000000u;     // his slider, during the start-up's raise
+            run.MovieOpens(Kind::Silent);
+            clock.To(20.0);
+            Check(!run.held && run.hocShown == 1428000000u, "his override during a raise: left at the give-back: " + Said(run));
+            run.LevelLoads();
+            clock.To(30.0);
+            Check(!run.held && run.raises == 1 && run.hocShown == 1428000000u,
+                  "his override during a raise: the next raise is refused: " + Said(run));
+        }
+        {
+            Run run;
+            run.hoc = true;
+            Clock clock(run, 16);
+            clock.To(10.0);
+            run.MovieOpens(Kind::Silent);
+            clock.To(20.0);
+            Check(!run.held && run.hocShown == 0 && !run.players.Pending(), "the give-back landed and was seen: " + Said(run));
+            run.hocAsked = 1785000000u;     // his slider, at the boost's very rate
+            clock.To(21.0);
+            run.LevelLoads();
+            clock.To(30.0);
+            Check(!run.held && run.raises == 1,
+                  "his override at the boost's rate, after a give-back that landed: his: " + Said(run));
+        }
     }
 
     void TheLimits()
@@ -995,6 +1140,8 @@ int main()
     WhatAMovieIs();
     PlayAsTheRendererCountsIt();
     AnInEngineCutscene();
+    ALevelRightAfterTheMenu();
+    TheBoostsOwnRateIsNotThePlayers();
     std::printf("load boost: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

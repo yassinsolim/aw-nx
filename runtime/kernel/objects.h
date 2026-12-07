@@ -29,9 +29,11 @@
 // there kept guest threads blocked a fifth to nearly half of their time.
 namespace kernel
 {
-    // The pseudo-handles the kernel defines for "the caller".
-    inline constexpr uint32_t kCurrentThreadHandle  = 0xFFFFFFFFu;
-    inline constexpr uint32_t kCurrentProcessHandle = 0xFFFFFFFEu;
+    // The pseudo-handles the kernel defines for "the caller": NT's
+    // NtCurrentProcess() is -1 and NtCurrentThread() -2, the title's
+    // GetCurrentThread().
+    inline constexpr uint32_t kCurrentProcessHandle = 0xFFFFFFFFu;
+    inline constexpr uint32_t kCurrentThreadHandle  = 0xFFFFFFFEu;
 
     struct Object
     {

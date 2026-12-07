@@ -76,6 +76,7 @@ void platform::LowerThreadPriority() { SetThreadPriority(GetCurrentThread(), THR
 void platform::IdleThreadPriority() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE); }
 void platform::GuestThreadPriority() {}
 void platform::GuestThreadPriority(int, uintptr_t) {}
+void platform::FilmThreadPriority(uintptr_t) {}
 uintptr_t platform::ThreadHandle() { return 0; }
 
 // Only Android pins threads (below): a desktop scheduler places them better
@@ -233,6 +234,7 @@ void platform::IdleThreadPriority()
 
 void platform::GuestThreadPriority() {}
 void platform::GuestThreadPriority(int, uintptr_t) {}
+void platform::FilmThreadPriority(uintptr_t) {}
 uintptr_t platform::ThreadHandle() { return 0; }
 
 #if defined(__ANDROID__)

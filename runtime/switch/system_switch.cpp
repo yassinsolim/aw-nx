@@ -210,6 +210,11 @@ namespace
     bool g_boost = false;
     std::atomic<bool> g_clocksEnding{ false };
     bool g_boostHocTried = false, g_boostHeld = false, g_boostDenied = false;
+    // hoc-clk's CPU override as the player set it, remembered from before the
+    // boost raised anything (load_boost.h's PlayersCpu): what hoc-clk shows
+    // right after a give-back is still the boost's own rate.
+    loadboost::PlayersCpu g_boostPlayer;
+    u64 g_boostGaveAt = 0;   // armGetSystemTick of the last give-back asked of hoc-clk
 
     bool BoostRaise(const char* why, uint32_t number)
     {
@@ -227,7 +232,7 @@ namespace
         if (g_hocOpen)
         {
             // What hoc-clk holds now is what it gets back; a CPU override that
-            // is there is the player's (his overlay's slider), and stays.
+            // is the player's (his overlay's slider) stays.
             u32 held[clocks::kModules]{};
             if (!ReadHocOverrides(held))
             {
@@ -238,15 +243,22 @@ namespace
                 g_boost = false;
                 return false;
             }
-            if (held[clocks::kCpu])
+            const u32 shown = held[clocks::kCpu];
+            const bool leftover = g_boostPlayer.Leftover(shown);
+            const u32 player = g_boostPlayer.Before(shown);
+            if (player)
             {
                 if (!g_boostDenied)
                     LOGI("clocks: hoc-clk holds a CPU override of %.1f MHz, the player's: the load boost leaves it",
-                         held[clocks::kCpu] / 1e6);
+                         player / 1e6);
                 g_boostDenied = true;
                 return false;
             }
+            if (leftover)
+                LOGI("clocks: hoc-clk still shows the load boost's own %.1f MHz, given back %.0f ms ago: not the"
+                     " player's, who holds none", shown / 1e6, armTicksToNs(armGetSystemTick() - g_boostGaveAt) / 1e6);
             std::copy(std::begin(held), std::end(held), g_hocBefore);
+            g_hocBefore[clocks::kCpu] = player;
         }
         u32 before = 0;
         clkrstGetClockRate(&cpu.session, &before);
@@ -258,7 +270,11 @@ namespace
         // leaves the next this to give back.
         g_clocksSet.store(true);
         WriteLeft(Holding());
-        if (g_hocOpen) HocOverride(cpu, cpu.held.wanted);
+        if (g_hocOpen)
+        {
+            HocOverride(cpu, cpu.held.wanted);
+            g_boostPlayer.Raised(cpu.held.wanted);
+        }
         else
         {
             u32 landed = 0;
@@ -286,6 +302,11 @@ namespace
         g_boostHeld = false;
         Clock& cpu = g_clocks[clocks::kCpu];
         const bool gave = PutClocksBack();
+        if (g_hocOpen)
+        {
+            g_boostPlayer.GaveBack();
+            g_boostGaveAt = armGetSystemTick();
+        }
         cpu.held = clocks::Held{};
         cpu.seen = cpu.before;
         g_clockCheck = armGetSystemTick();
@@ -403,6 +424,14 @@ namespace
         if (g_boost) loadboost::Poll();
         if (now - g_clockCheck < armNsToTicks(2000000000ull)) return;
         g_clockCheck = now;
+        // The load boost's give-back has landed once hoc-clk no longer shows
+        // its rate (load_boost.h's PlayersCpu): from then on a CPU override is
+        // the player's again, whatever it is.
+        if (g_hocOpen && g_boostPlayer.Pending())
+        {
+            u32 overrides[clocks::kModules]{};
+            if (ReadHocOverrides(overrides)) g_boostPlayer.Seen(overrides[clocks::kCpu]);
+        }
         const bool holding = g_clocksSet.load() && !g_hocOpen;
         bool moved = false;
         for (Clock& clock : g_clocks)

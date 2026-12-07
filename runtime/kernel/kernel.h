@@ -48,6 +48,10 @@ namespace kernel
     // A fresh id from the same sequence guest threads draw on, for a host
     // thread that runs guest code (the audio worker).
     uint32_t NewThreadId();
+    // The title named one of its threads (RtlRaiseException's "name this
+    // thread"; 0 or -1: the caller). A film's sound and file threads take the
+    // film's priority there with MW2_BINK_PRIORITY=1 (threads.cpp).
+    void ThreadNamed(uint32_t threadId, const char* name);
 
     // The kernel publishes a small block of clock values the title reads directly
     // rather than through a call. It arrives as a data import, which nothing
