@@ -62,6 +62,8 @@ void vk::textures::SetBudget(uint64_t) {}
 vk::textures::Memory vk::textures::MemoryHeld() { return {}; }
 void vk::textures::MemoryWritten(uint32_t, uint32_t) {}
 uint64_t vk::textures::Epoch() { return 0; }
+void vk::textures::DestroyAside(bool) {}
+void vk::textures::TrustWatch(bool) {}
 void vk::textures::BeginUploads(uint32_t) {}
 #else
 
@@ -346,6 +348,7 @@ namespace
 
         uint64_t frame = 0;
         uint64_t refreshed = 0, resigned = 0, invalidatedByWrites = 0;
+        uint64_t trustedWrites = 0;                   // MW2_TEXTURE_TRUST_WATCH: changes not signed for
         uint64_t signNanos = 0;                       // spent signing, all textures
         uint64_t unchangedByWatch = 0;   // checks the write watch answered without signing
 
@@ -1568,6 +1571,9 @@ namespace
     // The threads that read textures again at a segment's end, joined before
     // the device goes (PrepareAll).
     void StopReaders();
+    // The thread that destroys let-go images (MW2_TEXTURE_DESTROYER), joined
+    // once what it was given is gone, before the rest is destroyed.
+    void StopDestroyer();
 
     // The one set every draw samples through (bindings.h).
     bool MakeBindlessSet()
@@ -1709,6 +1715,7 @@ void vk::textures::Shutdown()
     if (!g.device) return;
     StopReaders();
     vkDeviceWaitIdle(g.device);
+    StopDestroyer();
     for (State::Doomed& doomed : g.doomed) DestroyImage(doomed.image);
     g.doomed.clear();
     g.doomedBytes = 0;
@@ -1900,6 +1907,29 @@ namespace
         }
         if (blocks * 4 > size_t(image.width) * image.height * slices) return {};
         return boxes;
+    }
+
+    // MW2_TEXTURE_TRUST_WATCH (vk::textures::TrustWatch): a texture read in
+    // the pages written is taken to have changed when the watch says pages of
+    // it were written, rather than signed whole to find out. The lighting
+    // volume the title rewrites a few pages of every frame is 2 MB, and its
+    // signings -- at the frame's first bind and again at a segment's end
+    // when written in between, 95% of them finding it changed -- were 1.5 ms
+    // of each frame of the ring consumer at Induction's street. What is lost
+    // is only the case of pages written back as they were, staged again.
+    struct Trust
+    {
+        bool on = false, read = false;
+    } trust;
+
+    bool WrittenIsChanged(const Image& image)
+    {
+        if (!trust.read)
+        {
+            trust.read = true;
+            trust.on = env::Flag("MW2_TEXTURE_TRUST_WATCH");
+        }
+        return trust.on && image.partsKnown && !image.writtenPages.empty() && ReadInParts(image);
     }
 
     bool Unchanged(const Image& image)
@@ -2460,12 +2490,16 @@ namespace
         // Watched, and written since: due now, whatever the schedule says.
         if (!image->watchStamp && g.frame - image->checkedFrame < image->signPeriod) return;
         image->checkedFrame = g.frame;
-        g.resigned++;
         stutters::Timed timed(stutters::kRefreshedTextures);
         report::Timed spent(report::kTextures);
 
         image->watchStamp = TrackImage(*image);
-        const uint64_t now = SignImage(*image, true);
+        // A token for "changed" where the watch is trusted: what the image
+        // holds is never it.
+        const bool trusted = WrittenIsChanged(*image);
+        if (trusted) g.trustedWrites++;
+        else g.resigned++;
+        const uint64_t now = trusted ? image->signature + 1 : SignImage(*image, true);
         if (now == image->signature)
         {
             // An image that came up empty is checked every frame until it holds a
@@ -2653,8 +2687,130 @@ namespace
         return retires;
     }
 
+    // MW2_TEXTURE_DESTROYER (vk::textures::DestroyAside): a lingering image,
+    // once it is due, is destroyed on a thread of its own. Its destruction is
+    // the driver's calls into the system, 1.3 to 1.9 ms each on the Switch,
+    // and on the ring consumer it was a millisecond of each frame at
+    // Induction's street, where the title streams a texture or two a frame
+    // into memory it has used before. The thread makes only the driver's two
+    // calls (vkDestroyImageView, vkDestroyImage), on handles nothing else
+    // holds any more; the image's range goes back to its block on the
+    // consumer once the thread says the image is gone (FreeGone), because a
+    // block that empties goes back to the driver and must not while an image
+    // is still bound to it. Off, DestroyDoomed destroys them itself, as before.
+    struct Aside
+    {
+        VkImageView view = VK_NULL_HANDLE;
+        VkImage image = VK_NULL_HANDLE;
+        vk::imagememory::Range memory;
+        uint64_t tag = 0;   // NvkTag's word
+    };
+    struct Destroyer
+    {
+        std::mutex lock;
+        std::condition_variable work;
+        std::deque<Aside> queue;                       // to destroy, in order
+        std::vector<vk::imagememory::Range> gone;      // destroyed: theirs to free, on the consumer
+        std::thread thread;
+        bool stopping = false;
+        uint64_t handed = 0, nanoseconds = 0;          // under `lock`
+        bool on = false, read = false;                 // the consumer's
+    } destroyer;
+
+    bool DestroyingAside()
+    {
+        if (!destroyer.read)
+        {
+            destroyer.read = true;
+            if (env::Flag("MW2_TEXTURE_DESTROYER")) destroyer.on = true;
+        }
+        return destroyer.on;
+    }
+
+    void RunDestroyer(VkDevice device)
+    {
+        crash::RegisterThread("texture destroyer");
+        // Off the consumer's core, with the recorder and the readers: most
+        // of its time is a wait in the system's driver.
+        platform::SetThreadAffinity(platform::ThreadAffinityRole::PerformanceCore);
+        std::unique_lock lock(destroyer.lock);
+        for (;;)
+        {
+            destroyer.work.wait(lock, [] { return !destroyer.queue.empty() || destroyer.stopping; });
+            if (destroyer.queue.empty()) return;   // stopping, and everything given is gone
+            Aside aside = destroyer.queue.front();
+            destroyer.queue.pop_front();
+            lock.unlock();
+            const auto from = std::chrono::steady_clock::now();
+#if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
+            g_nvkTag.store(aside.tag, std::memory_order_relaxed);
+#endif
+            if (aside.view) vkDestroyImageView(device, aside.view, nullptr);
+            if (aside.image) vkDestroyImage(device, aside.image, nullptr);
+#if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
+            g_nvkTag.store(0, std::memory_order_relaxed);
+#endif
+            const uint64_t took = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - from).count());
+            lock.lock();
+            destroyer.nanoseconds += took;
+            destroyer.gone.push_back(aside.memory);
+        }
+    }
+
+    // The ranges of the images the thread has destroyed, back to their
+    // blocks. The consumer's, as every other use of the blocks.
+    void FreeGone()
+    {
+        std::vector<vk::imagememory::Range> gone;
+        {
+            std::lock_guard lock(destroyer.lock);
+            if (destroyer.gone.empty()) return;
+            gone.swap(destroyer.gone);
+        }
+        for (vk::imagememory::Range& range : gone) vk::imagememory::Free(g.device, range);
+    }
+
+    void HandOver(Image& image, uint64_t viewGone)
+    {
+        if (image.borrowed) { image = Image{}; return; }
+        Aside aside;
+        aside.view = image.view;
+        aside.image = image.image;
+        aside.memory = image.memory;
+#if defined(MW2_SWITCH) && !defined(MW2_SWITCH2)
+        const uint64_t unbound = std::min<uint64_t>(g.frame - image.lastBound, 0xFFFF);
+        aside.tag = uint64_t(1) << 60 | uint64_t(image.orphaned) << 56 | std::min<uint64_t>(viewGone, 0xFF) << 48 |
+                    unbound << 32 | uint64_t(image.width & 0xFFFF) << 16 | (image.height & 0xFFFF);
+#else
+        (void)viewGone;
+#endif
+        image = Image{};
+        std::lock_guard lock(destroyer.lock);
+        if (!destroyer.thread.joinable())
+            destroyer.thread = std::thread(RunDestroyer, g.device);
+        destroyer.queue.push_back(aside);
+        destroyer.handed++;
+        destroyer.work.notify_one();
+    }
+
+    // Everything handed over destroyed, and its memory freed: before the
+    // cache destroys the rest at its end.
+    void StopDestroyer()
+    {
+        {
+            std::lock_guard lock(destroyer.lock);
+            destroyer.stopping = true;
+        }
+        destroyer.work.notify_all();
+        if (destroyer.thread.joinable()) destroyer.thread.join();
+        destroyer.stopping = false;
+        FreeGone();
+    }
+
     void DestroyDoomed()
     {
+        FreeGone();
         // Views and ranges are bookkeeping, a few microseconds each: every
         // doomed image the GPU is done with goes on the frame it can. Then the
         // images, for as long as the queue asks and the frame allows
@@ -2704,7 +2860,8 @@ namespace
             if (!due && !(cut && g.lingeringBytes > kLingerBytes)) return false;
             if (!due) g.lingerCut++;
             g.lingeringBytes -= last.image.memory.size;
-            DestroyImage(last.image, g.frame - last.frame);
+            if (DestroyingAside()) HandOver(last.image, g.frame - last.frame);
+            else DestroyImage(last.image, g.frame - last.frame);
             queue.pop_front();
             g.lingerDestroyed++;
             return true;
@@ -3055,6 +3212,13 @@ void vk::textures::NewFrame()
                  (unsigned long long)memory.retiredInAll, (unsigned long long)memory.retired,
                  (unsigned long long)g.lingerDestroyed, g.lingerNanos / 1e6,
                  (unsigned long long)g.lingerCut);
+            {
+                std::lock_guard lock(destroyer.lock);
+                if (destroyer.handed)
+                    LOGI("textures: %llu of those handed to the destroyer's thread (MW2_TEXTURE_DESTROYER), which"
+                         " took %.1f ms over them; %zu still with it",
+                         (unsigned long long)destroyer.handed, destroyer.nanoseconds / 1e6, destroyer.queue.size());
+            }
             LOGI("textures: %llu uploads found no room, %llu binds sampled the stand-in while one waited, %llu made"
                  " again and %llu of those had, %zu waiting; the heap looked at %llu times in %.1f ms (%.2f ms the"
                  " longest; what is free in all asked %llu times), short at %llu (the least free %llu MB): %llu"
@@ -3417,6 +3581,14 @@ namespace
                 job.signFirst = !unchanged;
                 job.held = image.signature;
                 job.signature = image.dueSignature;
+                // Written since the bind, trusted to have changed: another
+                // token than the bind's, which counts it as a late read.
+                if (!unchanged && !job.boxes.empty() && WrittenIsChanged(image))
+                {
+                    job.signFirst = false;
+                    job.signature = image.signature + 2;
+                    g.trustedWrites++;
+                }
             },
             [](Reread& job) {
                 Image& image = *job.image;
@@ -3488,6 +3660,18 @@ namespace
 }
 
 uint64_t vk::textures::Epoch() { return g.epoch; }
+
+void vk::textures::DestroyAside(bool on)
+{
+    destroyer.read = true;
+    destroyer.on = on;
+}
+
+void vk::textures::TrustWatch(bool on)
+{
+    trust.read = true;
+    trust.on = on;
+}
 
 uint32_t vk::textures::Version(uint64_t id)
 {
@@ -3713,11 +3897,12 @@ void vk::textures::Report()
              " submitted on their own; %llu overflowed their slot's staging",
              (unsigned long long)g.uploadsBatched, (unsigned long long)g.uploadsAlone,
              (unsigned long long)g.stagingOverflows);
-    if (g.resigned)
+    if (g.resigned || g.trustedWrites)
         LOGI("textures: %llu signings (%.1f ms in all), %llu re-staged because the guest had"
-             " rewritten them, %llu signed early because the image pool copied onto them",
+             " rewritten them, %llu signed early because the image pool copied onto them; %llu"
+             " changes taken from the watch without a signing (MW2_TEXTURE_TRUST_WATCH)",
              (unsigned long long)g.resigned, g.signNanos / 1e6, (unsigned long long)g.refreshed,
-             (unsigned long long)g.invalidatedByWrites);
+             (unsigned long long)g.invalidatedByWrites, (unsigned long long)g.trustedWrites);
     if (g.unchangedByWatch)
         LOGI("textures: %llu checks answered by the write watch, nothing signed",
              (unsigned long long)g.unchangedByWatch);

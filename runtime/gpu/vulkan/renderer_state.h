@@ -672,6 +672,7 @@ namespace vk::renderer::detail
             uint32_t depthControl = 0;   // RB_DEPTHCONTROL: the depth and stencil tests
             bool depthTestsValid = false;
             VkBuffer indexBuffer = VK_NULL_HANDLE;
+            VkIndexType indexType = VK_INDEX_TYPE_UINT32;
             // Where the last draw's indices end in the index buffer, and the
             // draw table they are for: the next draw joins it in one
             // hardware draw when its own start there, for the same table,
@@ -893,6 +894,40 @@ namespace vk::renderer::detail
     void ReportViewCull();
     // MW2_PLAY_TURN: the cull on or off, as an arm of a turn has it.
     void ViewCullSet(bool on);
+    // MW2_PLAY_TURN's `big`: only draws of MW2_VIEW_CULL_BIG triangles or
+    // more (512) are asked, or again the setting's least.
+    void ViewCullBig(bool big);
+
+    // ---- MW2_INDEX_CACHE (renderer_indexcache.cpp) ----
+    // Where a draw's kept indices are: 16-bit ones in host byte order, with
+    // no entry of the draw table in them.
+    struct CachedIndices
+    {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        uint32_t first = 0;               // in indices, from the buffer's start
+        uint16_t lowest = 0, highest = 0; // the vertices they name
+    };
+    // Whether the draw's 16-bit indices at `address` (guest virtual) are
+    // kept, now or from an earlier frame of the slot; `out` says where.
+    bool IndicesKept(uint32_t address, uint32_t count, CachedIndices& out);
+    void StartIndexCache();
+    void StopIndexCache();
+    // The slot beginning a frame: its region emptied when it had filled.
+    void BeginIndexCache();
+    void ReportIndexCache();
+    // MW2_PLAY_TURN: on or off, as an arm of a turn has it.
+    void IndexCacheSet(bool on);
+
+    // ---- MW2_BALANCE (renderer_balance.cpp) ----
+    // Whether the windows of play are measured: MW2_BALANCE, or an arm of
+    // MW2_PLAY_TURN names `balance` (the kept indices' buffer is made then).
+    bool BalanceWanted();
+    // A `balance` arm's turn begins (its side's levers taken) or ends.
+    void BalanceTurn(bool on);
+    // A frame finished, on the consumer: a window of play measured, and the
+    // side changed when two in a row said the other holds the frames back.
+    void BalanceFrame(bool world);
+    void ReportBalance();
 
     // ---- MW2_LEAN_VS (renderer_draw.cpp) ----
     // A draw's vertex shader in the form made for what it is drawn with
@@ -910,7 +945,13 @@ namespace vk::renderer::detail
     // ---- MW2_PLAY_TURN (renderer_playturn.cpp) ----
     // The levers an arm of the turn can name.
     enum : uint32_t { kPlayCull = 1, kPlayTable = 2, kPlayDepth = 4, kPlayPost = 8,
-                      kPlayOutputs = 16, kPlayWindow = 32, kPlayNothing = 64 };
+                      kPlayOutputs = 16, kPlayWindow = 32, kPlayNothing = 64, kPlayNoMerge = 128,
+                      kPlayDestroy = 256, kPlayIndex = 512, kPlayBig = 1024, kPlayWide = 2048, kPlayTrust = 4096,
+                      kPlayBalance = 8192 };
+    // The `nomerge` arm: every draw a hardware draw of its own for as long as
+    // its turn lasts (MW2_NO_MERGE, for one comparison on one stretch of
+    // play). Set between frames, on the ring consumer.
+    inline bool g_playNoMerge = false;
     // Whether an arm of the turn names the lever, so that it is started
     // without its own key.
     bool PlayTurnWants(uint32_t lever);
@@ -1032,7 +1073,7 @@ namespace vk::renderer::detail
     inline bool MergingDraws()
     {
         static const bool on = !env::Flag("MW2_NO_MERGE");
-        return on;
+        return on && !g_playNoMerge;
     }
 
     // MW2_COUNT_PRIMITIVES=1: what the draws of the frames in play are made

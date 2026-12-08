@@ -20,6 +20,9 @@
 #elif !defined(MW2_SWITCH)
 #include <sys/mman.h>
 #endif
+#if defined(MW2_SWITCH) && defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #ifdef MW2_SWITCH
 // Horizon gives a process no way to change the protection of the views guest
@@ -95,6 +98,9 @@ namespace
 
     uint8_t* g_shadow = nullptr;
     std::atomic<bool> g_enabled{ false };
+    // MW2_WATCH_WIDE (gpu::watch::Wide): Unwritten asks sixteen pages at a
+    // time. The ring consumer's alone.
+    bool g_wide = false;
 
     std::atomic<uint64_t> g_faults{ 0 }, g_bulkWrites{ 0 };
     std::atomic<uint64_t> g_protects{ 0 }, g_protectNanoseconds{ 0 };
@@ -276,6 +282,7 @@ void gpu::watch::Start(uint8_t* shadow, uint32_t bytes)
         LOGI("gpu: guest memory watched by the guest's own stores");
         g_shadow = nullptr;
         g_enabled.store(true, std::memory_order_release);
+        g_wide = env::Flag("MW2_WATCH_WIDE");
     }
     else
         LOGI("gpu: no memory watch (MW2_WATCH=0); readers hash what they read");
@@ -504,11 +511,42 @@ uint64_t gpu::watch::TrackSteady(uint32_t physical, uint32_t bytes, uint64_t (*c
 
 uint64_t gpu::watch::Stamp() { return g_stamp; }
 
+void gpu::watch::Wide(bool on) { g_wide = on; }
+
 bool gpu::watch::Unwritten(uint32_t physical, uint32_t bytes, uint64_t since)
 {
     uint32_t first, last;
     if (!since || !Pages(physical, bytes, first, last)) return false;
-    for (uint32_t q = first; q <= last; q++)
+    uint32_t q = first;
+#if defined(MW2_SWITCH) && defined(__aarch64__)
+    // Sixteen pages at a time: each Watched, neither of its bytes in the
+    // dirty table cleared and armed no later than the stamp -- what StateOf
+    // and the stamp ask of a page. The first sixteen that are not all that
+    // are asked a page at a time below, which marks a written page Loose as
+    // StateOf does. A texture's 2 MB is 512 pages, and asked one by one a
+    // page's tables were 7% of the ring consumer's time at Induction's
+    // street, most of it textures asked again at a segment's end.
+    if (g_wide)
+    {
+        const uint8x16_t watched = vdupq_n_u8(kWatched);
+        const uint64x2_t stamp = vdupq_n_u64(since);
+        for (; q + 15 <= last; q += 16)
+        {
+            const uint8x16_t state = vld1q_u8(reinterpret_cast<const uint8_t*>(&g_state[q]));
+            // The states before the dirty bytes, as StateOf's acquire has it.
+            std::atomic_thread_fence(std::memory_order_acquire);
+            const uint8x16_t physicalBytes = vld1q_u8(mw2_dirty + kDirtyPhysical + q);
+            const uint8x16_t apertureBytes = vld1q_u8(mw2_dirty + kDirtyAperture + q);
+            uint8x16_t bad = vmvnq_u8(vceqq_u8(state, watched));
+            bad = vorrq_u8(bad, vceqzq_u8(physicalBytes));
+            bad = vorrq_u8(bad, vceqzq_u8(apertureBytes));
+            uint64x2_t late = vcgtq_u64(vld1q_u64(&g_armedAt[q]), stamp);
+            for (uint32_t k = 2; k < 16; k += 2) late = vorrq_u64(late, vcgtq_u64(vld1q_u64(&g_armedAt[q + k]), stamp));
+            if (vmaxvq_u8(bad) | vmaxvq_u32(vreinterpretq_u32_u64(late))) break;
+        }
+    }
+#endif
+    for (; q <= last; q++)
         if (StateOf(q) != kWatched || g_armedAt[q] > since)
             return false;
     return true;

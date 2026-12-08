@@ -397,6 +397,7 @@ namespace vk::renderer::detail
         VkFrontFace frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
         DepthTests depthTests{};
         VkBuffer indexBuffer = VK_NULL_HANDLE;
+        VkIndexType indexType = VK_INDEX_TYPE_UINT32;
         // The draw table: its start for a draw with indices, the draw's own
         // first entry for one without.
         uint32_t count = 0, firstIndex = 0, table = 0;
@@ -465,8 +466,9 @@ namespace vk::renderer::detail
                     vkCmdSetStencilReference(command, faces[i], state.Reference());
                 }
             }
-            // The whole arena, as 32-bit indices (EncodeIndices16).
-            if (set & kIndexBuffer) vkCmdBindIndexBuffer(command, indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+            // The whole arena, as 32-bit indices (EncodeIndices16), or the
+            // kept indices' buffer, as 16-bit ones (MW2_INDEX_CACHE).
+            if (set & kIndexBuffer) vkCmdBindIndexBuffer(command, indexBuffer, 0, indexType);
             if (set & kPixelConstants)
             {
                 static_assert(bindings::kPixelConstants < bindings::kVertexConstants);
@@ -932,12 +934,25 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
     DrawPlace place;
     uint32_t lowestVertex = 0;
     uint32_t highestVertex = call.indexCount ? call.indexCount - 1 : 0;
+    // The draw's indices as an earlier frame of the slot kept them
+    // (MW2_INDEX_CACHE): its own entry of the table, as a draw without
+    // indices has, and nothing written to the index stream.
+    CachedIndices kept{};
+    bool keptIndices = false;
     if (call.indexed)
     {
         if (!call.indexAddress || !call.indexCount) { Skip("indexed draw with no indices"); return; }
         Stopwatch indices(g.indexNanoseconds);
-        place = WriteIndices(call.indexAddress, call.indexCount, call.index32,
-                             lowestVertex, highestVertex);
+        keptIndices = !call.index32 && !g.drawRecord && IndicesKept(call.indexAddress, call.indexCount, kept);
+        if (keptIndices)
+        {
+            lowestVertex = kept.lowest;
+            highestVertex = kept.highest;
+            place = PlaceInTable(0, 0);
+        }
+        else
+            place = WriteIndices(call.indexAddress, call.indexCount, call.index32,
+                                 lowestVertex, highestVertex);
         if (place.refused == kArenaFull) { full = true; return; }
         if (place.refused) { Skip(place.refused); return; }
     }
@@ -1475,32 +1490,48 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         // indices start: a new binding every draw made the driver emit it
         // again every draw. The index stream's chunks are the arena
         // allocator's, whose alignment keeps every offset a whole number of
-        // indices.
-        if (bound.indexBuffer != g.arena)
+        // indices. Kept indices are in a buffer of their own.
+        const VkBuffer indexBuffer = keptIndices ? kept.buffer : g.arena;
+        const VkIndexType indexType = keptIndices ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+        if (bound.indexBuffer != indexBuffer || bound.indexType != indexType)
         {
             op.set |= DrawOp::kIndexBuffer;
-            op.indexBuffer = g.arena;
-            bound.indexBuffer = g.arena;
+            op.indexBuffer = indexBuffer;
+            op.indexType = indexType;
+            bound.indexBuffer = indexBuffer;
+            bound.indexType = indexType;
         }
         op.set |= DrawOp::kIndexed;
         op.count = rectangles ? rectangles * 6 : call.indexCount;
-        // The index buffer is the whole arena, so its offsets are whole-buffer ones.
-        op.firstIndex = (g.arenaBase + place.indices) / 4;
-        op.table = place.table;
-        // One hardware draw with the draw before (DrawOp): it changes no
-        // state, and its indices follow that draw's, for the same table. A
-        // draw skipped between the two after its indices were written left
-        // a gap, and a new command buffer has every state to set.
-        op.joins = MergingDraws() && !(op.set & ~uint32_t(DrawOp::kIndexed)) &&
-                   bound.runEnd == op.firstIndex && bound.runTable == op.table;
-        // Only a list of whole primitives can be run on from: a strip or a
-        // fan would go on into the next draw's vertices, and a list cut
-        // short would take its last corners from them.
-        const uint32_t corners = topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ? 3
-                               : topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST ? 2
-                               : topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ? 1 : 0;
-        bound.runEnd = corners && op.count % corners == 0 ? op.firstIndex + op.count : UINT32_MAX;
-        bound.runTable = op.table;
+        if (keptIndices)
+        {
+            // Its own entry is its base vertex, so it is a hardware draw
+            // of its own, and none runs on from it.
+            op.firstIndex = kept.first;
+            op.table = place.table + place.slot * TableWords();
+            op.joins = false;
+            bound.runEnd = UINT32_MAX;
+        }
+        else
+        {
+            // The index buffer is the whole arena, so its offsets are whole-buffer ones.
+            op.firstIndex = (g.arenaBase + place.indices) / 4;
+            op.table = place.table;
+            // One hardware draw with the draw before (DrawOp): it changes no
+            // state, and its indices follow that draw's, for the same table. A
+            // draw skipped between the two after its indices were written left
+            // a gap, and a new command buffer has every state to set.
+            op.joins = MergingDraws() && !(op.set & ~uint32_t(DrawOp::kIndexed)) &&
+                       bound.runEnd == op.firstIndex && bound.runTable == op.table;
+            // Only a list of whole primitives can be run on from: a strip or a
+            // fan would go on into the next draw's vertices, and a list cut
+            // short would take its last corners from them.
+            const uint32_t corners = topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST ? 3
+                                   : topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST ? 2
+                                   : topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ? 1 : 0;
+            bound.runEnd = corners && op.count % corners == 0 ? op.firstIndex + op.count : UINT32_MAX;
+            bound.runTable = op.table;
+        }
     }
     else
     {

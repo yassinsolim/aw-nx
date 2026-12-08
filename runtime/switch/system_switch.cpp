@@ -884,6 +884,26 @@ void horizon::ApplyDefaults()
     // close-up, a form's work waiting behind every fast link's (job_order.h).
     // 0 in .env turns it off.
     setenv("MW2_LEAN_VS", "1", 0);
+    // The renderer's own thread, which holds the frames back where the chip
+    // does not (at Nintendo's highest clocks, or the chip raised in the hand):
+    // measured on the console taking turns in one launch at the street and at
+    // Atlas's funeral, December 2026, each the renderer's time a frame.
+    // Let-go textures destroyed on a thread of their own
+    // (MW2_TEXTURE_DESTROYER, -0.7 ms at the street, where the title streams a
+    // texture or two a frame), a texture rewritten in a few pages taken as
+    // changed without signing all of it (MW2_TEXTURE_TRUST_WATCH, -1.0 ms at
+    // Atlas), the write watch asked sixteen pages at a time (MW2_WATCH_WIDE,
+    // -0.5 ms), and the cull's least and kept indices following whichever of
+    // the thread and the chip holds the frames back (MW2_BALANCE: -2.1 ms at
+    // Atlas, -1 to -1.5 at the street, on the thread's side). All of them,
+    // against none: the street 34.7 -> 28.5 ms and 27.7 -> 30.1 fps, Atlas
+    // 17.7 -> 13.9 ms and 49.8 -> 53.6 fps, the chip's time +0.1 ms, the same
+    // picture. At the console's own clocks the street is the chip's (40.8 ms
+    // of it against 33 of the thread), and the balance stayed on its side.
+    setenv("MW2_TEXTURE_DESTROYER", "1", 0);
+    setenv("MW2_TEXTURE_TRUST_WATCH", "1", 0);
+    setenv("MW2_WATCH_WIDE", "1", 0);
+    setenv("MW2_BALANCE", "1", 0);
 #endif
     LOGI("switch: pipeline cache %s, shader cache %s, async pipelines %s, post effects %s, no MSAA %s, no shadow %s,"
          " host-order vertices %s, adaptive %s, detail bias %s",

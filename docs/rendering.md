@@ -227,6 +227,22 @@ window (the worst 0.0074 of the bound), 375 of the 376 draws that are wholly
 beyond a plane left out, no box that leaves out a draw its vertices keep. The
 picture of the held frame is the same with it on and off.
 
+What the asking costs is the ring consumer's, and what it saves the chip's.
+On the Switch at Nintendo's highest clocks, at Induction's street (December
+2026, 1,190 draws a frame), it took 2.6 ms of the consumer's frame and saved
+0.2 ms of the chip's; asking only draws of 512 triangles or more
+(`MW2_VIEW_CULL_BIG`) took 1.5 ms less. In the hand at the console's own
+clocks the chip is what holds the street's frames back (40.8 ms of it against
+33 of the renderer's thread, 2,300 draws a frame), and there every triangle
+left out counts. So
+`MW2_BALANCE` (`renderer_balance.cpp`; on by default in the Switch's
+campaign) has the cull ask only the big draws, and draws keep their indices
+(`MW2_INDEX_CACHE`), while windows of play say the renderer's thread is the
+longer of the two by a fifth, and goes back to asking every draw when they
+say the chip is. Its windows are the adaptive scene's measures (the
+renderer's own time and the chip's busy time), so with `MW2_ADAPTIVE=0` and no
+report it has nothing to go by and stays on the chip's side.
+
 ## The frame arena
 
 Everything a draw reads that is not a texture is copied into one host-visible
@@ -317,8 +333,21 @@ are not copied into the arena at all.
   **one draw**, because the title rewrites dynamic geometry in place during a
   frame. Without the shadow of guest memory the copy is made in host byte
   order ([below](#vertex-data-in-host-byte-order)).
-- **Indices** are byte-swapped from big-endian for every draw, never cached,
-  and scanned for their range, ignoring the restart value.
+- **Indices** are byte-swapped from big-endian for every draw and scanned for
+  their range, ignoring the restart value -- unless they are kept
+  (`MW2_INDEX_CACHE`, `runtime/gpu/vulkan/renderer_indexcache.cpp`): a draw's
+  16-bit indices are then copied once, byte-swapped and still 16 bits, into a
+  buffer of their own with a region a frame slot, and drawn from there while
+  the write watch says the guest has not written them. Kept indices hold no
+  entry of the draw table, so such a draw names its own entry as its base
+  vertex, as a draw without indices does, and is a hardware draw of its own: at
+  Induction's street the index stream went from 3 MB a frame to 0.5 MB, the
+  ring consumer's time down by a millisecond and the chip's up by 0.2 ms at
+  its fastest clock. A copy is made at a buffer's second meeting in a slot; one
+  written twice in a row (the title's dynamic geometry) is left to the stream
+  for 16 frames, then 32, ... up to 512; a region that fills is emptied at the
+  slot's next frame. `MW2_BALANCE` turns it on while the renderer's thread is
+  what holds the frames back ([above](#a-draw-wholly-outside-the-view)).
 
 ### The shadow of guest memory
 

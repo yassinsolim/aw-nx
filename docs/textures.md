@@ -257,6 +257,13 @@ describes, uploading it the first time it is seen.
     Switch, where destroying one takes 1.3 to 1.9 ms: at 16 frames a second
     with 1,850 let go a minute 11,414 came to wait, and with that many alive
     in the driver the frame's texture work took twice as long.
+    `MW2_TEXTURE_DESTROYER=1` hands them to a thread of its own (`texture
+    destroyer`), which makes the driver's two calls for each; the range of its
+    block goes back on the ring consumer once the thread says the image is gone
+    (a block that empties goes back to the driver, which must not happen under
+    an image still bound to it). At Induction's street that was a millisecond
+    of each frame of the consumer: the title streams a texture or two a frame
+    into memory it used before. On by default in the Switch's campaign.
   Nothing here waits for the device.
 - **A let-go image's memory.** The image's entry in set 1 is the stand-in at
   once. Its view goes once the GPU has finished the frame it was let go in, and
@@ -310,6 +317,12 @@ base and chain (sampling misses small patch rewrites). An unchanged texture is
 signed at most once per frame, then every 2, 4, ... up to 16 frames. A texture
 that has ever changed, or that came up empty, is signed every frame. A watched
 texture whose pages were written is signed at once, whatever the schedule.
+With `MW2_TEXTURE_TRUST_WATCH=1` a watched texture read again in the pages
+written (one level of uncompressed texels, the lighting volume) is taken to
+have changed when pages of it were written, and is not signed: its 2 MB were
+signed at the frame's first bind and again at segment ends, 1.5 ms a frame of
+the ring consumer at Induction's street for a few pages written each frame.
+On by default in the Switch's campaign.
 
 **Ranges written by the runtime.** `vk::textures::MemoryWritten` marks any
 texture read from a range the runtime itself just wrote (the pool copy below)

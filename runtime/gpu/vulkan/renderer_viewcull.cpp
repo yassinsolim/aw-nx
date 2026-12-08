@@ -173,7 +173,7 @@ namespace vk::renderer::detail
             bool on = false, keep = true;       // now: the arm's
             bool everyPage = false;     // the watch a page a byte: every range is watched
             bool said = false;
-            uint32_t least = 128, leastSet = 128;
+            uint32_t least = 128, leastSet = 128, bigLeast = 512;
             uint32_t clocked = 0;
             uint32_t turn = 0, turned = 0, arm = 0;
             std::vector<const Arm*> arms;
@@ -545,6 +545,7 @@ namespace vk::renderer::detail
         s.chosen = env::Flag("MW2_VIEW_CULL") || (s.turn && !env::Text("MW2_VIEW_CULL")) || PlayTurnWants(kPlayCull);
         if (!s.chosen) return;
         s.leastSet = uint32_t(env::Number("MW2_VIEW_CULL_LEAST", 128));
+        s.bigLeast = uint32_t(env::Number("MW2_VIEW_CULL_BIG", 512));
         const bool keep = !env::Text("MW2_VIEW_CULL_KEEP") || env::Flag("MW2_VIEW_CULL_KEEP");
 #ifdef MW2_SWITCH
         s.everyPage = true;
@@ -654,6 +655,14 @@ namespace vk::renderer::detail
     {
         ViewCull& s = g_cull;
         if (s.chosen) s.on = on;
+    }
+
+    void ViewCullBig(bool big)
+    {
+        ViewCull& s = g_cull;
+        if (!s.chosen || s.arms.empty()) return;
+        const Arm& arm = *s.arms[s.arm];
+        s.least = big ? s.bigLeast : arm.least == UINT32_MAX ? s.leastSet : arm.least;
     }
 }
 

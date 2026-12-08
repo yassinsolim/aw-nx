@@ -159,5 +159,17 @@ namespace vk::textures
     };
     Memory MemoryHeld();
 
+    // MW2_TEXTURE_DESTROYER=1: a let-go image's destruction -- its view and
+    // its image, two of the driver's calls into the system, 1.3 to 1.9 ms on
+    // the Switch -- made on a thread of its own instead of the ring
+    // consumer's; its range of memory goes back on the consumer once the
+    // image is gone. MW2_PLAY_TURN's `destroy` arm sets it for its turns.
+    void DestroyAside(bool on);
+    // MW2_TEXTURE_TRUST_WATCH=1: a texture read in the pages written is taken
+    // to have changed when the watch says pages of it were written, and is not
+    // signed whole to find out. MW2_PLAY_TURN's `trust` arm sets it for its
+    // turns.
+    void TrustWatch(bool on);
+
     void Report();
 }
