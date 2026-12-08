@@ -173,7 +173,13 @@ The entries below are the detail behind these, newest first.
   fps, the SoC 44 against 43 °C. The rule (at most 8 °C over the control,
   never 70) holds at 921.6 MHz, the highest level, so that is the level.
   On the console the system suspends the game the moment the HOME menu is
-  up; the hold is given back before it lets it (the HOME entry above).
+  up; the hold is given back before it lets it (the HOME entry above). In
+  NxGhostHome's launch `gh_h1` (Induction's street, 8 Dec) the power line
+  before HOME had the GPU at 921.6 and the memory at 1600 MHz; `given back,
+  the game is not in front` and `behind the HOME menu: CPU 1020.0, GPU
+  307.2, memory 1331.2 MHz, read 303 ms after the give-back` were the last
+  lines before 20.4 s with none, then `in front again, 20.8 s after the HOME
+  menu` and `raised for performance mode` 1.2 s after that.
   (`runtime/load_boost.h`, `runtime/load_boost.cpp`,
   `runtime/switch/system_switch.cpp`, `switch/launcher/main.cpp`,
   `tests/load_boost_test.cpp`, `README.md`, `docs/switches.md`)
