@@ -1068,7 +1068,8 @@ void horizon::SetClocks()
     // The load boost (runtime/load_boost.h): only where the player left the
     // clocks to the console, and not told otherwise. The first raise is the
     // start-up's, now. The film boost runs beside it unless MW2_FILM_BOOST=0,
-    // and in the campaign the sharper cutscene unless MW2_CUTSCENE_SHARP=0.
+    // and in the campaign the sharper cutscene unless MW2_CUTSCENE_SHARP=0
+    // and performance mode if MW2_PERFORMANCE=1.
     const char* boost = std::getenv("MW2_LOAD_BOOST");
     if (!loadboost::Known(boost))
         LOGW("clocks: MW2_LOAD_BOOST=%s is not 0 or 1: the load boost stays on", boost);
@@ -1078,14 +1079,20 @@ void horizon::SetClocks()
     const char* sharpness = std::getenv("MW2_CUTSCENE_SHARP");
     if (!loadboost::Known(sharpness))
         LOGW("clocks: MW2_CUTSCENE_SHARP=%s is not 0 or 1: the sharper cutscene stays on", sharpness);
+    const char* performance = std::getenv("MW2_PERFORMANCE");
+    if (!loadboost::Known(performance))
+        LOGW("clocks: MW2_PERFORMANCE=%s is not 0 or 1: performance mode is on", performance);
     g_boost = loadboost::Enabled(g_choice, boost) && g_clocks[clocks::kCpu].open;
     const bool chipAndMemory = g_clocks[clocks::kGpu].open && g_clocks[clocks::kMemory].open;
     const bool filmBoost = g_boost && loadboost::FilmOn(film) && chipAndMemory;
 #if defined(AW_TITLE_MP)
-    // The multiplayer's programs have no word for an in-engine cutscene (load_boost.cpp).
-    const bool sharp = false;
+    // The multiplayer's programs have no word for an in-engine cutscene
+    // (load_boost.cpp), and performance mode was measured in the campaign
+    // alone.
+    const bool sharp = false, play = false;
 #else
     const bool sharp = g_boost && loadboost::SharpOn(sharpness) && chipAndMemory;
+    const bool play = g_boost && loadboost::PerformanceOn(performance) && chipAndMemory;
 #endif
     if (g_boost)
     {
@@ -1112,14 +1119,22 @@ void horizon::SetClocks()
             LOGI("clocks: no sharper cutscene (%s)", !loadboost::SharpOn(sharpness)
                                                          ? "MW2_CUTSCENE_SHARP=0"
                                                          : "the GPU's or the memory's clock cannot be reached");
+        if (play)
+            LOGI("clocks: performance mode is on: while the game is in play in the hand, the GPU goes to %.1f and the"
+                 " memory to %.1f MHz, and back to the console's own in a loading screen, after 3 s of a pause, at"
+                 " the HOME menu and docked (MW2_PERFORMANCE=0 turns it off)",
+                 loadboost::RateHz(clocks::kGpu) / 1e6, loadboost::RateHz(clocks::kMemory) / 1e6);
+        else if (loadboost::PerformanceOn(performance))
+            LOGI("clocks: no performance mode (the GPU's or the memory's clock cannot be reached)");
 #endif
-        loadboost::Begin(filmBoost, sharp);
+        loadboost::Begin(filmBoost, sharp, play);
         StartHomeWatch();
     }
     else
-        LOGI("clocks: no load boost (%s)", g_choice != clocks::Choice::Console ? "the clocks were chosen in MW2_CLOCKS"
-                                           : !loadboost::On(boost)               ? "MW2_LOAD_BOOST=0"
-                                                                                 : "the CPU's clock cannot be reached");
+        LOGI("clocks: no load boost%s (%s)", loadboost::PerformanceOn(performance) ? " and no performance mode" : "",
+             g_choice != clocks::Choice::Console ? "the clocks were chosen in MW2_CLOCKS"
+             : !loadboost::On(boost)               ? "MW2_LOAD_BOOST=0"
+                                                   : "the CPU's clock cannot be reached");
 #endif
 }
 

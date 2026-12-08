@@ -120,10 +120,10 @@ namespace
     // runtime knows is set here as the title and the renderer would set it,
     // and Tick is the presenter's pass. `film`: the film boost runs beside the
     // CPU's (MW2_FILM_BOOST); `sharp`: the sharper cutscene does
-    // (MW2_CUTSCENE_SHARP).
+    // (MW2_CUTSCENE_SHARP); `play`: performance mode does (MW2_PERFORMANCE).
     struct Run
     {
-        explicit Run(bool film = false, bool sharp = false) : machine(0, film, sharp) {}
+        explicit Run(bool film = false, bool sharp = false, bool play = false) : machine(0, film, sharp, play) {}
 
         Console console;
         loadboost::Machine machine;
@@ -1970,6 +1970,241 @@ namespace
                   "the cutscene ends: given back: " + FilmSaid(run));
         }
     }
+
+    void ThePerformanceModesSwitch()
+    {
+        Check(!loadboost::PerformanceOn(nullptr) && !loadboost::PerformanceOn("") && !loadboost::PerformanceOn("0"),
+              "MW2_PERFORMANCE unset, empty or 0: off");
+        Check(loadboost::PerformanceOn("1") && loadboost::PerformanceOn("yes"), "MW2_PERFORMANCE: 1 or anything else, on");
+        Check(std::string(loadboost::FilmRaisedFor(Reason::Play)) == "performance mode" &&
+                  std::string(loadboost::GivenBackFor(Ended::PlayStopped)) == "play stopped",
+              "the log's words for performance mode's raise and its give-back");
+        // Off (the default): play raises nothing, with the film boost and the
+        // sharper cutscene on.
+        {
+            Run run(true, true, false);
+            Clock clock(run, 16);
+            ToPlay(run, clock);
+            clock.To(300.0);
+            Check(run.filmAttempts == 0 && run.console.FilmOwn(), "performance mode off: nothing in play");
+        }
+        // The load boost off (MW2_LOAD_BOOST=0, or the player's MW2_CLOCKS): nothing.
+        {
+            Run run(false, false, true);
+            run.enabled = false;
+            Clock clock(run, 16);
+            ToPlay(run, clock);
+            clock.To(300.0);
+            Check(run.console.Sets() == 0 && run.filmChanges.empty(), "the load boost off: no performance mode");
+        }
+    }
+
+    void PerformanceModeInPlay(int64_t tickMs)
+    {
+        // In the hand: nothing at the menu or in the loading screen; the two
+        // clocks raised as play begins (thirty world frames), held through ten
+        // minutes of it, given back when the next loading screen stops the
+        // world, not raised through the load, raised again in the next play;
+        // the CPU's load boost as ever; the way out gives them back.
+        const std::string name = "performance mode, a pass every " + std::to_string(tickMs) + " ms: ";
+        const double tick = double(tickMs) / 1000.0;
+        Run run(false, false, true);
+        Clock clock(run, tickMs);
+        run.menuMovies++;
+        clock.To(40.0);
+        Check(run.filmChanges.empty() && run.console.FilmOwn(), name + "the menu: nothing");
+        run.LevelLoads();
+        clock.To(50.0);
+        Check(run.filmChanges.empty() && run.console.FilmOwn() && run.held, name + "the loading screen: the CPU alone");
+        clock.WorldOn(true);
+        clock.To(51.0);
+        Check(run.console.FilmRaised() && run.filmChanges.size() == 1 &&
+                  At(run.filmChanges[0], 50.49, tick + 0.01, true, "performance mode"),
+              name + "raised for performance mode as play begins: " + FilmSaid(run));
+        clock.To(52.5);
+        Check(run.console.FilmRaised() && run.console.CpuOwn() && !run.held,
+              name + "the CPU's own at play, the two clocks held: " + Said(run));
+        clock.To(650.0);
+        Check(run.console.FilmRaised() && run.filmChanges.size() == 1, name + "held through ten minutes of play");
+        clock.WorldOn(false);
+        run.LevelLoads();
+        clock.To(651.5);
+        Check(run.console.FilmOwn() && run.filmChanges.size() == 2 && run.filmChanges[1].why == "play stopped" &&
+                  run.filmChanges[1].ms - Ms(650.0) <= loadboost::kPlayGapMs + loadboost::kQuietMs + 2 * tickMs,
+              name + "the next loading screen: given back within a second, play stopped: " + FilmSaid(run));
+        clock.To(700.0);
+        Check(run.filmRaises == 1 && run.console.FilmOwn() && run.held, name + "not raised through the load; the CPU raised");
+        clock.WorldOn(true);
+        clock.To(701.0);
+        Check(run.filmRaises == 2 && run.console.FilmRaised(), name + "the next play: raised again: " + FilmSaid(run));
+        run.Exit();
+        Check(run.console.Own(), name + "the way out: the console's own");
+    }
+
+    void APauseInPerformanceMode()
+    {
+        // The pause menu (or a box that holds the level) over play: three
+        // seconds held, then given back, "the game is paused"; not raised while
+        // it lasts; raised again as it ends; a pause under three seconds is no
+        // give-back.
+        Run run(false, false, true);
+        Clock clock(run, 16);
+        ToPlay(run, clock);
+        run.paused = true;
+        clock.To(62.9);
+        Check(run.console.FilmRaised() && run.filmChanges.size() == 1, "a pause in play: held under three seconds");
+        clock.To(63.7);
+        Check(run.console.FilmOwn() && run.filmChanges.size() == 2 && run.filmChanges[1].why == "the game is paused" &&
+                  run.filmChanges[1].ms <= Ms(63.0) + loadboost::kQuietMs + 3 * 16,
+              "three seconds of pause: given back, the game is paused: " + FilmSaid(run));
+        clock.To(120.0);
+        Check(run.filmRaises == 1 && run.console.FilmOwn(), "not raised while the pause lasts");
+        run.paused = false;
+        clock.To(120.05);
+        Check(run.filmRaises == 2 && run.console.FilmRaised() && run.filmChanges.back().why == "performance mode",
+              "the pause over: raised again at once: " + FilmSaid(run));
+        clock.To(130.0);
+        run.paused = true;
+        clock.To(132.0);
+        run.paused = false;
+        clock.To(140.0);
+        Check(run.filmRaises == 2 && run.filmChanges.size() == 3 && run.console.FilmRaised(),
+              "a pause of two seconds: no give-back: " + FilmSaid(run));
+    }
+
+    void PerformanceModeDockedAndAway()
+    {
+        // Docked in play: given back in that pass, inside the minimum hold;
+        // never raised docked; raised again in the hand.
+        {
+            Run run(false, false, true);
+            Clock clock(run, 16);
+            ToPlay(run, clock);
+            run.console.Dock(true);
+            clock.To(60.02);
+            Check(run.filmChanges.size() == 2 && run.filmChanges[1].why == "the console was docked" &&
+                      run.console.FilmOwn() && run.console.raisedDocked == 0,
+                  "docked in play: given back in the next pass: " + FilmSaid(run));
+            clock.To(200.0);
+            Check(run.filmRaises == 1 && run.console.raisedDocked == 0, "docked play: not raised");
+            run.console.Dock(false);
+            clock.To(200.02);
+            Check(run.filmRaises == 2 && run.console.FilmRaised(), "in the hand again: raised: " + FilmSaid(run));
+        }
+        // Docked from the start: the two clocks never touched.
+        {
+            Run run(false, false, true);
+            run.console.Dock(true);
+            Clock clock(run, 16);
+            ToPlay(run, clock);
+            clock.To(300.0);
+            Check(run.filmAttempts == 0 && run.console.sets[1] == 0 && run.console.sets[2] == 0,
+                  "docked from the start: performance mode sets nothing");
+        }
+        // The HOME menu in front: the world stops; given back, the game is not
+        // in front; back in the game, raised again.
+        {
+            Run run(false, false, true);
+            Clock clock(run, 16);
+            ToPlay(run, clock);
+            run.inFocus = false;
+            clock.WorldOn(false);
+            clock.To(60.02);
+            Check(run.console.FilmOwn() && !run.filmChanges.empty() && run.filmChanges.back().why == "the game is not in front",
+                  "HOME in front of play: given back in the next pass (the system suspends the game at once): " +
+                      FilmSaid(run));
+            clock.To(90.0);
+            Check(run.filmRaises == 1, "not raised behind the HOME menu");
+            run.inFocus = true;
+            clock.WorldOn(true);
+            clock.To(91.0);
+            Check(run.filmRaises == 2 && run.console.FilmRaised(), "back in the game: raised again: " + FilmSaid(run));
+        }
+    }
+
+    void PerformanceModeAndThePlayersClocks()
+    {
+        // His GPU and memory overrides in Horizon-OC: asked once a stretch of
+        // play, nothing set; asked again in the next play.
+        {
+            Run run(false, false, true);
+            run.playersFilm = loadboost::kFilmModules;
+            Clock clock(run, 16);
+            ToPlay(run, clock);
+            clock.To(300.0);
+            Check(run.filmAttempts == 1 && run.console.sets[1] == 0 && run.console.sets[2] == 0,
+                  "his overrides: asked once in play, nothing set");
+            clock.WorldOn(false);
+            run.LevelLoads();
+            clock.To(320.0);
+            clock.WorldOn(true);
+            clock.To(330.0);
+            Check(run.filmAttempts == 2 && run.console.sets[1] == 0 && run.console.sets[2] == 0,
+                  "the next play: asked once more, nothing set");
+        }
+        // His GPU override alone: the memory raised alone, and given back alone.
+        {
+            Run run(false, false, true);
+            run.playersFilm = loadboost::Bit(clocks::kGpu);
+            Clock clock(run, 16);
+            ToPlay(run, clock);
+            Check(run.console.sets[1] == 0 && run.console.rate[2] == 1600000000u, "his GPU override: the memory raised alone");
+            run.paused = true;
+            clock.To(64.0);
+            Check(run.console.FilmOwn() && run.console.sets[1] == 0, "and given back alone");
+        }
+        // hoc-clk's lag: the pause's give-back is asked of it and play comes
+        // back before its next tick, so it still shows the raise's own rate.
+        // That is not the player's, who holds none: the raise is made.
+        {
+            loadboost::PlayersClock gpu;
+            Check(gpu.Before(0) == 0, "hoc-clk: no override of the player's before the first raise");
+            gpu.Raised(loadboost::RateHz(clocks::kGpu));
+            gpu.GaveBack();
+            Check(gpu.Leftover(loadboost::RateHz(clocks::kGpu)) && gpu.Before(loadboost::RateHz(clocks::kGpu)) == 0,
+                  "hoc-clk's lag after the pause's give-back: the raise's own rate is not the player's");
+            gpu.Seen(0);
+            Check(!gpu.Pending() && gpu.Before(loadboost::RateHz(clocks::kGpu)) == loadboost::RateHz(clocks::kGpu),
+                  "once the give-back has landed, the same rate set in his overlay is his");
+        }
+    }
+
+    void PerformanceModeWithTheFilmAndTheCutscene()
+    {
+        // The loading screen's movie, the title card over the first play, the
+        // drop pod's in-engine cutscene and play after it: one hold of the two
+        // clocks from the loading movie on; the scene's flag with the
+        // cutscene alone; the pause after it gives them back.
+        Run run(true, true, true);
+        Clock clock(run, 16);
+        run.menuMovies++;
+        clock.To(47.573);
+        run.LevelLoads();
+        run.MovieOpens(Kind::Sound);                  // seoul_load.bik
+        clock.To(56.571);
+        Check(run.console.FilmRaised() && run.filmChanges.size() == 1 && run.filmChanges[0].why == "a film",
+              "the loading movie: raised for the film: " + FilmSaid(run));
+        clock.WorldOn(true);
+        clock.To(56.585);
+        run.MovieCloses(Kind::Sound);
+        clock.To(56.648);
+        run.MovieOpens(Kind::Sound);                  // the title card, over the world
+        clock.To(65.69);
+        run.MovieCloses(Kind::Sound);
+        clock.To(65.75);
+        run.cutscene = true;                          // the pod
+        clock.To(100.0);
+        Check(run.filmRaises == 1 && run.sharpScene && run.console.FilmRaised(),
+              "the card and the cutscene: the same raise, the flag on: " + FilmSaid(run));
+        run.cutscene = false;
+        clock.To(110.0);
+        Check(run.filmRaises == 1 && run.filmChanges.size() == 1 && !run.sharpScene && run.console.FilmRaised(),
+              "play after the cutscene: still the one raise, the flag off: " + FilmSaid(run));
+        run.paused = true;
+        clock.To(114.0);
+        Check(run.console.FilmOwn() && run.filmChanges.size() == 2 && run.filmChanges[1].why == "the game is paused",
+              "the checkpoint's box: given back, the game is paused: " + FilmSaid(run));
+    }
 }
 
 int main()
@@ -2006,6 +2241,13 @@ int main()
     ASharperCutsceneDockedAndAway();
     TheSharperCutsceneAndThePlayersClocks();
     AFilmAndASharperCutscene();
+    ThePerformanceModesSwitch();
+    PerformanceModeInPlay(16);
+    PerformanceModeInPlay(100);
+    APauseInPerformanceMode();
+    PerformanceModeDockedAndAway();
+    PerformanceModeAndThePlayersClocks();
+    PerformanceModeWithTheFilmAndTheCutscene();
     std::printf("load boost: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

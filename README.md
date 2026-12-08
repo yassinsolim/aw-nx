@@ -292,7 +292,7 @@ stays at the 1020 MHz every game gets, and the graphics chip and memory at
 the console's own rates for handheld or docked play, for as long as you play.
 Sys-clk, Horizon-OC or any other clock tool keeps whatever you set in it. The
 exceptions, a few seconds at a time, are the load boost and the film boost
-below.
+below, and performance mode if you choose it.
 
 **The load boost.** While the game starts up, loads a level, plays a movie
 with sound (a logo, a briefing, a cutscene, a mission's title card) or, in the
@@ -344,6 +344,23 @@ you set for the GPU in Horizon-OC's overlay is left as it is, and the scene
 then stays as it was. The log says `clocks: raised for a sharper cutscene`
 and `renderer: a sharper cutscene`. `MW2_CUTSCENE_SHARP=0` in `.env` turns
 it off.
+
+**Performance mode** (**Settings, Performance mode: On**; `MW2_PERFORMANCE=1`
+in `.env`; off unless you choose it). In the campaign, while you play in the
+hand, the graphics chip and the memory are held at 921.6 and 1600 MHz, the
+rates the film boost uses, instead of 307.2 and 1331.2: smoother play where
+the graphics chip holds the frame back, for a warmer console and a shorter
+battery. On the console, ten minutes at Atlas's funeral ran at 51 frames a
+second with the scene at 77% of its width, against 45 and 58% without it,
+the chip peaking at 48 °C against 46; in Induction's street, where the
+processor sets the pace, it gave no frames and 1 °C. They are given back in a loading screen or a menu,
+3 seconds into a pause, at the HOME menu, when the console is docked and
+when the game closes, and raised again when play goes on; a film, a cutscene
+and the play around them are one raise. An override you set for the GPU or
+the memory in Horizon-OC's overlay is left as it is. The log says `clocks:
+raised for performance mode` and `clocks: given back, the game is paused`
+(or `play stopped`). With **Clocks: Nintendo's highest** or **Overclock**, or
+`MW2_LOAD_BOOST=0`, it does nothing; the multiplayer programs do not have it.
 
 **Versions 0.1.0 to 0.3.0 raised the clocks by default**, without saying so
 here: to CPU 1963.5 / GPU 1075.2 / memory 1600 MHz where Horizon-OC was
@@ -496,6 +513,7 @@ The online builder's workflow is kept in `switch/builder/` and published as
 | `MW2_LOAD_BOOST=0\|1` | unset: on | with the console's own clocks, the CPU is raised to 1785 MHz while the game starts up, loads a level, plays a movie or, in the campaign, shows a cutscene the engine draws itself, and the console's own comes back after ([Clocks](#clocks)). `0` turns it off, and the film boost and the sharper cutscene with it. `MW2_CLOCKS=max` or `oc` chosen: it does nothing |
 | `MW2_FILM_BOOST=0\|1` | unset: on | where the load boost runs, in the hand: the GPU and memory are raised to 921.6 and 1600 MHz as well while a movie with sound plays, and the console's own come back after; never docked ([Clocks](#clocks)). `0` turns it off |
 | `MW2_CUTSCENE_SHARP=0\|1` | unset: on | the campaign, where the load boost runs, in the hand: while a cutscene the engine draws itself plays, the GPU and memory are raised as for a movie and the scene is drawn larger than the 58% of 1024x600 those scenes fall to, up to the whole of it, as far as a frame fits two of the screen's refreshes; the console's own come back after; never docked ([Clocks](#clocks)). `0` turns it off |
+| `MW2_PERFORMANCE=0\|1` | unset: off | the launcher's Performance mode: the campaign, where the load boost runs, in the hand: while you play, the GPU and memory are held at 921.6 and 1600 MHz, for more frames where the graphics chip sets the pace and a warmer console; back to the console's own in loading screens, 3 s into a pause, at the HOME menu, docked and at exit ([Clocks](#clocks)). `1` turns it on |
 | `MW2_CPU_MHZ`, `MW2_GPU_MHZ`, `MW2_EMC_MHZ` | | with `max` or `oc` only: a rate of one's own for one clock |
 | `MW2_LOG_FILE=sdmc:/aw-nx/aw.log` | set by the launcher's Log | the runtime's log |
 

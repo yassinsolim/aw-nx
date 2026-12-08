@@ -78,6 +78,16 @@
 // One hold of the two clocks serves both: a movie over a cutscene is one
 // raise, and what ends it says which ended last.
 //
+// Performance mode (MW2_PERFORMANCE, the launcher's row of that name; off
+// unless chosen): while the game is in play in the hand -- the world drawn
+// frame after frame, as the renderer's Playing() counts it -- the graphics
+// chip and the memory are held at the same rates by the same hold, so a
+// film, a cutscene and play in between are one raise. A pause that has
+// lasted kPauseGraceMs (the title's pause menu, a box that holds the level)
+// gives them back until it is over, and so do a loading screen, the HOME
+// menu in front and docking (at once), as for the film boost. The player
+// chose it: more frames for a warmer console and a shorter battery.
+//
 // The HOME menu in front gives back what is held at once, the CPU's and the
 // two clocks alike, whatever the quiet and the two seconds below say: on the
 // console the system suspends the game the moment the HOME menu is up, and a
@@ -88,7 +98,7 @@
 // (switch/home_watch.h).
 //
 // The player's own choice wins: with MW2_CLOCKS=max or oc nothing here runs,
-// and MW2_LOAD_BOOST=0 turns all three off, MW2_FILM_BOOST=0 the film boost
+// and MW2_LOAD_BOOST=0 turns all four off, MW2_FILM_BOOST=0 the film boost
 // alone, MW2_CUTSCENE_SHARP=0 the sharper cutscene alone.
 // Never above MW2_CLOCKS=max's rates, never Horizon-OC's overclock, and an
 // override the player holds in Horizon-OC is left as it is, a clock at a time
@@ -132,6 +142,10 @@ namespace loadboost
     {
         return !setting || !*setting ? kSharpByDefault : std::strcmp(setting, "0") != 0;
     }
+
+    // MW2_PERFORMANCE, read only where the load boost runs: unset, empty or
+    // 0, off (the default); 1 or anything else, on.
+    inline bool PerformanceOn(const char* setting) { return setting && *setting && std::strcmp(setting, "0") != 0; }
 
     // ---- what an in-engine cutscene is ------------------------------------
 
@@ -279,9 +293,10 @@ namespace loadboost
     // at once is no give-back and raise again).
     inline constexpr int64_t kPauseGraceMs = 3000;
 
-    enum class Reason : uint8_t { None, Start, Loading, Movie, Cutscene };
+    enum class Reason : uint8_t { None, Start, Loading, Movie, Cutscene, Play };
     enum class Change : uint8_t { None, Raise, GiveBack };
-    enum class Ended : uint8_t { PlayBegan, MenuUp, MovieEnded, TookTooLong, OutOfFocus, CutsceneEnded, Docked, Paused };
+    enum class Ended : uint8_t { PlayBegan, MenuUp, MovieEnded, TookTooLong, OutOfFocus, CutsceneEnded, Docked, Paused,
+                                 PlayStopped };
 
     // The words of the log: "clocks: raised for the loading screen", "clocks:
     // given back, play began".
@@ -307,6 +322,7 @@ namespace loadboost
             case Ended::Paused: return "the game is paused";
             case Ended::TookTooLong: return "it took too long";
             case Ended::Docked: return "the console was docked";
+            case Ended::PlayStopped: return "play stopped";
             default: return "the game is not in front";
         }
     }
@@ -335,8 +351,10 @@ namespace loadboost
         int64_t heldMs = 0;             // for a give-back: how long the raise lasted
         // The film boost's own change, beside the CPU's: the graphics chip
         // and the memory, while a movie with sound plays or, for the sharper
-        // cutscene, an in-engine cutscene counts, in the hand. `filmReason`:
-        // for a raise, Movie or Cutscene (a movie over a cutscene: Movie).
+        // cutscene, an in-engine cutscene counts, or, in performance mode,
+        // the game is in play, in the hand. `filmReason`: for a raise, Movie,
+        // Cutscene or Play (a movie over a cutscene: Movie; either in play:
+        // that one).
         Change film = Change::None;
         Reason filmReason = Reason::Movie;
         Ended filmEnded = Ended::MovieEnded;
@@ -344,10 +362,11 @@ namespace loadboost
     };
 
     // The log's words for the film boost's raise: "clocks: raised for a film",
-    // "clocks: raised for a sharper cutscene".
+    // "clocks: raised for a sharper cutscene", "clocks: raised for
+    // performance mode".
     inline const char* FilmRaisedFor(Reason reason)
     {
-        return reason == Reason::Cutscene ? "a sharper cutscene" : "a film";
+        return reason == Reason::Cutscene ? "a sharper cutscene" : reason == Reason::Play ? "performance mode" : "a film";
     }
 
     class Machine
@@ -355,9 +374,10 @@ namespace loadboost
     public:
         // The process began at `now`: the start-up is under way. `film`: the
         // film boost runs beside the CPU's; `sharp`: the sharper cutscene
-        // takes the same two clocks for an in-engine cutscene.
-        explicit Machine(int64_t now, bool film = false, bool sharp = false)
-            : startAt_(now), film_(film), sharp_(sharp) {}
+        // takes the same two clocks for an in-engine cutscene; `play`:
+        // performance mode takes them for play.
+        explicit Machine(int64_t now, bool film = false, bool sharp = false, bool play = false)
+            : startAt_(now), film_(film), sharp_(sharp), play_(play) {}
 
         Decision Update(const Signals& s)
         {
@@ -417,20 +437,27 @@ namespace loadboost
             if (cutsceneNow_ && !cutscene)
                 cutsceneEnded_ = cutsceneIgnored_ ? Ended::TookTooLong : said ? Ended::Paused : Ended::CutsceneEnded;
             cutsceneNow_ = cutscene;
+            // Play, for performance mode: the world drawn frame after frame,
+            // and no pause that has lasted kPauseGraceMs (the world stays
+            // drawn under the title's pause menu, one view over and over).
+            const bool play = s.playing && (pausedAt_ < 0 || s.now - pausedAt_ < kPauseGraceMs);
+            if (playNow_ && !play) playEnded_ = s.playing ? Ended::Paused : Ended::PlayStopped;
+            playNow_ = play;
 
             // The film boost: the graphics chip and the memory as well while a
-            // movie with sound counts (the CPU's own movie, caps and all), and
-            // for the sharper cutscene while an in-engine cutscene counts (its
-            // pause and cap and all), in the hand and in front alone: one hold
-            // for both. Its own hold, as the CPU's: two seconds at least, half
-            // a second of nothing before the give-back; docked or the HOME
-            // menu in front, at once. A raise that was refused (an override in
-            // Horizon-OC that is the player's) waits until neither asks for it.
+            // movie with sound counts (the CPU's own movie, caps and all), for
+            // the sharper cutscene while an in-engine cutscene counts (its
+            // pause and cap and all), and in performance mode while the game
+            // is in play, in the hand and in front alone: one hold for all
+            // three. Its own hold, as the CPU's: two seconds at least, half a
+            // second of nothing before the give-back; docked or the HOME menu
+            // in front, at once. A raise that was refused (an override in
+            // Horizon-OC that is the player's) waits until none asks for it.
             Decision decision;
-            const bool forMovie = film_ && movieNow_, forCutscene = sharp_ && cutsceneNow_;
-            if (!forMovie && !forCutscene) filmRefused_ = false;
-            else filmFor_ = forMovie ? Reason::Movie : Reason::Cutscene;
-            const bool film = (forMovie || forCutscene) && s.inFocus && s.handheld && !filmRefused_;
+            const bool forMovie = film_ && movieNow_, forCutscene = sharp_ && cutsceneNow_, forPlay = play_ && playNow_;
+            if (!forMovie && !forCutscene && !forPlay) filmRefused_ = false;
+            else filmFor_ = forMovie ? Reason::Movie : forCutscene ? Reason::Cutscene : Reason::Play;
+            const bool film = (forMovie || forCutscene || forPlay) && s.inFocus && s.handheld && !filmRefused_;
             if (!filmHeld_)
             {
                 if (film)
@@ -450,12 +477,15 @@ namespace loadboost
                 {
                     filmHeld_ = false;
                     decision.film = Change::GiveBack;
-                    // A cutscene's world is not drawn behind the HOME menu, so
-                    // it stops counting there: the last thing held for says.
-                    const bool away = !s.inFocus && (forMovie || forCutscene || filmFor_ == Reason::Cutscene);
+                    // A cutscene's world, and play's, is not drawn behind the
+                    // HOME menu, so it stops counting there: the last thing
+                    // held for says.
+                    const bool away = !s.inFocus && (forMovie || forCutscene || forPlay || filmFor_ == Reason::Cutscene ||
+                                                     filmFor_ == Reason::Play);
                     decision.filmEnded = !s.handheld                   ? Ended::Docked
                                        : away                          ? Ended::OutOfFocus
                                        : filmFor_ == Reason::Cutscene  ? cutsceneEnded_
+                                       : filmFor_ == Reason::Play      ? playEnded_
                                        : movieIgnored_                 ? Ended::TookTooLong
                                                                        : Ended::MovieEnded;
                     decision.filmHeldMs = s.now - filmAt_;
@@ -568,6 +598,8 @@ namespace loadboost
         bool film_ = false, filmHeld_ = false, filmRefused_ = false;
         int64_t filmAt_ = 0, filmQuietFrom_ = -1;
         bool sharp_ = false;
+        bool play_ = false, playNow_ = false;
+        Ended playEnded_ = Ended::PlayStopped;
         Reason filmFor_ = Reason::Movie;   // what the two clocks were last held for
     };
 }
@@ -647,12 +679,13 @@ namespace loadboost
 
     // The process has begun and the boost may run (the player's choice is the
     // console's own, MW2_LOAD_BOOST is not 0): the start-up is under way;
-    // `film` says whether the film boost runs beside it (MW2_FILM_BOOST) and
-    // `sharp` whether the sharper cutscene does (MW2_CUTSCENE_SHARP).
+    // `film` says whether the film boost runs beside it (MW2_FILM_BOOST),
+    // `sharp` whether the sharper cutscene does (MW2_CUTSCENE_SHARP) and
+    // `play` whether performance mode does (MW2_PERFORMANCE).
     // Poll is the rules' tick -- the presenter's, once a pass of its loop on
     // the Switch. Stop: no more raises, the process is ending. Report: the
     // run's total, in the log.
-    void Begin(bool film, bool sharp);
+    void Begin(bool film, bool sharp, bool play);
     void Poll();
     void Stop();
     void Report();
