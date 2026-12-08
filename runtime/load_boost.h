@@ -78,6 +78,15 @@
 // One hold of the two clocks serves both: a movie over a cutscene is one
 // raise, and what ends it says which ended last.
 //
+// The HOME menu in front gives back what is held at once, the CPU's and the
+// two clocks alike, whatever the quiet and the two seconds below say: on the
+// console the system suspends the game the moment the HOME menu is up, and a
+// give-back that waits never runs there (the GPU stayed at 921.6 and the
+// memory at 1600 MHz under the HOME menu). The runtime hears of the HOME menu
+// before the system suspends the game, gives back in that pass and reads the
+// clocks back, and only then lets the system suspend it
+// (switch/home_watch.h).
+//
 // The player's own choice wins: with MW2_CLOCKS=max or oc nothing here runs,
 // and MW2_LOAD_BOOST=0 turns all three off, MW2_FILM_BOOST=0 the film boost
 // alone, MW2_CUTSCENE_SHARP=0 the sharper cutscene alone.
@@ -414,9 +423,9 @@ namespace loadboost
             // for the sharper cutscene while an in-engine cutscene counts (its
             // pause and cap and all), in the hand and in front alone: one hold
             // for both. Its own hold, as the CPU's: two seconds at least, half
-            // a second of nothing before the give-back; docked, at once. A
-            // raise that was refused (an override in Horizon-OC that is the
-            // player's) waits until neither asks for it.
+            // a second of nothing before the give-back; docked or the HOME
+            // menu in front, at once. A raise that was refused (an override in
+            // Horizon-OC that is the player's) waits until neither asks for it.
             Decision decision;
             const bool forMovie = film_ && movieNow_, forCutscene = sharp_ && cutsceneNow_;
             if (!forMovie && !forCutscene) filmRefused_ = false;
@@ -437,7 +446,7 @@ namespace loadboost
             else
             {
                 if (filmQuietFrom_ < 0) filmQuietFrom_ = s.now;
-                if (!s.handheld || (s.now - filmQuietFrom_ >= kQuietMs && s.now - filmAt_ >= kMinHoldMs))
+                if (!s.handheld || !s.inFocus || (s.now - filmQuietFrom_ >= kQuietMs && s.now - filmAt_ >= kMinHoldMs))
                 {
                     filmHeld_ = false;
                     decision.film = Change::GiveBack;
@@ -508,7 +517,8 @@ namespace loadboost
             }
             if (quietFrom_ < 0) quietFrom_ = s.now;
             const int64_t quiet = menuQuiet_ && s.inFocus ? kMenuQuietMs : kQuietMs;
-            if (s.now - quietFrom_ < quiet || s.now - raisedAt_ < kMinHoldMs) return decision;
+            // The HOME menu in front: at once (the system suspends the game there).
+            if (s.inFocus && (s.now - quietFrom_ < quiet || s.now - raisedAt_ < kMinHoldMs)) return decision;
             held_ = false;
             menuQuiet_ = false;
             decision.change = Change::GiveBack;
