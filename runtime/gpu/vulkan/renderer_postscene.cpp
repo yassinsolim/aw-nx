@@ -314,9 +314,7 @@ namespace vk::renderer::detail
                 gpu::TextureFetch fetch;
                 for (uint32_t i = 0; i < 6; i++) fetch.d[i] = r[gpu::kConstantBaseFetch + slot * 6 + i];
                 if (!fetch.IsTexture() || (!fetch.BaseAddress() && !fetch.MipAddress())) continue;
-                const uint32_t page = (fetch.BaseAddress() >> 12) & ((1u << 17) - 1);
-                const ResolveRing* const ring =
-                    (g.resolvedPages[page >> 6] >> (page & 63) & 1) ? ResolvedAt(fetch) : nullptr;
+                const ResolveRing* const ring = ResolvedAt(fetch);
                 const Resolved* const copy = ring ? &ring->copies[ring->newest] : nullptr;
                 if (!copy || !copy->view) { others = true; continue; }
                 copies = true;
@@ -337,7 +335,7 @@ namespace vk::renderer::detail
 
     void StartPostScene()
     {
-        if (!post_scene::Asked()) return;
+        if (!post_scene::Asked() && !PlayTurnWants(kPlayPost)) return;
         if (!g.scene.on)
         {
             LOGI("renderer: MW2_POST_SCENE does nothing here: the scene is never drawn smaller (MW2_SCENE_DYNAMIC,"
@@ -562,6 +560,11 @@ namespace vk::renderer::detail
         p.turnFrames = 0;
         p.resting = !p.resting;
         report::Variant(p.resting ? "post at the frame's size" : "post at the scene's size");
+    }
+
+    void PostSceneSet(bool on)
+    {
+        if (p.on) p.resting = !on;
     }
 }
 

@@ -542,7 +542,7 @@ namespace vk::renderer::detail
     {
         ViewCull& s = g_cull;
         s.turn = uint32_t(env::Number("MW2_VIEW_CULL_TURN"));
-        s.chosen = env::Flag("MW2_VIEW_CULL") || (s.turn && !env::Text("MW2_VIEW_CULL"));
+        s.chosen = env::Flag("MW2_VIEW_CULL") || (s.turn && !env::Text("MW2_VIEW_CULL")) || PlayTurnWants(kPlayCull);
         if (!s.chosen) return;
         s.leastSet = uint32_t(env::Number("MW2_VIEW_CULL_LEAST", 128));
         const bool keep = !env::Text("MW2_VIEW_CULL_KEEP") || env::Flag("MW2_VIEW_CULL_KEEP");
@@ -648,6 +648,12 @@ namespace vk::renderer::detail
                           s.arms.size() > 1 ? s.arms[i]->name : "");
             Say(what, s.totals[i]);
         }
+    }
+
+    void ViewCullSet(bool on)
+    {
+        ViewCull& s = g_cull;
+        if (s.chosen) s.on = on;
     }
 }
 

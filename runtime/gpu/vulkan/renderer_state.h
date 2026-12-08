@@ -857,6 +857,17 @@ namespace vk::renderer::detail
     bool ViewCulled(const gpu::RegisterFile& r, const DrawCall& call, const VkRect2D& scissor);
     void ViewCullFrame(bool world);
     void ReportViewCull();
+    // MW2_PLAY_TURN: the cull on or off, as an arm of a turn has it.
+    void ViewCullSet(bool on);
+
+    // ---- MW2_PLAY_TURN (renderer_playturn.cpp) ----
+    // The levers an arm of the turn can name.
+    enum : uint32_t { kPlayCull = 1, kPlayTable = 2, kPlayDepth = 4, kPlayPost = 8 };
+    // Whether an arm of the turn names the lever, so that it is started
+    // without its own key.
+    bool PlayTurnWants(uint32_t lever);
+    // A frame finished: the next arm's levers once the turn is up.
+    void PlayTurnFrame(bool world);
     inline void Skip(const char* why)
     {
         g.skipped[why]++;
@@ -1151,6 +1162,8 @@ namespace vk::renderer::detail
     // At the swap, with the frame's copy; and a frame finished.
     void PostSceneSwap(const Resolved& frame);
     void PostSceneFrame(bool world);
+    // MW2_PLAY_TURN: the scene's size or the frame's, as an arm of a turn has it.
+    void PostSceneSet(bool on);
 
     // Traditional render pass and framebuffer fallback for Vulkan 1.1 / Mali
     VkRenderPass GetRenderPass(VkFormat colourFormat, VkFormat depthFormat, VkSampleCountFlagBits samples);

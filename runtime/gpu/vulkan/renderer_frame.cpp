@@ -612,6 +612,7 @@ namespace vk::renderer::detail
         EarlyZFrame(worldDrawn);
         ViewCullFrame(worldDrawn);
         gpu::chip_cuts::Frame(worldDrawn);
+        PlayTurnFrame(worldDrawn);
         adaptive::Frame(worldDrawn, SceneNow());
         SetCutsceneActive(!worldDrawn);
         if (worldDrawn)
