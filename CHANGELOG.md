@@ -137,6 +137,12 @@ The entries below are the detail behind these, newest first.
   their own before every suspension, never in front behind the HOME menu,
   in front within 0.1 s of the return; `load-boost` checks both holds given
   back in the next pass. Ten copies with one rule taken out each fail them.
+  On the console (8 Dec, NxGhostHome's launch `gh_p1`), HOME in the drop
+  pod's cutscene with the CPU at 1785, the GPU at 921.6 and the memory at
+  1600 MHz: both holds given back and `behind the HOME menu: CPU 1020.0, GPU
+  307.2, memory 1331.2 MHz, read 51 ms after the give-back` were the game's
+  last clock lines before 15.8 s with no line at all; then `in front again,
+  16.0 s after the HOME menu`, and the cutscene's raise again 0.9 s after.
   (`runtime/load_boost.h`, `runtime/switch/system_switch.cpp`,
   `runtime/switch/horizon.h`, `tests/load_boost_test.cpp`,
   `tests/CMakeLists.txt`)
