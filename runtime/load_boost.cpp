@@ -43,8 +43,8 @@ namespace
     uint32_t g_raises = 0;
     int64_t g_raisedAt = 0, g_heldMs = 0;
     // The film boost's own count, beside the CPU's, and of its raises those
-    // for a sharper cutscene.
-    uint32_t g_filmRaises = 0, g_sharpRaises = 0;
+    // for a sharper cutscene and those for performance mode.
+    uint32_t g_filmRaises = 0, g_sharpRaises = 0, g_playRaises = 0;
     int64_t g_filmRaisedAt = 0, g_filmHeldMs = 0;
     // The film boost's hold took the graphics chip (not only the memory: the
     // GPU's override may be the player's), and the sharper cutscene's scene
@@ -188,10 +188,10 @@ void loadboost::WorldFrame(bool world)
     g_world.Frame(now, true);
 }
 
-void loadboost::Begin(bool film, bool sharp)
+void loadboost::Begin(bool film, bool sharp, bool play)
 {
     if (g_machine) return;
-    g_machine = new Machine(NowMs(), film, sharp);
+    g_machine = new Machine(NowMs(), film, sharp, play);
     Poll();
 }
 
@@ -237,6 +237,7 @@ void loadboost::Poll()
         {
             g_filmRaises++;
             if (decision.filmReason == Reason::Cutscene) g_sharpRaises++;
+            if (decision.filmReason == Reason::Play) g_playRaises++;
             g_filmRaisedAt = signals.now;
             g_filmGpu = (taken & Bit(clocks::kGpu)) != 0;
         }
@@ -272,7 +273,8 @@ void loadboost::Report()
     {
         const int64_t held = g_filmHeldMs + (g_machine->FilmHeld() ? NowMs() - g_filmRaisedAt : 0);
         LOGI("clocks: the film boost raised the graphics chip and the memory %u time%s, %.1f s in all (%u of them for a"
-             " sharper cutscene)", g_filmRaises, g_filmRaises == 1 ? "" : "s", double(held) / 1000.0, g_sharpRaises);
+             " sharper cutscene, %u for performance mode)", g_filmRaises, g_filmRaises == 1 ? "" : "s",
+             double(held) / 1000.0, g_sharpRaises, g_playRaises);
     }
 }
 
@@ -282,10 +284,12 @@ void loadboost::BeginTrace()
     // MW2_LOAD_BOOST_LOG=1: a build with no clock to set runs the rules and
     // logs them.
     if (!env::Flag("MW2_LOAD_BOOST_LOG") || !On(std::getenv("MW2_LOAD_BOOST"))) return;
-    const bool film = FilmOn(std::getenv("MW2_FILM_BOOST")), sharp = SharpOn(std::getenv("MW2_CUTSCENE_SHARP"));
-    LOGI("clocks: MW2_LOAD_BOOST_LOG=1: the load boost's decisions are logged%s%s; this build sets no clock",
-         film ? ", the film boost's with them" : "", sharp ? ", the sharper cutscene's too" : "");
-    Begin(film, sharp);
+    const bool film = FilmOn(std::getenv("MW2_FILM_BOOST")), sharp = SharpOn(std::getenv("MW2_CUTSCENE_SHARP")),
+               play = PerformanceOn(std::getenv("MW2_PERFORMANCE"));
+    LOGI("clocks: MW2_LOAD_BOOST_LOG=1: the load boost's decisions are logged%s%s%s; this build sets no clock",
+         film ? ", the film boost's with them" : "", sharp ? ", the sharper cutscene's too" : "",
+         play ? ", performance mode's too" : "");
+    Begin(film, sharp, play);
     platform::StartThread([](void*) {
         for (;;)
         {

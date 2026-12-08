@@ -465,6 +465,12 @@ namespace
                   "come back when the game closes.",
                   { { "", "Console's own" }, { "max", "Nintendo's highest" }, { "oc", "Overclock (Horizon-OC)" } },
                   "" },
+                { "MW2_PERFORMANCE", "Performance mode",
+                  "Smoother play in the hand: while you play the campaign, the graphics chip and the memory run "
+                  "faster than the console's own. The console gets warmer and the battery runs down sooner. Loading "
+                  "screens, a pause, the HOME menu and docked play stay at the console's own. With Clocks set to "
+                  "Nintendo's highest or Overclock it changes nothing.",
+                  { { "", "Off" }, { "1", "On" } }, "" },
 #else
                 // The Switch 2's fixed resolution and its edge smoothing
                 // (runtime/switch/system_switch.cpp, gpu/vulkan/sharpen.cpp).

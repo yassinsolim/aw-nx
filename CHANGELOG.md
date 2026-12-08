@@ -17,8 +17,9 @@ console's own clocks, as in 0.3.1.
 
 **To update**, build the three programs again from your discs, as for 0.3.1
 (`git pull` and `switch/setup.sh` on a PC, or your builder's workflow again),
-and copy them over the old ones in `sdmc:/aw-nx/bin`. The launcher is the same
-as 0.3.1's.
+and copy them over the old ones in `sdmc:/aw-nx/bin`. The launcher has one
+new setting, Performance mode (below); copy `switch/aw-nx/aw-nx.nro` too to
+have it there, or put `MW2_PERFORMANCE=1` in `sdmc:/aw-nx/.env` yourself.
 
 - **The first mission loads faster.** Induction's loading screen took 23 s on
   the console against 38 s with 0.3.1 (the same console and settings). The
@@ -79,9 +80,52 @@ as 0.3.1's.
   ends, or after 3 seconds of a pause over it, and the scene goes back to its
   share at once. Docked nothing changes (not measured there).
   `MW2_CUTSCENE_SHARP=0` in `sdmc:/aw-nx/.env` turns it off.
+- **Performance mode (off unless you choose it).** A new launcher setting,
+  **Settings, Performance mode**: in the campaign, while you play in the
+  hand, the graphics chip and the memory run at 921.6 and 1600 MHz instead
+  of 307.2 and 1331.2. Smoother play where the graphics chip holds the
+  frame back, for a warmer console and a shorter battery. At Atlas's funeral
+  ten minutes ran at 51 frames a second, the scene drawn at 77% of its width,
+  against 45 at 58% without it; the chip peaked at 48 °C against 46. Where
+  the processor sets the pace (Induction's street) it adds nothing.
+  The console's own clocks come back in loading screens, 3 seconds into a
+  pause, at the HOME menu, when you dock and when the game closes. An
+  override you set in Horizon-OC's overlay stays yours. Not in the
+  multiplayer programs, and not measured docked (it does nothing there).
 
 The entries below are the detail behind these, newest first.
 
+- **Performance mode (`MW2_PERFORMANCE`, off by default; the launcher's row
+  of that name; the Switch's campaign, in the hand).** While the game is in
+  play (`WorldRun::Playing`, thirty world frames in a row), with no pause of
+  3 s or more (`cl_paused`, as for the sharper cutscene), the graphics chip
+  and the memory are held at the film boost's 921.6 and 1600 MHz by the film
+  boost's own hold (`loadboost::Machine`'s third reason, `Reason::Play`: one
+  hold for a film, a sharper cutscene and play, so a title card, the drop pod
+  and the play after it are one raise; `Ended::PlayStopped` and
+  `Ended::Paused` for its give-back), so with its rules: an override of the
+  player's in Horizon-OC is left a clock at a time and the raise is not
+  asked for again until play stops, hoc-clk's lag after a give-back is not
+  taken for the player's, two seconds at least, half a second of nothing
+  before the give-back, docked at once, HOME in front, every way out.
+  `loadboost::Begin` takes it beside the film boost and the sharper
+  cutscene; it runs only where the load boost does (the console's own
+  clocks, `MW2_LOAD_BOOST` not 0). The launcher's Settings have a
+  Performance mode row (Off, On) that writes `MW2_PERFORMANCE=1` to `.env`.
+  On the console (handheld, charger, the owner's keys, ten minutes of play a
+  launch, nothing pressed): Atlas's funeral 51.2 fps, 1 % low 27.0, chip
+  12.7 ms, scene 77 % against 44.5 fps, 24.4, 22.4 ms, 58 % at the console's
+  own (`MW2_CUTSCENE_SHARP=0` in the control so its play stays at 307.2), the
+  SoC peak 48 against 46 °C, the board 49 against 48; Induction's street
+  (the renderer's thread sets the pace) at equal draws 26.9 against 27.3
+  fps, the SoC 44 against 43 °C. The rule (at most 8 °C over the control,
+  never 70) holds at 921.6 MHz, the highest level, so that is the level.
+  On the console the system suspends the game within 0.2 s of a HOME press,
+  so the hold is given back at once when the game loses the front (and
+  docked), not after the half second of quiet.
+  (`runtime/load_boost.h`, `runtime/load_boost.cpp`,
+  `runtime/switch/system_switch.cpp`, `switch/launcher/main.cpp`,
+  `tests/load_boost_test.cpp`, `README.md`, `docs/switches.md`)
 - **The sharper cutscene (`MW2_CUTSCENE_SHARP`, on by default; the Switch's
   campaign, in the hand).** While an in-engine cutscene counts for the load
   boost (`ammoCounterHide` over a world that is drawn, its 240 s cap, a pause
