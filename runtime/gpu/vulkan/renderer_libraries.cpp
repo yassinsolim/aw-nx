@@ -25,6 +25,7 @@
 // A device without pipeline libraries gets whole pipelines, compiled at the
 // first draw as before (renderer_pipelines.cpp).
 #include "renderer_state.h"
+#include "job_order.h"
 #include "shader_build.h"
 #include "../../crash.h"
 #include "../../log.h"
@@ -39,6 +40,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <climits>
 #include <condition_variable>
 #include <deque>
@@ -53,6 +55,7 @@
 namespace
 {
     using namespace vk::renderer::detail;
+    namespace order = vk::renderer::order;
 
     VkPipelineLayout Layout() { return static_cast<VkPipelineLayout>(vk::pipeline::Layout()); }
 
@@ -98,13 +101,13 @@ namespace
         info.pNext = &linked;
         info.flags = optimise ? VK_PIPELINE_CREATE_LINK_TIME_OPTIMIZATION_BIT_EXT : 0;
         // On the link, not the libraries: the executables are the linked pipeline's.
-        info.flags |= vk::pipeline::CaptureFlags();
+        info.flags |= vk::pipeline::CaptureFlagsFor(key.vertexShader);
         info.layout = Layout();
         VkPipeline made = VK_NULL_HANDLE;
         int fromCache = -1;
         if (vk::pipeline::CreateGraphicsPipeline(&info, &made, &fromCache) != VK_SUCCESS) return VK_NULL_HANDLE;
         if (optimise) report::PipelineBuilt(fromCache);
-        vk::pipeline::LogShaderStats((void*)made, key.vertexShader, key.pixelShader);
+        vk::pipeline::LogShaderStats((void*)made, key.vertexShader, key.pixelShader, key.forms);
         return made;
     }
 
@@ -137,6 +140,10 @@ namespace
     // it does not say, it compiled the shader, it found it.
     std::atomic<uint64_t> g_fromCache[3]{};
 
+    // Fast links whose optimised link is queued or being made: the workers
+    // take no form meanwhile (job_order.h's Next).
+    std::atomic<uint32_t> g_fastLinksWaiting{ 0 };
+
     // The shaders handed over at load. The consumer thread takes them out;
     // the workers put them in; PrepareShader queues them from the title's
     // loader thread.
@@ -148,6 +155,14 @@ namespace
             uint64_t hash;
             std::vector<uint32_t> code;
             bool demanded = false;   // a draw waits for it (DemandShader): first in the queue
+            uint32_t made = 0;       // the module's form (shader::form); `hash` is then its FormKey
+
+            // Where it stands in the queue (job_order.h): a form behind every
+            // shader a draw waits for, and both ahead of the load's.
+            order::Rank Rank() const
+            {
+                return !demanded ? order::Rank::Prepared : made ? order::Rank::Form : order::Rank::Drawn;
+            }
         };
         std::mutex lock;
         std::condition_variable work, done;
@@ -172,18 +187,23 @@ namespace
         std::unique_lock lock(p.lock);
         while (true)
         {
-            // In play only the shaders draws wait for, which are first in the queue.
-            p.work.wait_for(lock, kRecheck,
-                            [] { return (!p.jobs.empty() && (p.demanded || !Playing())) || !p.running; });
+            // In play only the shaders draws wait for, a form only once no
+            // fast link waits for its optimised link (job_order.h).
+            const auto rank = [](const Preparing::Job& queued) { return queued.Rank(); };
+            const auto next = [&] {
+                return order::Next(p.jobs, rank, Playing(), g_fastLinksWaiting.load(std::memory_order_relaxed));
+            };
+            p.work.wait_for(lock, kRecheck, [&] { return next() != p.jobs.end() || !p.running; });
             if (!p.running) return;
-            if (p.jobs.empty() || (!p.demanded && Playing())) continue;
-            Preparing::Job job = std::move(p.jobs.front());
-            p.jobs.pop_front();
+            const auto taken = next();
+            if (taken == p.jobs.end()) continue;
+            Preparing::Job job = std::move(*taken);
+            p.jobs.erase(taken);
             if (job.demanded) p.demanded--;
             p.busy.insert(job.hash);
             lock.unlock();
             const auto from = std::chrono::steady_clock::now();
-            Shader built = BuildShader(job.type, job.code.data(), job.code.size());
+            Shader built = BuildShader(job.type, job.code.data(), job.code.size(), job.made);
             const uint64_t took = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now() - from).count());
             lock.lock();
@@ -206,6 +226,12 @@ namespace
         {
             PipelineKey key;
             VkPipeline libraries[4];
+            // When it was asked for: how long a fast link drew before its
+            // optimised one replaced it (ReportPreparing).
+            std::chrono::steady_clock::time_point asked = std::chrono::steady_clock::now();
+
+            // A form's pipeline after every fast link's (job_order.h).
+            order::Rank Rank() const { return key.forms ? order::Rank::Form : order::Rank::Drawn; }
         };
         std::mutex lock;
         std::condition_variable work;
@@ -214,6 +240,9 @@ namespace
         std::atomic<bool> anyFinished{ false };
         std::thread worker;
         bool running = false;
+        // The fast links' optimised links: how many replaced one, and how long
+        // the fast link was drawn with until then, in all and at the most.
+        uint64_t links = 0, linkWaitMicroseconds = 0, linkWaitLongest = 0;
     } o;
 
     void Optimise()
@@ -234,23 +263,49 @@ namespace
             o.jobs.pop_front();
             lock.unlock();
             const VkPipeline optimised = Link(job.key, job.libraries, true);
+            if (job.Rank() == order::Rank::Drawn) g_fastLinksWaiting.fetch_sub(1, std::memory_order_relaxed);
             lock.lock();
             if (optimised)
             {
                 o.finished.emplace_back(job.key, optimised);
                 o.anyFinished.store(true, std::memory_order_release);
+                if (job.Rank() == order::Rank::Drawn)
+                {
+                    const uint64_t waited = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - job.asked).count());
+                    o.links++;
+                    o.linkWaitMicroseconds += waited;
+                    o.linkWaitLongest = std::max(o.linkWaitLongest, waited);
+                }
             }
         }
+    }
+
+    // Empties the optimiser's queue (o.lock held): the fast links in it no
+    // longer wait, so the workers do not hold forms back for them.
+    void ClearOptimising()
+    {
+        for (const Optimising::Job& job : o.jobs)
+            if (job.Rank() == order::Rank::Drawn) g_fastLinksWaiting.fetch_sub(1, std::memory_order_relaxed);
+        o.jobs.clear();
     }
 }
 
 namespace vk::renderer::detail
 {
-    Shader BuildShader(shader::Type type, const uint32_t* code, size_t words)
+    Shader BuildShader(shader::Type type, const uint32_t* code, size_t words, uint32_t made)
     {
         // The launcher built every shader the same way before the game first
         // ran, into the pipeline cache this one starts with (shader_build.h).
-        vk::shaders::Built built = vk::shaders::Build(type, code, words, g.shadowScale > 1, g.depthFormat);
+        // One a diagnostic names (MW2_SHADER_IR_FOR) is compiled with what
+        // the driver made of it kept, and that is logged.
+        const uint64_t named = vk::pipeline::ShaderStats() ? vk::renderer::ShaderHash(code, words) : 0;
+        const uint32_t capture = named && vk::pipeline::CaptureShader(named) ? vk::pipeline::CaptureFlags() : 0;
+        vk::shaders::Built built = vk::shaders::Build(type, code, words, g.shadowScale > 1, g.depthFormat, made,
+                                                      capture);
+        if (capture && built.library)
+            vk::pipeline::LogShaderStats((void*)built.library, type == shader::Type::Vertex ? named : 0,
+                                         type == shader::Type::Pixel ? named : 0, made);
         if (built.library)
         {
             g_fromCache[built.fromCache + 1].fetch_add(1, std::memory_order_relaxed);
@@ -258,7 +313,8 @@ namespace vk::renderer::detail
         }
         Shader entry;
         entry.type = type;
-        entry.code.assign(code, code + words);
+        entry.made = made;
+        if (!made) entry.code.assign(code, code + words);
         entry.translation = std::move(built.translation);
         entry.module = built.module;
         entry.library = built.library;
@@ -298,7 +354,7 @@ namespace vk::renderer::detail
     }
 
     bool DemandShader(shader::Type type, uint64_t hash, const uint32_t* code, size_t words, Shader& out,
-                      bool& queued)
+                      bool& queued, uint32_t made)
     {
         std::lock_guard lock(p.lock);
         queued = false;
@@ -313,6 +369,9 @@ namespace vk::renderer::detail
         }
         queued = true;
         if (p.busy.count(hash)) return false;
+        // The shader a draw asked for last ahead of all, a form behind every
+        // shader a draw waits for (job_order.h).
+        const auto rank = [](const Preparing::Job& job) { return job.Rank(); };
         for (auto job = p.jobs.begin(); job != p.jobs.end(); ++job)
         {
             if (job->hash != hash) continue;
@@ -321,7 +380,7 @@ namespace vk::renderer::detail
                 Preparing::Job moved = std::move(*job);
                 p.jobs.erase(job);
                 moved.demanded = true;
-                p.jobs.push_front(std::move(moved));
+                order::Enqueue(p.jobs, std::move(moved), rank, true);
                 p.demanded++;
                 p.demandedAsked++;
                 p.work.notify_one();
@@ -329,7 +388,8 @@ namespace vk::renderer::detail
             return false;
         }
         p.known.insert(hash);
-        p.jobs.push_front({ type, hash, std::vector<uint32_t>(code, code + words), true });
+        order::Enqueue(p.jobs, Preparing::Job{ type, hash, std::vector<uint32_t>(code, code + words), true, made },
+                       rank, !made);
         p.demanded++;
         p.demandedAsked++;
         p.work.notify_one();
@@ -351,10 +411,48 @@ namespace vk::renderer::detail
         {
             Optimising::Job job{ key, {} };
             std::copy(std::begin(libraries), std::end(libraries), job.libraries);
-            o.jobs.push_back(job);
+            if (job.Rank() == order::Rank::Drawn) g_fastLinksWaiting.fetch_add(1, std::memory_order_relaxed);
+            // Ahead of every form's pipeline: this link is drawn with until then.
+            order::Enqueue(o.jobs, std::move(job), [](const Optimising::Job& queued) { return queued.Rank(); },
+                           false);
             o.work.notify_one();
         }
         return linked;
+    }
+
+    // A pipeline of modules in a form is never fast-linked. On the console
+    // NVK's fast link of Atlas's foliage drew most of its leaves away: in
+    // the turns of MW2_LEAN_VS's arms the trees by the grave were gone and
+    // their draws took a third of the time, the same in a form without the
+    // window transform alone, whose outputs are the base module's; and the
+    // draws were whole again from the frame the optimiser's link of the same
+    // pipeline took its place, minutes later (December 2026). A fast link's
+    // pixel shader there is the fragment library's, which the driver had
+    // compiled with every colour write taken out (job_order.h). The modules
+    // that fit everything are drawn with optimised links (the warm-up's and
+    // the optimiser's), so the draw keeps those until a form's is there, and
+    // a form's link waits behind every fast link that is drawn with.
+    VkPipeline FormPipeline(const PipelineKey& key, const Shader& vertex, const Shader& pixel)
+    {
+        TakeOptimisedPipelines();
+        {
+            std::lock_guard lock(g_pipelinesMutex);
+            auto found = g.pipelines.find(key);
+            if (found != g.pipelines.end()) return found->second;
+        }
+        if (!g.formsAsked.insert(key).second) return VK_NULL_HANDLE;
+        const VkPipeline input = InputLibrary(key.topology);
+        const VkPipeline output = OutputLibrary(key);
+        const VkPipeline fragment = key.noAlphaTest ? pixel.noAlphaTestLibrary : pixel.library;
+        if (!input || !output || !fragment || !vertex.library) return VK_NULL_HANDLE;
+        std::lock_guard lock(o.lock);
+        if (o.running)
+        {
+            order::Enqueue(o.jobs, Optimising::Job{ key, { input, vertex.library, fragment, output } },
+                           [](const Optimising::Job& queued) { return queued.Rank(); }, false);
+            o.work.notify_one();
+        }
+        return VK_NULL_HANDLE;
     }
 
     void TakeOptimisedPipelines()
@@ -370,6 +468,13 @@ namespace vk::renderer::detail
         for (auto& [key, optimised] : finished)
         {
             auto found = g.pipelines.find(key);
+            // A form's pipeline is there only as its optimised link.
+            if (found == g.pipelines.end() && key.forms)
+            {
+                g.pipelines.emplace(key, optimised);
+                g.formPipelines++;
+                continue;
+            }
             if (found == g.pipelines.end() || !found->second)
             {
                 g.replacedPipelines.push_back(optimised);
@@ -439,7 +544,7 @@ namespace vk::renderer::detail
         {
             std::lock_guard lock(o.lock);
             o.running = false;
-            o.jobs.clear();
+            ClearOptimising();
             o.work.notify_all();
         }
         if (o.worker.joinable()) o.worker.join();
@@ -466,7 +571,7 @@ namespace vk::renderer::detail
         }
         std::lock_guard lock(o.lock);
         o.running = false;
-        o.jobs.clear();
+        ClearOptimising();
         o.work.notify_all();
     }
 #endif
@@ -495,8 +600,21 @@ namespace vk::renderer::detail
                  (unsigned long long)(p.demandedMicroseconds / 1000),
                  p.demandedBuilt ? double(p.demandedMicroseconds) / 1000.0 / double(p.demandedBuilt) : 0.0,
                  (unsigned long long)g.drawsAwaitingShaders);
-        LOGI("renderer: %llu pipelines linked from libraries, %llu replaced by an optimised link",
-             (unsigned long long)g.pipelinesLinked, (unsigned long long)g.pipelinesOptimised);
+        uint64_t links = 0, linkWait = 0, linkWaitLongest = 0;
+        {
+            std::lock_guard optimising(o.lock);
+            links = o.links;
+            linkWait = o.linkWaitMicroseconds;
+            linkWaitLongest = o.linkWaitLongest;
+        }
+        // How long a fast link was drawn with: on the console a while it wrote
+        // no colour (job_order.h).
+        LOGI("renderer: %llu pipelines linked from libraries, %llu replaced by an optimised link, the fast link drawn"
+             " %.0f ms on average and %.0f ms at the most until then; %llu of modules in a form (MW2_LEAN_VS)"
+             " optimised, of %llu asked for", (unsigned long long)g.pipelinesLinked,
+             (unsigned long long)g.pipelinesOptimised, links ? double(linkWait) / 1000.0 / double(links) : 0.0,
+             double(linkWaitLongest) / 1000.0, (unsigned long long)g.formPipelines,
+             (unsigned long long)g.formsAsked.size());
     }
 
     void PreparedHeld(uint64_t& handed, uint64_t& ready, uint64_t& released)

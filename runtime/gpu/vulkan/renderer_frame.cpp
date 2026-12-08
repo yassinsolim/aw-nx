@@ -151,6 +151,7 @@ namespace vk::renderer::detail
         {
             if (!recorderInPass) return;
             recorderInPass = false;
+            PassStatsEnd(command);
             if (vk::pipeline::LegacyMode())
                 vkCmdEndRenderPass(command);
             else

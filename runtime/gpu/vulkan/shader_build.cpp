@@ -111,14 +111,14 @@ VkPipelineRasterizationStateCreateInfo vk::shaders::Rasterisation()
 }
 
 VkPipeline vk::shaders::MakeLibrary(VkGraphicsPipelineLibraryFlagsEXT part, const VkPipelineShaderStageCreateInfo* stage,
-                                    VkGraphicsPipelineCreateInfo info, void* next)
+                                    VkGraphicsPipelineCreateInfo info, void* next, uint32_t capture)
 {
     VkGraphicsPipelineLibraryCreateInfoEXT library{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT };
     library.pNext = next;
     library.flags = part;
     info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     info.pNext = &library;
-    info.flags = kLibrary;
+    info.flags = kLibrary | capture;
     info.stageCount = stage ? 1 : 0;
     info.pStages = stage;
     info.layout = static_cast<VkPipelineLayout>(vk::pipeline::Layout());
@@ -130,7 +130,7 @@ VkPipeline vk::shaders::MakeLibrary(VkGraphicsPipelineLibraryFlagsEXT part, cons
 namespace
 {
     VkPipeline StageLibrary(shader::Type type, VkShaderModule module, VkFormat depthFormat, int& fromCache,
-                            const VkSpecializationInfo* specialisation = nullptr)
+                            const VkSpecializationInfo* specialisation = nullptr, uint32_t capture = 0)
     {
         // Without a render pass, the shader stages learn from their own
         // rendering info whether there is a depth and stencil attachment:
@@ -166,14 +166,15 @@ namespace
             info.pViewportState = &viewport;
             info.pRasterizationState = &raster;
             made = vk::shaders::MakeLibrary(VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT, &stage, info,
-                                            &rendering);
+                                            &rendering, capture);
         }
         else
         {
             // The tests themselves are set per draw (DepthTestsFor).
             stage.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
             info.pDepthStencilState = &depth;
-            made = vk::shaders::MakeLibrary(VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT, &stage, info, &rendering);
+            made = vk::shaders::MakeLibrary(VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT, &stage, info, &rendering,
+                                            capture);
         }
         if (feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT_EXT)
             fromCache = (feedback.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT_EXT) ? 1 : 0;
@@ -182,7 +183,7 @@ namespace
 }
 
 vk::shaders::Built vk::shaders::Build(shader::Type type, const uint32_t* code, size_t words, bool scaled,
-                                      VkFormat depthFormat)
+                                      VkFormat depthFormat, uint32_t made, uint32_t capture)
 {
     const heap::Owned owned(heap::kShaders);
     Built built;
@@ -198,7 +199,8 @@ vk::shaders::Built vk::shaders::Build(shader::Type type, const uint32_t* code, s
                                           vk::pipeline::PixelTexels()
                                               ? shader::PixelArena::Texels : shader::PixelArena::Storage,
                                           vk::pipeline::UniformVertexConstants()
-                                              ? shader::VertexConstants::Uniform : shader::VertexConstants::Arena);
+                                              ? shader::VertexConstants::Uniform : shader::VertexConstants::Arena,
+                                          made);
     if (!built.translation.ok) return built;
     CountForm(built.translation.controlFlow);
     VkShaderModuleCreateInfo info{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
@@ -214,7 +216,7 @@ vk::shaders::Built vk::shaders::Build(shader::Type type, const uint32_t* code, s
     std::vector<uint32_t>().swap(built.translation.spirv);
     if (vk::pipeline::PipelineLibraries())
     {
-        built.library = StageLibrary(type, built.module, depthFormat, built.fromCache);
+        built.library = StageLibrary(type, built.module, depthFormat, built.fromCache, nullptr, capture);
         if (!built.library) built.fromCache = -1;
         int ignored = -1;
         if (built.library && type == shader::Type::Pixel && AlphaTestVariants() &&

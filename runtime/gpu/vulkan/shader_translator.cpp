@@ -51,15 +51,24 @@ namespace
         Translator(shader::Type type, const uint32_t* words, size_t count, bool scaled,
                    shader::PixelRecord record, shader::PixelConstants constants,
                    shader::VertexOrder order, shader::VertexArena arena, shader::PixelArena pixels,
-                   shader::VertexConstants vertexConstants)
+                   shader::VertexConstants vertexConstants, uint32_t made)
             : m_type(type), m_words(words), m_count(count), m_scaled(scaled),
-              m_waterfall(type == shader::Type::Pixel && record == shader::PixelRecord::Subgroup),
+              m_waterfall(type == shader::Type::Pixel && record == shader::PixelRecord::Subgroup &&
+                          Writes(made, shader::form::kRecord)),
               m_uniformConstants(type == shader::Type::Pixel && constants == shader::PixelConstants::Uniform),
               m_uniformVertexConstants(type == shader::Type::Vertex &&
                                        vertexConstants == shader::VertexConstants::Uniform),
               m_exchange(order == shader::VertexOrder::Guest),
               m_texels(type == shader::Type::Vertex && arena == shader::VertexArena::Texels),
-              m_pixelTexels(pixels == shader::PixelArena::Texels) {}
+              m_pixelTexels(pixels == shader::PixelArena::Texels), m_made(made) {}
+
+        // Whether a module of form `made` has the part `bit` names
+        // (shader::form): the module that fits everything has every part.
+        static bool Writes(uint32_t made, uint32_t bit)
+        {
+            return !(made & shader::form::kFormed) || (made & bit);
+        }
+        bool Writes(uint32_t bit) const { return Writes(m_made, bit); }
 
         shader::Translation Run();
 
@@ -186,6 +195,9 @@ namespace
         // program then finds its own slots' words further on in the record
         // (bindings::kRecordTexelVertexTextures).
         bool m_pixelTexels;
+        // The module's form (shader::form), 0 for the one that fits
+        // everything.
+        uint32_t m_made;
 
         Module m_module;
         shader::Translation m_result;
@@ -573,9 +585,11 @@ namespace
         // read: an input with no output behind it is invalid, and the pixel side
         // counts more than any one vertex shader exports. So every vertex shader
         // exports all sixteen, zeroed until the program writes them -- sixty-four
-        // components, inside the device's 128.
+        // components, inside the device's 128. A module made for the pixel
+        // shader it is drawn with (shader::form) writes the ones its form names.
         if (m_type == shader::Type::Vertex)
-            m_result.interpolatorMask = (1u << kInterpolatorCount) - 1;
+            m_result.interpolatorMask = (m_made & shader::form::kFormed)
+                ? m_made & shader::form::kInterpolators : (1u << kInterpolatorCount) - 1;
     }
 
     // A block holding one array: `count` elements of `element`, `stride` bytes
@@ -739,8 +753,11 @@ namespace
                                uint32_t(BuiltIn::BaseVertex) });
                 Module::EmitString(m_module.Debug(), Op::Name, { m_baseVertex }, "base_vertex");
                 m_entryInterface.push_back(m_baseVertex);
-                m_recordOutput = m_module.Allocate();
-                flat(m_recordOutput, false);
+                if (Writes(shader::form::kRecord))
+                {
+                    m_recordOutput = m_module.Allocate();
+                    flat(m_recordOutput, false);
+                }
             }
             else
             {
@@ -751,8 +768,14 @@ namespace
                     m_module.RequireCapability(kCapabilityGroupNonUniform);
                     m_module.RequireCapability(kCapabilityGroupNonUniformBallot);
                 }
-                m_recordInput = m_module.Allocate();
-                flat(m_recordInput, true);
+                if (Writes(shader::form::kRecord))
+                {
+                    m_recordInput = m_module.Allocate();
+                    flat(m_recordInput, true);
+                }
+                // What a colour is scaled and encoded by is the record's.
+                else if (m_result.colourMask)
+                    Fail("a module made without the record writes colours", m_result.colourMask);
             }
         }
 
@@ -838,13 +861,16 @@ namespace
 
             // A point list needs a point size written, and the program's own
             // export of one is not honoured yet; one pixel is Vulkan's default.
-            const Id pointerOutputFloat = m_module.Pointer(StorageClass::Output, m_float);
-            m_pointSize = m_module.Allocate();
-            Module::Emit(m_module.Declarations(), Op::Variable,
-                         { pointerOutputFloat, m_pointSize, uint32_t(StorageClass::Output) });
-            Module::Emit(m_module.Decorations(), Op::Decorate,
-                         { m_pointSize, uint32_t(Decoration::BuiltIn), uint32_t(BuiltIn::PointSize) });
-            m_entryInterface.push_back(m_pointSize);
+            if (Writes(shader::form::kPointSize))
+            {
+                const Id pointerOutputFloat = m_module.Pointer(StorageClass::Output, m_float);
+                m_pointSize = m_module.Allocate();
+                Module::Emit(m_module.Declarations(), Op::Variable,
+                             { pointerOutputFloat, m_pointSize, uint32_t(StorageClass::Output) });
+                Module::Emit(m_module.Decorations(), Op::Decorate,
+                             { m_pointSize, uint32_t(Decoration::BuiltIn), uint32_t(BuiltIn::PointSize) });
+                m_entryInterface.push_back(m_pointSize);
+            }
 
             // Xenos has no vertex input stage: the sequencer puts the index of the vertex
             // being shaded into r0.x as a float, and the program's own fetch computes an
@@ -958,6 +984,12 @@ namespace
     // texel.
     Id Translator::RecordWord(uint32_t index)
     {
+        // A pixel module made to take no record has none to read.
+        if (m_type == shader::Type::Pixel && !Writes(shader::form::kRecord))
+        {
+            Fail("a module made without the record reads its word", index);
+            return m_module.ConstantU(0);
+        }
         if (m_pixelTexels && m_type == shader::Type::Pixel &&
             index >= bindings::kRecordPixel && index < bindings::kRecordPixel + 4)
             return Emit(Op::CompositeExtract, m_uint,
@@ -1258,7 +1290,11 @@ namespace
         Id target = 0;
         if (m_type == shader::Type::Vertex)
         {
-            if (dest < kInterpolatorCount) target = m_interpolators[dest];
+            if (dest < kInterpolatorCount)
+            {
+                // One this module's form leaves out: nothing reads it.
+                if (!(target = m_interpolators[dest])) return;
+            }
             else if (dest == kExportPosition) target = m_position;
             else if (dest == kExportPointSize) return;      // no point sprites yet
             else if (dest >= kExportMemoryAddress && dest <= kExportMemoryLast)
@@ -2825,7 +2861,7 @@ namespace
                 m_entry[0] = ArenaWords4(texel);
                 m_entry[1] = ArenaWords4(Emit(Op::IAdd, m_uint, { texel, m_module.ConstantU(1) }));
                 m_record = Emit(Op::CompositeExtract, m_uint, { m_entry[0], 0 });
-                Module::Emit(m_module.Code(), Op::Store, { m_recordOutput, m_record });
+                if (m_recordOutput) Module::Emit(m_module.Code(), Op::Store, { m_recordOutput, m_record });
                 base = Emit(Op::CompositeExtract, m_uint, { m_entry[0], 1 });
             }
             else
@@ -2835,7 +2871,7 @@ namespace
                                       { Emit(Op::Bitcast, m_uint, { baseVertex }),
                                         Emit(Op::ShiftLeftLogical, m_uint, { slot, m_module.ConstantU(1) }) });
                 m_record = ArenaWord(entry);
-                Module::Emit(m_module.Code(), Op::Store, { m_recordOutput, m_record });
+                if (m_recordOutput) Module::Emit(m_module.Code(), Op::Store, { m_recordOutput, m_record });
                 base = ArenaWord(Emit(Op::IAdd, m_uint, { entry, m_module.ConstantU(1) }));
             }
 
@@ -2902,7 +2938,7 @@ namespace
                                  { TempPointer(m_module.ConstantS(int32_t(i))), value });
                 }
         }
-        if (m_type == shader::Type::Pixel && !m_waterfall)
+        if (m_type == shader::Type::Pixel && !m_waterfall && m_recordInput)
             m_record = Emit(Op::Load, m_uint, { m_recordInput });
         if (m_waterfall)
         {
@@ -3130,7 +3166,7 @@ namespace
         // colour the screen gets, and ignoring it left every lit surface a
         // fixed fraction of its brightness. After the alpha test, which the
         // hardware runs on the unbiased alpha.
-        if (m_type == shader::Type::Pixel)
+        if (m_type == shader::Type::Pixel && Writes(shader::form::kRecord))
         {
             Id scale = RecordFloat(bindings::kRecordPixel + 2);
             for (Id colour : m_colours)
@@ -3152,7 +3188,7 @@ namespace
         // SpirvShaderTranslator::LinearToPWLGamma (BSD-3). Alpha is not
         // converted, and neither is anything drawn into a target that is not
         // the gamma form.
-        if (m_type == shader::Type::Pixel)
+        if (m_type == shader::Type::Pixel && Writes(shader::form::kRecord))
         {
             Id uint32 = m_module.Int(false);
             Id flag = RecordWord(bindings::kRecordPixel + 3);
@@ -3207,8 +3243,11 @@ namespace
 
         // Window coordinates to clip space, from the transform in the draw's
         // record: xy = xy * scale + offset * w. The identity when the viewport
-        // transform is on, which is every draw but the EDRAM clears.
-        if (m_type == shader::Type::Vertex && m_position)
+        // transform is on, which is every draw but the EDRAM clears: a module
+        // made for those draws (shader::form::kNoWindow) leaves it out, and
+        // with it a fetch and four operations a vertex.
+        if (m_type == shader::Type::Vertex && m_position &&
+            !((m_made & shader::form::kFormed) && (m_made & shader::form::kNoWindow)))
         {
             // Its four floats are one vec4 of the arena (bindings.h).
             static_assert(bindings::kRecordNdc % 4 == 0);
@@ -3232,6 +3271,16 @@ namespace
                                 { term(0), term(1),
                                   Emit(Op::CompositeExtract, m_float, { value, 2 }), w }) });
         }
+        // A diagnostic's form: the vertex outside the view, whatever the
+        // program made of it, and nothing of the program left for a driver to
+        // keep.
+        if (m_type == shader::Type::Vertex && m_position &&
+            (m_made & shader::form::kFormed) && (m_made & shader::form::kNothing))
+            Module::Emit(m_module.Code(), Op::Store,
+                         { m_position,
+                           Emit(Op::CompositeConstruct, m_float4,
+                                { m_module.ConstantF(2.0f), m_module.ConstantF(2.0f),
+                                  m_module.ConstantF(0.5f), m_module.ConstantF(1.0f) }) });
 
         // The discard any kill asked for, now that OpKill can terminate a block
         // without breaking the switch. A straight-line program defers it too,
@@ -3283,10 +3332,10 @@ namespace
 shader::Translation shader::Translate(Type type, const uint32_t* words, size_t count,
                                       bool scaled, PixelRecord record, PixelConstants constants,
                                       VertexOrder order, VertexArena arena, PixelArena pixels,
-                                      VertexConstants vertexConstants)
+                                      VertexConstants vertexConstants, uint32_t made)
 {
     Translator translator(type, words, count, scaled, record, constants, order, arena, pixels,
-                          vertexConstants);
+                          vertexConstants, made);
     return translator.Run();
 }
 

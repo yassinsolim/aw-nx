@@ -908,6 +908,7 @@ namespace vk::renderer::detail
             dispatch.beginRendering(command, &info);
         }
         RecorderInPass() = true;
+        PassStatsBegin(command);
     }
 
     void ResumeRendering()

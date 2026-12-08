@@ -131,9 +131,28 @@ namespace vk::renderer::detail
         // 1: the pixel shader with its alpha test specialised away
         // (shader::kAlphaTestSpecId), for a draw with the test off.
         uint32_t noAlphaTest = 0;
-        uint32_t spare = 0;        // keeps the key whole words with no padding (WordsHash)
+        // The forms the two shaders' modules are in (VertexMade, PixelMade
+        // below), 0 for the modules that fit everything. Also keeps the key
+        // whole words with no padding (WordsHash).
+        uint32_t forms = 0;
         auto operator<=>(const PipelineKey&) const = default;
     };
+
+    // PipelineKey::forms: the vertex shader's form (shader::form), and
+    // kPlainPixel where the pixel shader is the module made to take no record
+    // (a draw that writes no colour's, which reads none).
+    constexpr uint32_t kPlainPixel = 1u << 20;
+    inline uint32_t VertexMade(uint32_t forms)
+    {
+        return (forms & shader::form::kFormed) ? forms & ~kPlainPixel : 0;
+    }
+    inline uint32_t PixelMade(uint32_t forms) { return (forms & kPlainPixel) ? shader::form::kFormed : 0; }
+    // Where a shader is among the shaders (State::shaders): by its microcode's
+    // hash, and a module in a form by a number made of the two.
+    inline uint64_t FormKey(uint64_t hash, uint32_t made)
+    {
+        return made ? hash ^ ((uint64_t(made) + 1) * 0x9E3779B97F4A7C15ull) : hash;
+    }
 
     // A rendering instance's beginning, as the recorder makes it: the two
     // attachments' views, the area, and where there is no dynamic rendering
@@ -208,7 +227,11 @@ namespace vk::renderer::detail
         // draws with the test off (vk::shaders::Built); null where none.
         VkPipeline noAlphaTestLibrary = VK_NULL_HANDLE;
         shader::Type type = shader::Type::Vertex;
-        std::vector<uint32_t> code;     // kept so the shader cache can be written
+        // The microcode, kept so the shader cache can be written; empty for
+        // a module in a form (`made`, shader::form), which the cache leaves
+        // out: it is made again from the draw's own copy of the microcode.
+        std::vector<uint32_t> code;
+        uint32_t made = 0;
 
         // Whether a pipeline can be made with it.
         bool Usable() const { return module != VK_NULL_HANDLE || library != VK_NULL_HANDLE; }
@@ -619,6 +642,10 @@ namespace vk::renderer::detail
         // still be drawing with them, so they go at shutdown.
         std::vector<VkPipeline> replacedPipelines;
         uint64_t shadersBuiltAtDraw = 0, pipelinesLinked = 0, pipelinesOptimised = 0;
+        // MW2_LEAN_VS: the pipelines of modules in a form whose optimised link
+        // has been asked for (FormPipeline), and how many of those are there.
+        std::unordered_set<PipelineKey, WordsHash> formsAsked;
+        uint64_t formPipelines = 0;
         std::vector<Recorded> recorded;   // for the shader cache
 
         // What the command buffer was last told, so a draw that asks for the same
@@ -867,9 +894,23 @@ namespace vk::renderer::detail
     // MW2_PLAY_TURN: the cull on or off, as an arm of a turn has it.
     void ViewCullSet(bool on);
 
+    // ---- MW2_LEAN_VS (renderer_draw.cpp) ----
+    // A draw's vertex shader in the form made for what it is drawn with
+    // (shader::form): kLeanOutputs, the outputs its pixel shader reads and
+    // no others; kLeanWindow, without the window-to-clip transform where the
+    // viewport transform is on. kLeanNothing is a diagnostic: every draw of
+    // the world with a vertex shader that does nothing and puts its vertex
+    // outside the view, which leaves what the chip does for a triangle
+    // before any program runs.
+    enum : uint32_t { kLeanOutputs = 1, kLeanWindow = 2, kLeanNothing = 4 };
+    uint32_t LeanForms();
+    // MW2_PLAY_TURN: the forms on, as an arm of a turn has them.
+    void LeanFormsSet(uint32_t on);
+
     // ---- MW2_PLAY_TURN (renderer_playturn.cpp) ----
     // The levers an arm of the turn can name.
-    enum : uint32_t { kPlayCull = 1, kPlayTable = 2, kPlayDepth = 4, kPlayPost = 8 };
+    enum : uint32_t { kPlayCull = 1, kPlayTable = 2, kPlayDepth = 4, kPlayPost = 8,
+                      kPlayOutputs = 16, kPlayWindow = 32, kPlayNothing = 64 };
     // Whether an arm of the turn names the lever, so that it is started
     // without its own key.
     bool PlayTurnWants(uint32_t lever);
@@ -1275,8 +1316,10 @@ namespace vk::renderer::detail
     // ---- renderer_pipelines.cpp ----
     // `compiling`, from a draw: under AsyncShaders a shader not built yet is
     // handed to the workers and the answer is null with *compiling set.
+    // `made`: the module's form (shader::form); the shader is then found and
+    // kept under FormKey(hash, made).
     const Shader* ShaderFor(shader::Type type, uint64_t hash, const uint32_t* code, size_t words,
-                            bool* compiling = nullptr);
+                            bool* compiling = nullptr, uint32_t made = 0);
     VkPrimitiveTopology TopologyFor(uint32_t primitive);
     // Every piece of a pipeline's state, filled in for one key. A whole
     // pipeline takes all of it; each library takes the part that is its own.
@@ -1302,7 +1345,7 @@ namespace vk::renderer::detail
     // ---- renderer_libraries.cpp ----
     // Translates a shader and compiles it: module and, where the device has
     // them, its stage's pipeline library. Any thread.
-    Shader BuildShader(shader::Type type, const uint32_t* code, size_t words);
+    Shader BuildShader(shader::Type type, const uint32_t* code, size_t words, uint32_t made = 0);
     // A shader compiled since the title loaded it, moved into `out`; waits for
     // one still compiling. False if it was never handed over.
     bool TakePrepared(uint64_t hash, Shader& out);
@@ -1311,12 +1354,16 @@ namespace vk::renderer::detail
     // work, or being built, and `queued` says so -- false only where there
     // are no workers, and the caller builds it itself.
     bool DemandShader(shader::Type type, uint64_t hash, const uint32_t* code, size_t words, Shader& out,
-                      bool& queued);
+                      bool& queued, uint32_t made = 0);
     // A pipeline linked from the two shaders' libraries and the state-only
     // ones, with an optimised link asked for in the background.
     VkPipeline LinkPipeline(const PipelineKey& key, const Shader& vertex, const Shader& pixel);
     // Puts the optimised links that have finished in place of the fast ones.
     void TakeOptimisedPipelines();
+    // MW2_LEAN_VS: the pipeline of modules in a form (PipelineKey::forms),
+    // drawn with only as its optimised link: null until that link is there,
+    // its making asked of the optimiser the first time.
+    VkPipeline FormPipeline(const PipelineKey& key, const Shader& vertex, const Shader& pixel);
     // Every finished frame, so the compiling waits while the world is drawn.
     void NoteFrame(bool world);
     extern std::mutex g_pipelinesMutex;
@@ -1461,4 +1508,15 @@ namespace vk::renderer::detail
     // pixel shader (it may discard and the draw writes depth or stencil), and
     // whether it does only for the alpha test's discard with the test off.
     void PassTimesNoteDraw(bool lateZ, bool lateForAlphaTestOff);
+    // A draw of the pass open that reached the recorder, for MW2_TIME_DRAWS:
+    // its vertex shader, the forms of its pipeline's shaders, whether it
+    // writes no colour, its indices and the vertices they span.
+    void PassTimesDraw(uint64_t vertexShader, uint32_t forms, bool depthOnly, uint32_t indices, uint32_t vertices);
+    // MW2_PLAY_TURN: the arm that draws from the next frame on. The table of
+    // the frames counted so far is written first, so a table is one arm's.
+    void PassTimesArm(const char* arm);
+    // On the recorder, where it begins and ends a rendering instance
+    // (MW2_TIME_STATS).
+    void PassStatsBegin(VkCommandBuffer command);
+    void PassStatsEnd(VkCommandBuffer command);
 }

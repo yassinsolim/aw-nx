@@ -74,6 +74,13 @@ as 0.3.1's.
   `MW2_VIEW_CULL=0`, `MW2_POST_SCENE=0` or `MW2_CHIP_CUTS=0` in
   `sdmc:/aw-nx/.env` turns one off. Not on in the multiplayer programs, where
   they were not measured; docked play was not measured either.
+- **The campaign's heavy scenes run faster again.** Each model's vertex
+  program now writes only what the pixels drawn with it read, instead of
+  every output for every draw. At the console's own clocks Atlas's funeral
+  went from 46 to 50 frames a second and Induction's drop-pod checkpoint
+  from 22 to 26, with the same picture, the drop pod's crew close-up
+  included. `MW2_LEAN_VS=0` in `sdmc:/aw-nx/.env` turns it off. Not on in
+  the multiplayer programs, where it was not measured.
 - **Sharper cutscenes in the hand.** While a cutscene the game draws itself
   plays (Induction's drop pod, the funeral that opens Atlas), the graphics
   chip and the memory are raised as for a film, and the game spends them on
@@ -88,6 +95,62 @@ as 0.3.1's.
   `MW2_CUTSCENE_SHARP=0` in `sdmc:/aw-nx/.env` turns it off.
 
 The entries below are the detail behind these, newest first.
+
+- **Vertex programs in the form made for their draw (`MW2_LEAN_VS=1`, on by
+  default in the Switch's campaign; `horizon::ApplyDefaults`).** A draw's
+  vertex program is translated once more in a form (`shader::form`, a bit
+  field kept with the module and in the pipeline key's `forms`) that writes
+  only the interpolators its pixel shader reads, the record's place only for
+  a pixel shader that takes it (a depth-only draw is paired with the pixel
+  module that takes no record), a point size only for points, and no window
+  transform where the viewport's is on. The module that fits everything
+  wrote sixteen interpolators, the record and a point size from every vertex
+  of every draw: on the console a depth-only vertex cost 10.3 ns an index
+  with them and 2.2 without. A form is one more pipeline library, built by
+  the shader workers at the first draw that asks; its pipeline is never
+  fast-linked (`FormPipeline`): the draw keeps the modules that fit
+  everything until the optimiser's link of the form's pipeline is in.
+
+  On the console a fast link draws no colour until its optimised link
+  replaces it: NVK compiles a fragment shader library before the link gives
+  it its colour formats, and the dead-colour pass of
+  `switch/patches/mesa-mw2nx.patch` takes that for no colour attachment and
+  removes every colour write (the console's own statistics: of 2,700
+  pipelines of Atlas linked both ways the vertex shader the same in every
+  one, the pixel shader a median 42 instructions fast against 549
+  optimised). The forms' work went first, so in Induction's drop pod about
+  130 of the title's pipelines stayed fast-linked 20 s longer than without
+  forms, over the whole of the crew's close-up: the crew dark and
+  untextured (NxGhostHome, 8 Dec). Now the work is ordered
+  (`runtime/gpu/vulkan/job_order.h`, new): the shader workers take a shader a
+  draw waits for first, a form after those and before the load's, and a
+  form only while no fast link waits for its optimised link (the optimiser
+  runs on the CPU time nothing else wants, which compiling forms took); the
+  optimiser takes every fast link's optimised link before any form's. The
+  end of a run says how long fast links were drawn with. Keeping the colour
+  writes in the driver instead was tried: fast links drew right, but every
+  fragment library's key in the pipeline cache changed and the first start
+  with the owner's cache took 330 s to the menu instead of 21, so the patch
+  is left as it is.
+
+  On the console at its own clocks, a launch an arm (8 Dec 2026): Induction
+  from its start, the drop pod's crew close-up the same as without forms
+  look for look; the checkpoint frame under its dialog 22.0 against 26.0
+  frames a second, the chip 46.6 against 39.3 ms; the fast links drawn
+  322 ms on average and 3.1 s at the most, against 338 ms and 2.3 s without
+  forms. Atlas's funeral, the same 95 seconds: 46.2 against 49.9 frames a
+  second, the chip 21.6 against 19.1 ms, the canopy over the grave the same
+  in every look from 220 s on.
+  The title card's letters turning into others as it fades is the title's
+  own: the launch without forms shows it too. `MW2_TIME_DRAWS` and
+  `MW2_TIME_STATS` (new) split the pass timer's table by draws and add the
+  chip's own counts; `MW2_SHADER_STATS` and `MW2_SHADER_IR` say each form's
+  figures. (`runtime/switch/system_switch.cpp`,
+  `runtime/gpu/vulkan/shader_translator.cpp`, `shader_translator.h`,
+  `shader_build.cpp`, `renderer_draw.cpp`, `renderer_libraries.cpp`,
+  `job_order.h`, `renderer_pipelines.cpp`, `renderer_passtime.cpp`,
+  `renderer_playturn.cpp`, `pipeline.cpp`, `tests/shader_forms_test.cpp`,
+  `tests/job_order_test.cpp`)
 
 - **The HOME menu gives back what the boosts hold before the system suspends
   the game (`runtime/switch/home_watch.h`, new).** libnx starts an

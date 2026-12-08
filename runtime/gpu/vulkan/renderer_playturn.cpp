@@ -11,6 +11,13 @@
 //   post   the title's scene draws into its frame at the scene's size
 //          (MW2_POST_SCENE)
 //   all    every one of them
+//   outputs  a vertex shader writes the outputs its pixel shader reads and no
+//            others (MW2_LEAN_VS=outputs)
+//   window   and applies no window transform where the viewport's is on
+//            (MW2_LEAN_VS=window)
+//   lean     both of those (MW2_LEAN_VS=1)
+//   nothing  a diagnostic: the world's vertex shaders do nothing and put
+//            every vertex outside the view (MW2_LEAN_VS=nothing)
 // Unset: base,cull,table+depth,post,all. Each second's report line names the
 // arm (`arm cull`, ...) and each turn's end writes a line, so a table can be
 // made of the seconds of each arm. With MW2_PLAY_TURN unset nothing here runs
@@ -55,6 +62,10 @@ namespace vk::renderer::detail
             if (word == "depth") return kPlayDepth;
             if (word == "post") return kPlayPost;
             if (word == "all") return kPlayCull | kPlayTable | kPlayDepth | kPlayPost;
+            if (word == "outputs") return kPlayOutputs;
+            if (word == "window") return kPlayWindow;
+            if (word == "lean") return kPlayOutputs | kPlayWindow;
+            if (diag::kOn && word == "nothing") return kPlayNothing;
             return 0;
         }
 
@@ -83,7 +94,7 @@ namespace vk::renderer::detail
                     from = plus + 1;
                 }
                 if (known) t.arms.push_back(arm);
-                else if (!name.empty()) LOGW("renderer: MW2_PLAY_ARMS: %s is not base, cull, table, depth, post or all, joined by +", name.c_str());
+                else if (!name.empty()) LOGW("renderer: MW2_PLAY_ARMS: %s is not base, cull, table, depth, post, all, outputs, window or lean, joined by +", name.c_str());
                 at = end + 1;
             }
             if (t.arms.empty()) { t.turn = 0; return; }
@@ -101,6 +112,10 @@ namespace vk::renderer::detail
             gpu::chip_cuts::g_now.store(((arm.levers & kPlayTable) ? gpu::chip_cuts::kTable : 0u) |
                                         ((arm.levers & kPlayDepth) ? gpu::chip_cuts::kDepth : 0u),
                                         std::memory_order_relaxed);
+            LeanFormsSet(((arm.levers & kPlayOutputs) ? kLeanOutputs : 0u) |
+                         ((arm.levers & kPlayWindow) ? kLeanWindow : 0u) |
+                         ((arm.levers & kPlayNothing) ? kLeanNothing : 0u));
+            PassTimesArm(arm.name.c_str());
             report::Variant(arm.name.c_str());
         }
     }

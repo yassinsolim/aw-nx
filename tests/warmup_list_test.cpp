@@ -215,16 +215,20 @@ namespace vk::renderer::detail
     State g;
 
     // A shader compiled as a library of its stage, so a pipeline is a link.
-    Shader BuildShader(shader::Type type, const uint32_t* code, size_t words)
+    Shader BuildShader(shader::Type type, const uint32_t* code, size_t words, uint32_t made)
     {
         Shader shader;
         shader.type = type;
+        shader.made = made;
         shader.code.assign(code, code + words);
         shader.library = VkPipeline(uintptr_t(0x100 + g_shaders.fetch_add(1)));
         return shader;
     }
     bool TakePrepared(uint64_t, Shader&) { return false; }
-    bool DemandShader(shader::Type, uint64_t, const uint32_t*, size_t, Shader&, bool& queued) { return queued = false; }
+    bool DemandShader(shader::Type, uint64_t, const uint32_t*, size_t, Shader&, bool& queued, uint32_t)
+    {
+        return queued = false;
+    }
 
     // The driver's link: a pipeline, and its piece of the heap gone.
     VkPipeline LinkPipeline(const PipelineKey&, const Shader&, const Shader&)
@@ -248,7 +252,8 @@ namespace vk::pipeline
     bool CacheKept() { return true; }
     void SaveCache() {}
     uint32_t CaptureFlags() { return 0; }
-    void LogShaderStats(void*, uint64_t, uint64_t) {}
+    uint32_t CaptureFlagsFor(uint64_t) { return 0; }
+    void LogShaderStats(void*, uint64_t, uint64_t, uint32_t) {}
     void* Layout() { return nullptr; }
     int CreateGraphicsPipeline(const void*, void*, int*) { return VK_ERROR_UNKNOWN; }
 }

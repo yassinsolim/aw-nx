@@ -23,6 +23,7 @@ void*    vk::pipeline::PhysicalDevice() { return nullptr; }
 void*    vk::pipeline::Queue() { return nullptr; }
 uint32_t vk::pipeline::QueueFamily() { return 0; }
 bool     vk::pipeline::PreciseOcclusionQueries() { return false; }
+bool     vk::pipeline::PipelineStatistics() { return false; }
 float    vk::pipeline::MaxAnisotropy() { return 1.0f; }
 bool     vk::pipeline::NonSeamlessCubes() { return false; }
 uint32_t vk::pipeline::MultiDraw() { return 0; }
@@ -65,7 +66,9 @@ void* vk::pipeline::ChooseDevice(void*, const std::string&, uint32_t*) { return 
 bool vk::pipeline::CreationFeedback() { return false; }
 bool vk::pipeline::ShaderStats() { return false; }
 uint32_t vk::pipeline::CaptureFlags() { return 0; }
-void vk::pipeline::LogShaderStats(void*, uint64_t, uint64_t) {}
+void vk::pipeline::LogShaderStats(void*, uint64_t, uint64_t, uint32_t) {}
+bool vk::pipeline::CaptureShader(uint64_t) { return false; }
+uint32_t vk::pipeline::CaptureFlagsFor(uint64_t) { return 0; }
 bool vk::pipeline::CreateDevice(void*, uint32_t, const char* const*, uint32_t, void**, void**, void*)
 {
     return false;
@@ -123,6 +126,7 @@ namespace
         VkQueue queue = VK_NULL_HANDLE;
         uint32_t family = 0;
         bool preciseQueries = false;
+        bool pipelineStatistics = false;
         float maxAnisotropy = 1.0f;
         bool nonSeamlessCubes = false;
         uint32_t multiDraw = 0;   // the most draws one vkCmdDrawMulti*EXT may make
@@ -359,6 +363,10 @@ bool vk::pipeline::CreateDevice(void* physicalDevice, uint32_t family,
     enabled.occlusionQueryPrecise = supported.occlusionQueryPrecise;
     g.preciseQueries = supported.occlusionQueryPrecise;
     if (!g.preciseQueries) NoteFallback("occlusion queries answer some or none");
+    // The chip's own counts of what it was handed and ran, for a diagnostic
+    // that asks (MW2_TIME_STATS, renderer_passtime.cpp).
+    g.pipelineStatistics = supported.pipelineStatisticsQuery && diag::Flag("MW2_TIME_STATS");
+    enabled.pipelineStatisticsQuery = g.pipelineStatistics ? VK_TRUE : VK_FALSE;
     // The title asks for anisotropic filtering on nearly every world texture
     // (2:1, once 4:1), and a sampler cannot give it unless the device enables it.
     enabled.samplerAnisotropy = supported.samplerAnisotropy;
@@ -1808,7 +1816,41 @@ uint32_t vk::pipeline::CaptureFlags()
            (g.shaderIr ? VK_PIPELINE_CREATE_CAPTURE_INTERNAL_REPRESENTATIONS_BIT_KHR : 0);
 }
 
-void vk::pipeline::LogShaderStats(void* pipeline, uint64_t vertexHash, uint64_t pixelHash)
+namespace
+{
+    // MW2_SHADER_IR_FOR's hashes.
+    const std::vector<uint64_t>& CaptureNamed()
+    {
+        static const std::vector<uint64_t> named = [] {
+            std::vector<uint64_t> list;
+            const char* text = env::Text("MW2_SHADER_IR_FOR");
+            while (text && *text)
+            {
+                char* end = nullptr;
+                const uint64_t value = std::strtoull(text, &end, 16);
+                if (end == text) break;
+                list.push_back(value);
+                text = *end == ',' ? end + 1 : end;
+            }
+            return list;
+        }();
+        return named;
+    }
+}
+
+bool vk::pipeline::CaptureShader(uint64_t hash)
+{
+    if (!g.shaderStats) return false;
+    const std::vector<uint64_t>& named = CaptureNamed();
+    return std::find(named.begin(), named.end(), hash) != named.end();
+}
+
+uint32_t vk::pipeline::CaptureFlagsFor(uint64_t vertexHash)
+{
+    return CaptureNamed().empty() || CaptureShader(vertexHash) ? CaptureFlags() : 0;
+}
+
+void vk::pipeline::LogShaderStats(void* pipeline, uint64_t vertexHash, uint64_t pixelHash, uint32_t made)
 {
     if (!g.shaderStats || !pipeline || !g.device) return;
     const VkPipeline handle = static_cast<VkPipeline>(pipeline);
@@ -1862,19 +1904,21 @@ void vk::pipeline::LogShaderStats(void* pipeline, uint64_t vertexHash, uint64_t 
             line += '=';
             line += value;
         }
-        LOGI("shaderstats: vs %016llx ps %016llx stage %s:%s", (unsigned long long)vertexHash,
-             (unsigned long long)pixelHash, stage.c_str(), line.c_str());
+        LOGI("shaderstats: vs %016llx ps %016llx forms %08x stage %s:%s", (unsigned long long)vertexHash,
+             (unsigned long long)pixelHash, made, stage.c_str(), line.c_str());
     }
     // MW2_SHADER_IR=<dir>: what the driver compiled each executable to, as it
     // offers it (Turnip: the NIR and the ir3 disassembly, binning variant
-    // apart), a file each. Only the first pipeline of a vertex shader: the
-    // question is what a vertex costs, and one pixel shader's linking answers it.
+    // apart), a file each; MW2_SHADER_IR=log, lines of the log instead. Only
+    // the first pipeline of a vertex shader in each form: the question is
+    // what a vertex costs, and one pixel shader's linking answers it.
     if (!g.shaderIr) return;
+    const bool intoLog = std::strcmp(g.shaderIr, "log") == 0;
     {
         static std::mutex lock;
         static std::unordered_set<uint64_t> written;
         std::lock_guard held(lock);
-        if (!written.insert(vertexHash).second) return;
+        if (!written.insert(vertexHash ^ pixelHash ^ (uint64_t(made) << 32 | made)).second) return;
     }
     for (uint32_t i = 0; i < count; ++i)
     {
@@ -1903,6 +1947,24 @@ void vk::pipeline::LogShaderStats(void* pipeline, uint64_t vertexHash, uint64_t 
             name += '.';
             token(name, representations[f].name);
             for (char& c : name) if (c == '/' || c == '(' || c == ')') c = '-';
+            if (intoLog)
+            {
+                // A line of the log each line of it: the log's own lines are
+                // cut at their length.
+                const char* at = text[f].data();
+                const char* const end = at + strnlen(at, text[f].size());
+                uint32_t number = 0;
+                while (at < end)
+                {
+                    const char* stop = static_cast<const char*>(std::memchr(at, '\n', size_t(end - at)));
+                    if (!stop) stop = end;
+                    LOGI("shaderir: vs %016llx ps %016llx forms %08x %s %4u| %.*s", (unsigned long long)vertexHash,
+                         (unsigned long long)pixelHash, made, name.c_str(), ++number, int(std::min<ptrdiff_t>(stop - at, 400)),
+                         at);
+                    at = stop + 1;
+                }
+                continue;
+            }
             char path[512];
             std::snprintf(path, sizeof path, "%s/%016llx_%016llx.%s.txt", g.shaderIr,
                           (unsigned long long)vertexHash, (unsigned long long)pixelHash, name.c_str());
@@ -2049,6 +2111,7 @@ void*    vk::pipeline::PhysicalDevice() { return g.physical; }
 void*    vk::pipeline::Queue() { return g.queue; }
 uint32_t vk::pipeline::QueueFamily() { return g.family; }
 bool     vk::pipeline::PreciseOcclusionQueries() { return g.preciseQueries; }
+bool     vk::pipeline::PipelineStatistics() { return g.pipelineStatistics; }
 float    vk::pipeline::MaxAnisotropy() { return g.maxAnisotropy; }
 bool     vk::pipeline::NonSeamlessCubes() { return g.nonSeamlessCubes; }
 uint32_t vk::pipeline::MultiDraw() { return g.multiDraw; }

@@ -188,16 +188,43 @@ namespace shader
     // operands of a constant bank instead of a fetch.
     enum class VertexConstants { Arena, Uniform };
 
+    // A module made for what it is drawn with rather than for anything
+    // (docs/shaders.md, "A vertex shader made for the pixel shader it is
+    // drawn with"). 0 is the module that fits everything: a vertex program
+    // writes all sixteen interpolators, zero until its own exports, the
+    // record's place and a point size, and applies the record's window-to-clip
+    // transform. A form says what its module writes and leaves out; the
+    // program computes the same position either way, instruction for
+    // instruction.
+    namespace form
+    {
+        // The interpolators written, a bit each; the record's flat output; the
+        // point size.
+        constexpr uint32_t kInterpolators = 0xFFFF, kRecord = 1u << 16, kPointSize = 1u << 17;
+        // The record's window-to-clip transform is left out: for a draw with
+        // the viewport transform on, where it is the identity.
+        constexpr uint32_t kNoWindow = 1u << 18;
+        // A diagnostic: the position is a point outside the view and nothing
+        // else is written, so the program is no work at all.
+        constexpr uint32_t kNothing = 1u << 19;
+        // In every form that is one.
+        constexpr uint32_t kFormed = 1u << 31;
+    }
+
     // `words` is the program in host byte order, `count` its length in dwords.
     // `scaled`: the render targets may be larger than the title's, and the
-    // shader reads the record's bindings::kRecordScaled.
+    // shader reads the record's bindings::kRecordScaled. `made`: the form
+    // (above) of a vertex program's module; for a pixel program, a form
+    // without form::kRecord is a module that takes no record, which only a
+    // program that reads none of it can be.
     Translation Translate(Type type, const uint32_t* words, size_t count, bool scaled = false,
                           PixelRecord record = PixelRecord::Subgroup,
                           PixelConstants constants = PixelConstants::Arena,
                           VertexOrder order = VertexOrder::Guest,
                           VertexArena arena = VertexArena::Storage,
                           PixelArena pixels = PixelArena::Storage,
-                          VertexConstants vertexConstants = VertexConstants::Arena);
+                          VertexConstants vertexConstants = VertexConstants::Arena,
+                          uint32_t made = 0);
 
     std::string Describe(const Translation& result);
 }

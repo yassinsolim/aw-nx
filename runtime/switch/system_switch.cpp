@@ -872,6 +872,18 @@ void horizon::ApplyDefaults()
     setenv("MW2_VIEW_CULL", "1", 0);
     setenv("MW2_POST_SCENE", "1", 0);
     setenv("MW2_CHIP_CUTS", "all", 0);
+    // A vertex shader drawn in the form made for its draw: the interpolators
+    // its pixel shader reads and no others, no record or point size where
+    // nothing takes them, no window transform where the viewport's is on
+    // (MW2_LEAN_VS, renderer_draw.cpp). Writing every output from every vertex
+    // was most of a vertex's cost on the console: the frame Induction's first
+    // checkpoint holds went from 46.6 to 39.3 ms of the chip (22 to 26 fps)
+    // and Atlas's funeral 21.6 to 19.1 (46 to 50 fps), with the same picture
+    // (8 Dec 2026): the trees' leaves above the grave, a form's pipeline being
+    // drawn only as its optimised link (FormPipeline), and the drop pod's crew
+    // close-up, a form's work waiting behind every fast link's (job_order.h).
+    // 0 in .env turns it off.
+    setenv("MW2_LEAN_VS", "1", 0);
 #endif
     LOGI("switch: pipeline cache %s, shader cache %s, async pipelines %s, post effects %s, no MSAA %s, no shadow %s,"
          " host-order vertices %s, adaptive %s, detail bias %s",

@@ -701,6 +701,7 @@ void vk::renderer::Shutdown()
     for (auto& [key, target] : g.targets) DestroyTarget(target);
     StopPostScene();
     g.pipelines.clear();
+    g.formsAsked.clear();
     g.lastPipeline = VK_NULL_HANDLE;
     for (State::RecentPipeline& recent : g.recentPipelines) recent = {};
     g.awaited = {};

@@ -29,6 +29,8 @@ namespace vk::renderer::detail
         // pixel shaders' one form for every other N world frames, for a
         // comparison within one run (report::Variant).
         bool g_earlyZHeld = false;
+        // MW2_LEAN_VS (LeanForms): UINT32_MAX until the key has been read.
+        uint32_t g_lean = UINT32_MAX;
     }
 
     void EarlyZFrame(bool world)
@@ -45,6 +47,27 @@ namespace vk::renderer::detail
         g_earlyZHeld = !g_earlyZHeld;
         report::Variant(g_earlyZHeld ? "early-Z held" : "early-Z on");
     }
+
+    // MW2_LEAN_VS=1 (or outputs, window): the forms a draw's vertex shader
+    // may be drawn in (renderer_state.h). The consumer's alone.
+    uint32_t LeanForms()
+    {
+        if (g_lean != UINT32_MAX) return g_lean;
+        const char* text = env::Text("MW2_LEAN_VS");
+        g_lean = !text ? 0u
+               : std::strcmp(text, "outputs") == 0 ? uint32_t(kLeanOutputs)
+               : std::strcmp(text, "window") == 0 ? uint32_t(kLeanWindow)
+               : diag::kOn && std::strcmp(text, "nothing") == 0 ? uint32_t(kLeanNothing)
+               : env::Flag("MW2_LEAN_VS") ? uint32_t(kLeanOutputs | kLeanWindow) : 0u;
+        if (g_lean)
+            LOGI("renderer: MW2_LEAN_VS: a vertex shader is drawn in the form made for its draw:%s%s%s",
+                 (g_lean & kLeanOutputs) ? " the outputs its pixel shader reads and no others;" : "",
+                 (g_lean & kLeanWindow) ? " no window transform where the viewport's is on;" : "",
+                 (g_lean & kLeanNothing) ? " NOTHING drawn of the world (a diagnostic);" : "");
+        return g_lean;
+    }
+
+    void LeanFormsSet(uint32_t on) { g_lean = on; }
 
     void ScissorOf(const gpu::RegisterFile& r, VkRect2D& scissor)
     {
@@ -575,6 +598,72 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         if (!pixel) { Skip("shader not translated"); return; }
     }
 
+    // MW2_LEAN_VS: the vertex shader's module in the form made for this draw
+    // (shader::form) -- the interpolators its pixel shader reads and no
+    // others, the record's place only for a pixel shader that takes it, a
+    // point size only for points, and no window transform where the
+    // viewport's is on. The module that fits everything writes sixteen
+    // interpolators, the record and a point size from every vertex of every
+    // draw, the depth prepass and the shadow maps included, which read none
+    // of them. Only where pipelines are linked from the shaders' libraries:
+    // the form's is one more library, compiled by the workers the first time
+    // a draw asks, and its pipeline is drawn with only once its optimised
+    // link is there (FormPipeline, below). Until then the draw is made with
+    // the modules that fit everything, and whatever it reads (constants,
+    // vertex data, the record) is made for those in any case: all a form
+    // reads, and more. Both compute the position with the same
+    // instructions, so a pass drawn with one tests equal against a depth
+    // drawn with the other.
+    uint32_t forms = 0;
+    const Shader* formedVertex = vertex;
+    const Shader* formedPixel = pixel;
+    if (const uint32_t lean = LeanForms(); lean && vertex->library && pixel->library)
+    {
+        // The pixel shader of a draw that writes no colour as the module that
+        // takes no record: it reads none. Asked for before the vertex
+        // shader's form, which leaves the record out only where this module
+        // is drawn: the ordinary one reads it. Built on the spot, so it is
+        // there unless its build failed.
+        const Shader* plain = nullptr;
+        if (depthOnly && (lean & (kLeanOutputs | kLeanNothing)))
+        {
+            plain = ShaderFor(shader::Type::Pixel, NoPixelHash(), vk::shaders::kNoPixelCode,
+                              std::size(vk::shaders::kNoPixelCode), nullptr, shader::form::kFormed);
+            if (plain && !plain->library) plain = nullptr;
+        }
+        constexpr uint32_t kEverything = shader::form::kFormed | shader::form::kInterpolators |
+                                         shader::form::kRecord | shader::form::kPointSize;
+        const bool transformed = viewportControl.XScale() || viewportControl.YScale();
+        uint32_t made = kEverything;
+        if (diag::kOn && (lean & kLeanNothing) && transformed)
+            made = shader::form::kFormed | shader::form::kNothing | shader::form::kNoWindow;
+        else
+        {
+            if (lean & kLeanOutputs)
+                made = shader::form::kFormed |
+                       (depthOnly ? 0u : pixel->translation.interpolatorMask) |
+                       (plain ? 0u : shader::form::kRecord) |
+                       (topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ? shader::form::kPointSize : 0u);
+            if ((lean & kLeanWindow) && transformed) made |= shader::form::kNoWindow;
+        }
+        if (made != kEverything)
+        {
+            bool waiting = false;
+            const Shader* const formed = ShaderFor(shader::Type::Vertex, call.vertexHash, call.vertexCode,
+                                                   call.vertexWords, &waiting, made);
+            if (formed && formed->library)
+            {
+                formedVertex = formed;
+                forms = made;
+            }
+        }
+        if (plain)
+        {
+            formedPixel = plain;
+            forms |= kPlainPixel;
+        }
+    }
+
     // MW2 clears EDRAM by drawing rectangles with the depth test ALWAYS, depth
     // writes on and the viewport transform off (see ClearAliasedDepth).
     const bool clearRectangles = call.primitive == 8 && depthState.ZWrite() &&
@@ -1038,7 +1127,16 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
     else
     {
         Stopwatch watch(g.pipelineNanoseconds);
-        built = EnsurePipeline(key, *vertex, *pixel, &newPipeline);
+        // MW2_LEAN_VS: the modules in their forms once that pipeline's
+        // optimised link is there; the ones that fit everything until then.
+        if (forms)
+        {
+            PipelineKey formed = key;
+            formed.forms = forms;
+            built = FormPipeline(formed, *formedVertex, *formedPixel);
+            if (!built) forms = 0;
+        }
+        if (!built) built = EnsurePipeline(key, *vertex, *pixel, &newPipeline);
     }
     if (!built) { Skip("pipeline rejected"); return; }
     if (newPipeline && ShaderCachePath())
@@ -1437,6 +1535,7 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         if (every && ++made % every == 0) throw std::bad_alloc();
     }
     gpu::detail::SetCurrentDrawStage("Draw_Record");
+    PassTimesDraw(call.vertexHash, forms, depthOnly, op.count, highestVertex - lowestVertex + 1);
     vk::record::Joining(op);
     if (framePart) PostSceneDrew(call.pixelHash);
     colourTarget->draws++;

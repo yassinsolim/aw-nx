@@ -336,6 +336,35 @@ add_executable(post-scene-test
     "${CMAKE_CURRENT_SOURCE_DIR}/post_scene_test.cpp")
 target_include_directories(post-scene-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME post-scene COMMAND post-scene-test)
+
+# ---- a vertex shader made for the pixel shader it is drawn with ----------------
+# MW2_LEAN_VS's modules (shader::form, runtime/gpu/vulkan/shader_translator.h):
+# the form that names every part is the module that fits everything, word for
+# word; any other declares the outputs its form names and no others, stores to
+# nothing else and is the shorter; leaving the window transform out takes the
+# same code from every form; and the pixel module made to take no record is
+# refused a program that writes a colour. The programs are the view cull's
+# vectors' and three put together in the check. What a form is worth on the
+# chip is a console's to say.
+add_executable(shader-forms-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/shader_forms_test.cpp"
+    "${MW2_RUNTIME}/gpu/vulkan/shader_translator.cpp"
+    "${MW2_RUNTIME}/gpu/vulkan/spirv.cpp")
+target_include_directories(shader-forms-test PRIVATE "${MW2_RUNTIME}")
+target_compile_definitions(shader-forms-test PRIVATE
+    VIEW_CULL_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/data/view_cull.vectors")
+add_test(NAME shader-forms COMMAND shader-forms-test)
+
+# ---- the order the shader workers and the optimiser take their jobs in -------
+# runtime/gpu/vulkan/job_order.h: a shader a draw waits for, newest first, then
+# a vertex shader's form (MW2_LEAN_VS), then the load's; a fast link's
+# optimised link ahead of every form's pipeline. And the drop pod's queue as
+# the console's log has it: however many forms are asked for, a fast link --
+# on the console drawn without colour until then -- waits at most one link
+# longer than it would without them.
+add_executable(job-order-test "${CMAKE_CURRENT_SOURCE_DIR}/job_order_test.cpp")
+target_include_directories(job-order-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME job-order COMMAND job-order-test)
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
@@ -363,4 +392,6 @@ if(WIN32)
     target_link_options(film-ahead-test PRIVATE -static)
     target_link_options(log-queue-test PRIVATE -static)
     target_link_options(view-cull-test PRIVATE -static)
+    target_link_options(shader-forms-test PRIVATE -static)
+    target_link_options(job-order-test PRIVATE -static)
 endif()

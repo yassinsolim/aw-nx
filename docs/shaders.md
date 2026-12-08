@@ -523,6 +523,90 @@ draws is still drawn. The one memory export MW2 depends on, the image pool's
 block copy, is performed on the CPU at that draw (see
 [textures.md](textures.md#the-image-pools-block-copy)).
 
+### Forms of a vertex shader
+
+The module a vertex program is translated to by default fits every draw: it
+writes all sixteen interpolators, the record's place (a flat output the pixel
+shader may read) and a point size, and it applies the record's
+window-to-clip transform. Most draws need far less -- a depth-only draw reads
+none of the outputs -- and on the Switch's GPU those writes were most of a
+vertex's cost (a depth-only vertex 10.3 ns an index with them, 2.2 without).
+
+`MW2_LEAN_VS` ([switches.md](switches.md)) draws a vertex program in a form
+made for its draw (`shader::form` in `shader_translator.h`, a bit field kept
+with the module and in the pipeline's key as `forms`):
+
+| Bits | Written |
+|---|---|
+| `kInterpolators` (0-15) | only the interpolators the draw's pixel shader reads (none for a depth-only draw) |
+| `kRecord` | the record's place, only where the pixel shader takes it; a depth-only draw is paired with the pixel module that takes no record |
+| `kPointSize` | only for point lists |
+| `kNoWindow` | the window transform is left out where the viewport's is on, as it is the identity there |
+| `kFormed` | set in every form, so a form is never the default module's key |
+
+The position is computed by the same instructions in every form, decorated
+`Invariant` and with no contraction, so a lit pass drawn in one form tests
+equal against a depth pass drawn in another.
+
+A form is one more pipeline library, built by the shader workers at the first
+draw that asks for it. Its pipeline is never fast-linked: the draw keeps the
+module that fits everything (and everything it reads, which is all a form
+reads and more) until the optimiser's link of the form's pipeline is in
+(`FormPipeline` in `renderer_libraries.cpp`).
+
+#### Fast links on the console, and the order of the work
+
+A pipeline linked fast from the shaders' libraries is drawn with until its
+optimised link replaces it. On the Switch such a link draws no colour: NVK
+compiles a fragment shader library with render pass state that has no
+attachment information -- a library's colour formats come with the fragment
+output interface, at the link -- and the dead-colour pass of
+`switch/patches/mesa-mw2nx.patch` (`nvk_color_rt_mask`) takes its zero colour
+attachments for none and removes every colour write from the library's pixel
+shader. The optimised link compiles the pixel shader again with the whole
+state, so it draws right. The console's own statistics show it: of 2,700
+pipelines of Atlas linked both ways (`MW2_SHADER_STATS`), the vertex shader
+was the same in every one, and the pixel shader a median 42 instructions in
+the fast link against 549 in the optimised one. That fits the trees' leaves
+above Atlas's grave going while forms were fast-linked, their draws a third
+of the time.
+
+The pass is left as it is. Returning every attachment where the state has no
+attachment information (`vk_render_pass_state_has_attachment_info`) makes
+fast links draw their colours, but it changes every fragment library's key
+in the pipeline cache, and its pixel shaders are compiled whole: on the
+console the first start with a filled cache took 330 s to the menu instead
+of 21 (the start-up's shaders 10 a second instead of 500), December 2026.
+
+So the order of the work matters (`job_order.h`). The shader workers and the
+optimiser each take one job at a time: a shader a draw waits for goes first,
+the newest ahead; a form's module after every one of those and ahead of the
+shaders the load handed over; and a fast link's optimised link ahead of every
+form's pipeline. In the order asked for, a few hundred forms' links queued as
+Induction began held about 130 of the title's pipelines on their fast links
+20 s longer than without forms (NxGhostHome's `gh_d1` against `gh_b1`, the
+heartbeats' `pipelines` and `replaced`), over the whole of the drop pod's
+crew close-up, which came out dark and untextured. In this order the
+launch had its fast links replaced as soon as the launch without forms did
+(3,318 by 146 s in both), and the close-up matched it look for look
+(`lf_a1`, 8 Dec 2026). The title card's letters turning into others as it
+fades is the title's own: the launch without forms shows it too. A fast link
+waits at most one link longer than without forms
+(`tests/job_order_test.cpp`).
+
+The optimiser runs on the CPU time nothing else wants
+(`platform::IdleThreadPriority`), and the workers compiling forms in play
+took that time: in Atlas the fast links were drawn 842 ms on average and
+17.3 s at the most, against 389 ms and 4.1 s without forms, their optimised
+links about 10 s later (`lf_t1` against `lf_t0`). So a worker takes a form
+only while no fast link waits for its optimised link (`order::Next`), and
+outside play it passes the forms held over for the shaders the load handed
+over. With that, 350 ms and 5.0 s in Atlas (`lf_t2`), and in Induction
+322 ms and 3.1 s against 338 ms and 2.3 s without forms (`lf_a2`, `lf_a0`),
+the close-up again the same as without forms. The end of a run says how
+long fast links were drawn with (`renderer: ... the fast link drawn N ms on
+average and M ms at the most until then`).
+
 ### Vertex fetch
 
 Xenos has no vertex input stage. The sequencer writes the vertex index into

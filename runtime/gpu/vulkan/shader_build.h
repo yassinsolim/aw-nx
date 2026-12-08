@@ -55,9 +55,10 @@ namespace vk::shaders
     VkPipelineRasterizationStateCreateInfo Rasterisation();
 
     // A library of one part of a pipeline. `stage` is null for the parts that
-    // hold only state. `next` goes on the library's create info chain.
+    // hold only state. `next` goes on the library's create info chain, and
+    // `capture` (vk::pipeline::CaptureFlags) among its flags.
     VkPipeline MakeLibrary(VkGraphicsPipelineLibraryFlagsEXT part, const VkPipelineShaderStageCreateInfo* stage,
-                           VkGraphicsPipelineCreateInfo info, void* next = nullptr);
+                           VkGraphicsPipelineCreateInfo info, void* next = nullptr, uint32_t capture = 0);
 
     // The specialisation a pixel shader's stage is given for a draw with the
     // alpha test off: shader::kAlphaTestSpecId false.
@@ -82,8 +83,13 @@ namespace vk::shaders
         int fromCache = -1;
     };
     // Any thread: the device, layout and cache are vk::pipeline's.
-    // `scaled`: either scale is past 1 (shader::Translate).
-    Built Build(shader::Type type, const uint32_t* code, size_t words, bool scaled, VkFormat depthFormat);
+    // `scaled`: either scale is past 1 (shader::Translate). `made`: the
+    // module's form (shader::form), 0 for the one that fits everything.
+    // `capture`: the library is compiled with these flags as well
+    // (vk::pipeline::CaptureFlags), for a shader whose compiled form is to
+    // be looked at.
+    Built Build(shader::Type type, const uint32_t* code, size_t words, bool scaled, VkFormat depthFormat,
+                uint32_t made = 0, uint32_t capture = 0);
     void Destroy(Built& built);
 }
 #endif

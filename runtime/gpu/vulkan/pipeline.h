@@ -70,8 +70,19 @@ namespace vk::pipeline
     uint32_t CaptureFlags();
     // Logs the driver's statistics for each executable of a pipeline (a
     // VkPipeline) made with the capture bit, one "shaderstats:" line per stage,
-    // tagged with the vertex and pixel shader hashes it was built from.
-    void LogShaderStats(void* pipeline, uint64_t vertexHash, uint64_t pixelHash);
+    // tagged with the vertex and pixel shader hashes it was built from and
+    // the forms of their modules. With MW2_SHADER_IR=log what the driver
+    // compiled each executable to goes into the log as well, a "shaderir:"
+    // line each line of it.
+    void LogShaderStats(void* pipeline, uint64_t vertexHash, uint64_t pixelHash, uint32_t forms = 0);
+    // MW2_SHADER_IR_FOR=<hex>[,<hex>...], with MW2_SHADER_STATS: whether the
+    // shader of that microcode hash is one of those named, whose own
+    // libraries are compiled with the capture bits and logged -- a pipeline
+    // linked from libraries has the libraries' executables, compiled without.
+    bool CaptureShader(uint64_t hash);
+    // The capture bits of a whole or linked pipeline with that vertex shader:
+    // CaptureFlags when no shaders are named, or it is one of them.
+    uint32_t CaptureFlagsFor(uint64_t vertexHash);
 
     const char* DeviceName();
     // The driver's name ("turnip Mesa driver") and what it says of its
@@ -89,6 +100,9 @@ namespace vk::pipeline
     // Whether an occlusion query may be asked for an exact sample count rather
     // than only "some passed".
     bool     PreciseOcclusionQueries();
+    // Whether the device was made with pipeline statistics queries
+    // (MW2_TIME_STATS).
+    bool     PipelineStatistics();
     // The most a sampler may filter anisotropically; 1 when the device cannot.
     float    MaxAnisotropy();
     // Whether a sampler may filter a cube's faces apart, as Direct3D 9 does.

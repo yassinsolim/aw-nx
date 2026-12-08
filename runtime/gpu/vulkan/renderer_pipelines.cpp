@@ -77,45 +77,51 @@ namespace vk::renderer::detail
     // A shader the title has not drawn with before here: taken from the ones
     // compiled when it was loaded (TakePrepared), or from the workers a draw
     // handed it to (AsyncShaders, the draw skipped until then), or translated
-    // and compiled now -- a stall, which is why the other two exist.
-    const Shader* ShaderFor(shader::Type type, uint64_t hash, const uint32_t* code, size_t words, bool* compiling)
+    // and compiled now -- a stall, which is why the other two exist. A
+    // module in a form (`made`) is one more shader, by FormKey: never among
+    // the ones compiled at load, and its draw is not skipped for it, the
+    // module that fits everything being there to draw with meanwhile.
+    const Shader* ShaderFor(shader::Type type, uint64_t hash, const uint32_t* code, size_t words, bool* compiling,
+                            uint32_t made)
     {
         if (compiling) *compiling = false;
         if (!code || !words) return nullptr;
-        auto& last = g.lastShader[type == shader::Type::Pixel][hash % State::kRecentShaders];
-        if (last.shader && last.hash == hash) return last.shader;
+        const uint64_t key = FormKey(hash, made);
+        auto& last = g.lastShader[type == shader::Type::Pixel][key % State::kRecentShaders];
+        if (last.shader && last.hash == key) return last.shader;
         {
             std::lock_guard lock(g_shadersMutex);
-            auto found = g.shaders.find(hash);
+            auto found = g.shaders.find(key);
             if (found != g.shaders.end())
             {
                 if (!found->second.Usable()) return nullptr;
-                last = { hash, &found->second };
+                last = { key, &found->second };
                 return &found->second;
             }
         }
 
         static const bool traced = diag::Flag("MW2_TRACE_SHADER_LOADS");
         if (traced)
-            LOGI("shader drawn: %s %016llX", type == shader::Type::Pixel ? "pixel" : "vertex", (unsigned long long)hash);
+            LOGI("shader drawn: %s %016llX form %08X", type == shader::Type::Pixel ? "pixel" : "vertex",
+                 (unsigned long long)hash, made);
         Shader entry;
         bool built = false;
         if (compiling && AsyncShaders())
         {
             bool queued = false;
-            built = DemandShader(type, hash, code, words, entry, queued);
+            built = DemandShader(type, key, code, words, entry, queued, made);
             if (!built && queued)
             {
                 *compiling = true;
-                g.drawsAwaitingShaders++;
+                if (!made) g.drawsAwaitingShaders++;
                 return nullptr;
             }
         }
-        if (!built && !TakePrepared(hash, entry))
+        if (!built && (made || !TakePrepared(hash, entry)))
         {
             stutters::Timed timed(stutters::kShaders);
             const auto translateStart = std::chrono::steady_clock::now();
-            entry = BuildShader(type, code, words);
+            entry = BuildShader(type, code, words, made);
             const uint64_t took = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now() - translateStart).count());
             g.translateMicroseconds += took;
@@ -124,13 +130,13 @@ namespace vk::renderer::detail
         }
         const bool ok = entry.Usable();
         if (!ok)
-            LOGW("renderer: %s shader %016llX not usable: %s",
+            LOGW("renderer: %s shader %016llX (form %08X) not usable: %s",
                  type == shader::Type::Vertex ? "vertex" : "pixel",
-                 (unsigned long long)hash,
+                 (unsigned long long)hash, made,
                  entry.translation.ok ? "driver refused the module"
                                       : entry.translation.error.c_str());
         std::lock_guard lock(g_shadersMutex);
-        auto& stored = g.shaders.emplace(hash, std::move(entry)).first->second;
+        auto& stored = g.shaders.emplace(key, std::move(entry)).first->second;
         return ok ? &stored : nullptr;
     }
 
@@ -389,7 +395,7 @@ namespace vk::renderer::detail
         info.pDynamicState = &state.dynamic;
         info.layout = static_cast<VkPipelineLayout>(vk::pipeline::Layout());
 
-        info.flags |= vk::pipeline::CaptureFlags();
+        info.flags |= vk::pipeline::CaptureFlagsFor(key.vertexShader);
 
         gpu::detail::SetCurrentDrawStage("Draw_EnsurePipeline_vkCreateGraphicsPipelines");
         const auto compileStart = std::chrono::steady_clock::now();
@@ -411,7 +417,7 @@ namespace vk::renderer::detail
                  res, key.colourFormat, key.depthFormat, key.topology, key.samples, (unsigned long long)tookMs);
             return VK_NULL_HANDLE;
         }
-        vk::pipeline::LogShaderStats((void*)built, key.vertexShader, key.pixelShader);
+        vk::pipeline::LogShaderStats((void*)built, key.vertexShader, key.pixelShader, key.forms);
         report::PipelineBuilt(fromCache);
         LOGI("renderer: built pipeline %016llX/%016llX in %llu ms%s (handle=%p)",
              (unsigned long long)key.vertexShader, (unsigned long long)key.pixelShader,
@@ -779,8 +785,8 @@ namespace vk::renderer::detail
                 const Shader* pixel = nullptr;
                 {
                     std::lock_guard lock(g_shadersMutex);
-                    auto vIt = g.shaders.find(key.vertexShader);
-                    auto pIt = g.shaders.find(key.pixelShader);
+                    auto vIt = g.shaders.find(FormKey(key.vertexShader, VertexMade(key.forms)));
+                    auto pIt = g.shaders.find(FormKey(key.pixelShader, PixelMade(key.forms)));
                     if (vIt != g.shaders.end() && vIt->second.Usable() &&
                         pIt != g.shaders.end() && pIt->second.Usable())
                     {
@@ -1237,7 +1243,9 @@ namespace vk::renderer::detail
             {
                 std::lock_guard lock(g_shadersMutex);
                 shaders.reserve(g.shaders.size());
-                for (const auto& [hash, shader] : g.shaders) shaders.emplace_back(hash, &shader);
+                // Not a module in a form: it is made from its draw's microcode.
+                for (const auto& [hash, shader] : g.shaders)
+                    if (!shader.made) shaders.emplace_back(hash, &shader);
             }
             // Put together first and written at once: through stdio's small
             // buffer its couple of megabytes were thousands of writes, which
