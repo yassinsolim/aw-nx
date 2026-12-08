@@ -74,6 +74,22 @@ as 0.3.1's.
   `MW2_VIEW_CULL=0`, `MW2_POST_SCENE=0` or `MW2_CHIP_CUTS=0` in
   `sdmc:/aw-nx/.env` turns one off. Not on in the multiplayer programs, where
   they were not measured; docked play was not measured either.
+- **Less work for the processor in each frame.** Where the processor rather
+  than the graphics chip sets the pace (with the chip's clock raised, as by
+  an overclock), the game's renderer spends less of each frame: the
+  textures the game lets go are destroyed on a thread of their own, a texture
+  the game rewrites in a few places is taken as changed without being read
+  whole again, the check of what memory the game wrote looks at sixteen pages
+  at once, and, only while the processor holds the frames back, the cull
+  checks only the larger parts of models and a model's indices are kept from
+  frame to frame. At Nintendo's highest clocks, old and new taking turns in
+  one launch, the renderer's frame at Induction's street went from 34.7 to
+  28.5 ms and the street from 27.7 to 30.1 frames a second; at Atlas's
+  funeral from 17.7 to 13.9 ms and from 49.8 to 53.6 frames a second, with
+  the same picture. In the hand at the console's own clocks, where the chip
+  sets the pace, the cull and the indices stay as they were.
+  `MW2_TEXTURE_DESTROYER=0`, `MW2_TEXTURE_TRUST_WATCH=0`, `MW2_WATCH_WIDE=0`
+  or `MW2_BALANCE=0` in `sdmc:/aw-nx/.env` turns one off. Campaign only.
 - **Sharper cutscenes in the hand.** While a cutscene the game draws itself
   plays (Induction's drop pod, the funeral that opens Atlas), the graphics
   chip and the memory are raised as for a film, and the game spends them on

@@ -123,6 +123,7 @@ static void RollbackInitialise()
     }
 
     gpu::watch::Stop();
+    StopIndexCache();
     g.shadowBase = 0;
     if (g.arenaMapped)
     {
@@ -492,6 +493,7 @@ bool vk::renderer::Initialise()
     LOGI("renderer: %u frame slots of %u KB of arena each", kFrameSlots, g.arenaSlotBytes / 1024);
     if (!MergingDraws())
         LOGI("renderer: MW2_NO_MERGE: every draw is a hardware draw of its own");
+    StartIndexCache();
 
     // Before any command is recorded: the recorder thread only reads these.
     // On Vulkan 1.3 core devices (Mali, Tensor, etc.), the commands may be exported
@@ -747,6 +749,7 @@ void vk::renderer::Shutdown()
     if (g.descriptors) vkDestroyDescriptorPool(g.device, g.descriptors, nullptr);
     gpu::watch::Stop();
     g.shadowBase = 0;
+    StopIndexCache();
     if (g.arenaMapped) vkUnmapMemory(g.device, g.arenaMemory);
     if (g.arena) vkDestroyBuffer(g.device, g.arena, nullptr);
     if (g.arenaMemory) vkFreeMemory(g.device, g.arenaMemory, nullptr);
@@ -822,6 +825,7 @@ void vk::renderer::FreeArenaAtClose()
             if (*view) vkDestroyBufferView(g.device, *view, nullptr);
             *view = VK_NULL_HANDLE;
         }
+    StopIndexCache();
     if (g.arenaMapped) vkUnmapMemory(g.device, g.arenaMemory);
     g.arenaMapped = nullptr;
     if (g.arena) vkDestroyBuffer(g.device, g.arena, nullptr);

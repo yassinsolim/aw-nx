@@ -11,12 +11,25 @@
 //   post   the title's scene draws into its frame at the scene's size
 //          (MW2_POST_SCENE)
 //   all    every one of them
+// and, not in `all`, the renderer's own thread's:
+//   nomerge  every draw a hardware draw of its own (MW2_NO_MERGE)
+//   destroy  let-go textures destroyed on a thread of their own
+//            (MW2_TEXTURE_DESTROYER)
+//   index    16-bit indices kept from frame to frame (MW2_INDEX_CACHE)
+//   big      the cull asks only draws of MW2_VIEW_CULL_BIG triangles or more
+//   wide     the write watch asked sixteen pages at a time (MW2_WATCH_WIDE)
+//   trust    a texture read in the pages written not signed whole to find
+//            out whether it changed (MW2_TEXTURE_TRUST_WATCH)
+//   balance  the cull's least and the kept indices follow whichever of the
+//            renderer's thread and the chip holds the frames back (MW2_BALANCE)
 // Unset: base,cull,table+depth,post,all. Each second's report line names the
 // arm (`arm cull`, ...) and each turn's end writes a line, so a table can be
 // made of the seconds of each arm. With MW2_PLAY_TURN unset nothing here runs
 // and every lever is its own key's.
 #include "renderer_state.h"
+#include "texture_cache.h"
 #include "../draw_cuts.h"
+#include "../memory_watch.h"
 #include "../../env.h"
 #include "../../log.h"
 #include "../../report.h"
@@ -54,6 +67,13 @@ namespace vk::renderer::detail
             if (word == "table") return kPlayTable;
             if (word == "depth") return kPlayDepth;
             if (word == "post") return kPlayPost;
+            if (word == "nomerge") return kPlayNoMerge;
+            if (word == "destroy") return kPlayDestroy;
+            if (word == "index") return kPlayIndex;
+            if (word == "big") return kPlayBig;
+            if (word == "wide") return kPlayWide;
+            if (word == "trust") return kPlayTrust;
+            if (word == "balance") return kPlayBalance;
             if (word == "all") return kPlayCull | kPlayTable | kPlayDepth | kPlayPost;
             return 0;
         }
@@ -83,7 +103,7 @@ namespace vk::renderer::detail
                     from = plus + 1;
                 }
                 if (known) t.arms.push_back(arm);
-                else if (!name.empty()) LOGW("renderer: MW2_PLAY_ARMS: %s is not base, cull, table, depth, post or all, joined by +", name.c_str());
+                else if (!name.empty()) LOGW("renderer: MW2_PLAY_ARMS: %s is not base, cull, table, depth, post, nomerge, destroy, index, big, wide, trust, balance or all, joined by +", name.c_str());
                 at = end + 1;
             }
             if (t.arms.empty()) { t.turn = 0; return; }
@@ -98,6 +118,14 @@ namespace vk::renderer::detail
         {
             ViewCullSet((arm.levers & kPlayCull) != 0);
             PostSceneSet((arm.levers & kPlayPost) != 0);
+            g_playNoMerge = (arm.levers & kPlayNoMerge) != 0;
+            vk::textures::DestroyAside((arm.levers & kPlayDestroy) != 0);
+            IndexCacheSet((arm.levers & kPlayIndex) != 0);
+            ViewCullBig((arm.levers & kPlayBig) != 0);
+            gpu::watch::Wide((arm.levers & kPlayWide) != 0);
+            vk::textures::TrustWatch((arm.levers & kPlayTrust) != 0);
+            // After the arm's own: a balance turn takes its side's.
+            BalanceTurn((arm.levers & kPlayBalance) != 0);
             gpu::chip_cuts::g_now.store(((arm.levers & kPlayTable) ? gpu::chip_cuts::kTable : 0u) |
                                         ((arm.levers & kPlayDepth) ? gpu::chip_cuts::kDepth : 0u),
                                         std::memory_order_relaxed);

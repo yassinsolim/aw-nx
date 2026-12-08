@@ -96,6 +96,10 @@ namespace gpu::watch
     // frame where it has to be looked at again, for eight pages written.
     uint64_t Track(uint32_t physical, uint32_t bytes, uint64_t (*completed)(), uint64_t frame);
     bool Unwritten(uint32_t physical, uint32_t bytes, uint64_t since);
+    // MW2_WATCH_WIDE=1, or a `wide` turn of MW2_PLAY_TURN: on the Switch,
+    // Unwritten asks sixteen pages at a time where it asked one. Ring
+    // consumer only.
+    void Wide(bool on);
     // Track for a reader whose copy is not worth making of pages the title
     // keeps writing -- a draw's vertex window kept from frame to frame: paced
     // as the shadow's copies are, and 0 while a page of the range waits.

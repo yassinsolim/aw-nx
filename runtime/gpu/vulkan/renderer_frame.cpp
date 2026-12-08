@@ -264,6 +264,7 @@ namespace vk::renderer::detail
         PassTimesBegin(g.slot);
         g.arenaUsed = 0;
         BeginKeptVertices();
+        BeginIndexCache();
         g.indexStream = g.tableStream = {};
         g.drawTableOpen = false;
         g.pixelWindow.valid = false;
@@ -613,6 +614,7 @@ namespace vk::renderer::detail
         ViewCullFrame(worldDrawn);
         gpu::chip_cuts::Frame(worldDrawn);
         PlayTurnFrame(worldDrawn);
+        BalanceFrame(worldDrawn);
         adaptive::Frame(worldDrawn, SceneNow());
         SetCutsceneActive(!worldDrawn);
         if (worldDrawn)
