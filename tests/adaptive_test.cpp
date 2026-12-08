@@ -21,6 +21,8 @@
 //   * A run's play summed up for a performance report (Tally): its frames a
 //     second, the frames a second of its slowest hundredth of frames, and
 //     what the frames waited for in most of it.
+//   * The sharper cutscene's step up (SharpLevel) goes as far up the scene's
+//     shares as a frame still fits the room, half of a frame its pixels.
 #include "adaptive.h"
 
 #include <cstdio>
@@ -291,6 +293,24 @@ int main()
         Check(limits.Result().limit == Session::kCpu, "then the processor in most of it");
         for (int window = 0; window < 8; window++) limits.Window(Window(60, -1, 5.0));
         Check(limits.Result().limit == Session::kUnknown, "a chip that keeps no clock in most of it: not known");
+    }
+
+    // The sharper cutscene's step up (SharpLevel): as far up as the careful
+    // estimate -- half of a frame its pixels -- keeps a frame under the room.
+    {
+        constexpr float kShares[] = { 1.0f, 0.92f, 0.84f, 0.76f, 0.70f, 0.64f, 0.58f };
+        const auto grown = [&](uint32_t from, uint32_t to, double took) {
+            return took * (0.5 + 0.5 * double(kShares[to]) * kShares[to] / (double(kShares[from]) * kShares[from]));
+        };
+        Check(adaptive::SharpLevel(kShares, 6, 10.0, 27.3) == 0, "10 ms at 58% under 27.3: the whole scene");
+        Check(grown(6, 0, 10.0) < 27.3, "the whole scene's estimate from 10 ms fits");
+        Check(adaptive::SharpLevel(kShares, 6, 15.0, 27.3) == 1, "15 ms at 58%: 92%, the whole scene's 29.8 ms would not fit");
+        Check(grown(6, 0, 15.0) >= 27.3 && grown(6, 1, 15.0) < 27.3, "and 92% is the largest that does");
+        Check(adaptive::SharpLevel(kShares, 6, 26.0, 27.3) == 6, "26 ms at 58%: no step fits, it stays");
+        Check(adaptive::SharpLevel(kShares, 3, 23.0, 27.3) == 2, "from 76% with 23 ms: to 84%, not 92% (28.3 ms)");
+        Check(adaptive::SharpLevel(kShares, 3, 18.0, 27.3) == 0, "from 76% with 18 ms: the whole scene (24.6 ms)");
+        Check(adaptive::SharpLevel(kShares, 0, 1.0, 27.3) == 0, "at the whole scene: nothing above it");
+        Check(adaptive::SharpLevel(kShares, 4, 20.0, 20.0) == 4, "a frame already at the room: it stays");
     }
 
     std::printf("%d checks, %d failures\n", g_checks, g_failures);

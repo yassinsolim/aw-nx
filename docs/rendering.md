@@ -818,6 +818,20 @@ size and the renderer draws into a part of them, from the first pixel:
   difference of a channel between the whole scene and 70% of its width is
   5.1 to 5.5 of 255, between two frames at one size 2.5 to 3.5 (the weapon
   sways and the smoke drifts at that clock too).
+- **A sharper cutscene** (`MW2_CUTSCENE_SHARP`, the Switch's campaign,
+  [switches.md](switches.md)): while an in-engine cutscene counts for the
+  load boost, in the hand, with the graphics chip and the memory raised for
+  it (`loadboost::SharpScene`, [load_boost.h](../runtime/load_boost.h)), a
+  frame is given two of the display's refreshes (33.3 ms at 60 Hz) instead
+  of one, there are no shadows to give up first (they are play's), and the
+  step up goes as far as the same careful estimate says a frame still fits
+  in 82% of that (`adaptive::SharpLevel`) after two windows with room, not
+  a step after a second and a half; a step that has had to come down again
+  waits the second and a half. When the cutscene stops counting the scene
+  goes straight back to the step it had when it began, before the clocks
+  are given back half a second later. The log says `renderer: a sharper
+  cutscene: ...` and `renderer: the sharper cutscene is over at ...`, and at
+  exit what share each size had of the sharper cutscenes' frames.
 
 The log says at start-up what the scene may be drawn down to and at exit
 what share of the world's frames had each size; `MW2_REPORT_SECONDS` says it

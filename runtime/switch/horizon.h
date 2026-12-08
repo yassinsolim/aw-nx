@@ -46,11 +46,12 @@ namespace horizon
     // known here, or the CPU override it holds is the player's.
     bool LoadBoost(bool raise, const char* why, uint32_t number, double seconds);
     // The film boost beside it (load_boost.h): the graphics chip and the
-    // memory at Nintendo's highest while a movie with sound plays in the
-    // hand, the same way, each clock on its own: one whose override in
-    // Horizon-OC is the player's is left, and the other is still taken.
-    // False for a raise of neither.
-    bool FilmBoost(bool raise, const char* why, uint32_t number, double seconds);
+    // memory at Nintendo's highest while a movie with sound plays, or for the
+    // sharper cutscene an in-engine cutscene, in the hand, the same way, each
+    // clock on its own: one whose override in Horizon-OC is the player's is
+    // left, and the other is still taken. Returns the clocks taken or given
+    // back, a bit each (load_boost.h's Bit); 0 for a raise of neither.
+    uint32_t FilmBoost(bool raise, const char* why, uint32_t number, double seconds);
 
     // The switches the Android app sets for a player, where .env has not:
     // the pipeline and shader caches on the SD card, and pipelines compiled

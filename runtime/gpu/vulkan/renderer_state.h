@@ -702,6 +702,13 @@ namespace vk::renderer::detail
             uint64_t busyAt = 0;
             uint32_t frames = 0, settle = 0, calm = 0;
             uint64_t framesAt[kLevels]{};
+            // The sharper cutscene (loadboost::SharpScene): on now; the step
+            // the scene had when it began, which it goes back to at its end;
+            // whether a step up had to come down again in it; and its frames
+            // at each step.
+            bool sharp = false, backedOff = false;
+            uint32_t before = 0;
+            uint64_t sharpAt[kLevels]{};
         } scene;
 
         // So a frame is not overwritten while it is on screen.

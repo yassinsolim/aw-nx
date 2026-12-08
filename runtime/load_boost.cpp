@@ -42,9 +42,15 @@ namespace
     std::atomic<bool> g_raised{ false };   // a raise is held (Raised)
     uint32_t g_raises = 0;
     int64_t g_raisedAt = 0, g_heldMs = 0;
-    // The film boost's own count, beside the CPU's.
-    uint32_t g_filmRaises = 0;
+    // The film boost's own count, beside the CPU's, and of its raises those
+    // for a sharper cutscene.
+    uint32_t g_filmRaises = 0, g_sharpRaises = 0;
     int64_t g_filmRaisedAt = 0, g_filmHeldMs = 0;
+    // The film boost's hold took the graphics chip (not only the memory: the
+    // GPU's override may be the player's), and the sharper cutscene's scene
+    // may grow (SharpScene).
+    bool g_filmGpu = false;
+    std::atomic<bool> g_sharp{ false };
 
     // The dvar that says an in-engine cutscene has the view (load_boost.h's
     // kCutsceneDvar), once the title has registered it; 0 until then, and in
@@ -136,13 +142,15 @@ namespace
 #endif
     }
 
-    bool FilmRaise()
+    // The clocks the film boost took (load_boost.h's Bit); 0, none.
+    uint32_t FilmRaise(loadboost::Reason reason)
     {
 #if defined(MW2_SWITCH)
-        return horizon::FilmBoost(true, "a film", g_filmRaises + 1, 0.0);
+        return horizon::FilmBoost(true, loadboost::FilmRaisedFor(reason), g_filmRaises + 1, 0.0);
 #else
-        LOGI("clocks: raised for a film (film raise %u; this build sets no clock)", g_filmRaises + 1);
-        return true;
+        LOGI("clocks: raised for %s (film raise %u; this build sets no clock)", loadboost::FilmRaisedFor(reason),
+             g_filmRaises + 1);
+        return loadboost::kFilmModules;
 #endif
     }
 
@@ -180,10 +188,10 @@ void loadboost::WorldFrame(bool world)
     g_world.Frame(now, true);
 }
 
-void loadboost::Begin(bool film)
+void loadboost::Begin(bool film, bool sharp)
 {
     if (g_machine) return;
-    g_machine = new Machine(NowMs(), film);
+    g_machine = new Machine(NowMs(), film, sharp);
     Poll();
 }
 
@@ -225,23 +233,30 @@ void loadboost::Poll()
     }
     if (decision.film == Change::Raise)
     {
-        if (FilmRaise())
+        if (const uint32_t taken = FilmRaise(decision.filmReason))
         {
             g_filmRaises++;
+            if (decision.filmReason == Reason::Cutscene) g_sharpRaises++;
             g_filmRaisedAt = signals.now;
+            g_filmGpu = (taken & Bit(clocks::kGpu)) != 0;
         }
         else g_machine->FilmRefused();
     }
     else if (decision.film == Change::GiveBack)
     {
         g_filmHeldMs += decision.filmHeldMs;
+        g_filmGpu = false;
         FilmGiveBack(decision.filmEnded, decision.filmHeldMs);
     }
+    // The scene grows only with the graphics chip itself raised.
+    g_sharp.store(g_filmGpu && g_machine->SharpNow(), std::memory_order_relaxed);
 }
 
 bool loadboost::Raised() { return g_raised.load(std::memory_order_relaxed); }
 
 bool loadboost::SoundMovieOpen() { return g_soundMovies.load(std::memory_order_relaxed) > 0; }
+
+bool loadboost::SharpScene() { return g_sharp.load(std::memory_order_relaxed); }
 
 void loadboost::Report()
 {
@@ -256,8 +271,8 @@ void loadboost::Report()
     if (g_filmRaises)
     {
         const int64_t held = g_filmHeldMs + (g_machine->FilmHeld() ? NowMs() - g_filmRaisedAt : 0);
-        LOGI("clocks: the film boost raised the graphics chip and the memory %u time%s, %.1f s in all", g_filmRaises,
-             g_filmRaises == 1 ? "" : "s", double(held) / 1000.0);
+        LOGI("clocks: the film boost raised the graphics chip and the memory %u time%s, %.1f s in all (%u of them for a"
+             " sharper cutscene)", g_filmRaises, g_filmRaises == 1 ? "" : "s", double(held) / 1000.0, g_sharpRaises);
     }
 }
 
@@ -267,10 +282,10 @@ void loadboost::BeginTrace()
     // MW2_LOAD_BOOST_LOG=1: a build with no clock to set runs the rules and
     // logs them.
     if (!env::Flag("MW2_LOAD_BOOST_LOG") || !On(std::getenv("MW2_LOAD_BOOST"))) return;
-    const bool film = FilmOn(std::getenv("MW2_FILM_BOOST"));
-    LOGI("clocks: MW2_LOAD_BOOST_LOG=1: the load boost's decisions are logged%s; this build sets no clock",
-         film ? ", the film boost's with them" : "");
-    Begin(film);
+    const bool film = FilmOn(std::getenv("MW2_FILM_BOOST")), sharp = SharpOn(std::getenv("MW2_CUTSCENE_SHARP"));
+    LOGI("clocks: MW2_LOAD_BOOST_LOG=1: the load boost's decisions are logged%s%s; this build sets no clock",
+         film ? ", the film boost's with them" : "", sharp ? ", the sharper cutscene's too" : "");
+    Begin(film, sharp);
     platform::StartThread([](void*) {
         for (;;)
         {

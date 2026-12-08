@@ -21,6 +21,17 @@
 //     a cutscene's movie; not the in-engine cutscene, not play, never docked
 //     (docking gives them back at once). A clock whose override in
 //     Horizon-OC is the player's is left; MW2_FILM_BOOST=0 turns it off.
+//   * The sharper cutscene (MW2_CUTSCENE_SHARP) takes the same two clocks by
+//     the same hold while an in-engine cutscene counts, in the hand: the
+//     title card's raise runs on into the cutscene, a movie over it is no
+//     second raise; the scene's flag (loadboost::SharpScene) is on while the
+//     cutscene counts and the GPU itself is raised, and off in the pass the
+//     cutscene stops counting, before the clocks go back ("the cutscene
+//     ended", "the game is paused" after 3 s of a pause, "it took too long"
+//     at 240 s, "the console was docked" at once, "the game is not in
+//     front"). An override of the player's is left a clock at a time, and
+//     the memory alone raised grows no scene. MW2_CUTSCENE_SHARP=0 or the
+//     load boost off: the CPU alone, or nothing.
 //   * A raise lasts two seconds at least, and a movie that ends as the next
 //     begins is one raise. The console's own is back within a second of the
 //     last of what asked for the raise.
@@ -108,10 +119,11 @@ namespace
     // BoostGiveBack, FilmRaise and FilmGiveBack, on that console: what the
     // runtime knows is set here as the title and the renderer would set it,
     // and Tick is the presenter's pass. `film`: the film boost runs beside the
-    // CPU's (MW2_FILM_BOOST).
+    // CPU's (MW2_FILM_BOOST); `sharp`: the sharper cutscene does
+    // (MW2_CUTSCENE_SHARP).
     struct Run
     {
-        explicit Run(bool film = false) : machine(0, film) {}
+        explicit Run(bool film = false, bool sharp = false) : machine(0, film, sharp) {}
 
         Console console;
         loadboost::Machine machine;
@@ -133,6 +145,9 @@ namespace
         uint32_t playersFilm = 0;
         uint32_t filmAttempts = 0, filmRaises = 0, filmTaken = 0;
         std::vector<Change_> filmChanges;
+        // loadboost::SharpScene after each pass: the two clocks held for an
+        // in-engine cutscene, the graphics chip among them.
+        bool sharpScene = false;
 
         // Horizon-OC's hoc-clk, with `hoc` on (system_switch.cpp's path there):
         // the CPU override asked of it, by the boost or by the player's
@@ -184,7 +199,7 @@ namespace
                         if (take & loadboost::Bit(m)) console.Set(m, loadboost::RateHz(m));
                     filmTaken = take;
                     filmRaises++;
-                    filmChanges.push_back({ now, true, "a film" });
+                    filmChanges.push_back({ now, true, loadboost::FilmRaisedFor(d.filmReason) });
                 }
             }
             else if (d.film == Change::GiveBack)
@@ -194,6 +209,7 @@ namespace
                 filmTaken = 0;
                 filmChanges.push_back({ now, false, loadboost::GivenBackFor(d.filmEnded) });
             }
+            sharpScene = (filmTaken & loadboost::Bit(clocks::kGpu)) && machine.SharpNow();
             if (d.change == Change::Raise)
             {
                 attempts++;
@@ -1673,6 +1689,280 @@ namespace
             Check(run.filmRaises == 2 && run.console.FilmRaised(), "the next film: raised");
         }
     }
+
+    // ---- the sharper cutscene ----------------------------------------------
+
+    // A level begun and played, the world drawn: the start-up's and the load's
+    // raises are over at 60 s.
+    void ToPlay(Run& run, Clock& clock)
+    {
+        run.menuMovies++;
+        clock.To(40.0);
+        run.LevelLoads();
+        clock.To(50.0);
+        clock.WorldOn(true);
+        clock.To(60.0);
+    }
+
+    void TheSharperCutscene(int64_t tickMs)
+    {
+        // An in-engine cutscene in the hand, the film boost off: the graphics
+        // chip and the memory raised as for a movie and the scene's flag on
+        // while it counts; the flag off in the pass the word is taken back,
+        // the two clocks back within a second, "the cutscene ended"; the
+        // CPU's own raise for it as ever.
+        const std::string name = "the sharper cutscene, a pass every " + std::to_string(tickMs) + " ms: ";
+        Run run(false, true);
+        Clock clock(run, tickMs);
+        ToPlay(run, clock);
+        Check(run.console.FilmOwn() && run.filmChanges.empty() && !run.sharpScene, name + "play: nothing raised");
+        run.cutscene = true;
+        clock.To(60.2);
+        Check(run.console.FilmRaised() && run.sharpScene && run.held,
+              name + "the cutscene: all three raised within 0.2 s, the scene's flag on: " + FilmSaid(run));
+        clock.To(120.0);
+        Check(run.console.FilmRaised() && run.sharpScene && run.filmChanges.size() == 1, name + "held through it");
+        run.cutscene = false;
+        const int64_t ended = clock.now;
+        clock.To(120.0 + double(tickMs) / 1000.0 + 0.002);
+        Check(!run.sharpScene && run.console.FilmRaised(),
+              name + "the word taken back: the flag off in the next pass, the clocks not yet given back");
+        clock.To(121.5);
+        Check(run.console.Own() && run.filmChanges.size() == 2, name + "then all three back: " + FilmSaid(run));
+        if (run.filmChanges.size() == 2)
+        {
+            Check(At(run.filmChanges[0], 60.0, 0.2, true, "a sharper cutscene"), name + "raised for a sharper cutscene: " + FilmSaid(run));
+            Check(!run.filmChanges[1].raise && run.filmChanges[1].why == "the cutscene ended" &&
+                      run.filmChanges[1].ms - ended <= loadboost::kQuietMs + 2 * tickMs,
+                  name + "given back within the quiet half second, the cutscene ended: " + FilmSaid(run));
+        }
+        bool cpu = false;
+        for (const Change_& c : run.changes) cpu |= c.raise && c.why == "an in-engine cutscene" && c.ms >= Ms(60.0);
+        Check(cpu, name + "the CPU raised for the cutscene as ever: " + Said(run));
+        clock.To(200.0);
+        Check(run.filmRaises == 1 && run.console.Own() && !run.sharpScene, name + "play after it: nothing");
+    }
+
+    void TheSharperCutscenesSwitch()
+    {
+        Check(loadboost::SharpOn(nullptr) == loadboost::kSharpByDefault && loadboost::SharpOn("") == loadboost::kSharpByDefault,
+              "MW2_CUTSCENE_SHARP unset or empty: the default");
+        Check(!loadboost::SharpOn("0") && loadboost::SharpOn("1") && loadboost::SharpOn("yes"), "MW2_CUTSCENE_SHARP: 0 off, else on");
+        Check(loadboost::kSharpByDefault, "the sharper cutscene is on by default");
+        Check(std::string(loadboost::FilmRaisedFor(Reason::Cutscene)) == "a sharper cutscene" &&
+                  std::string(loadboost::FilmRaisedFor(Reason::Movie)) == "a film",
+              "the log's words for the two raises");
+        // Off: the cutscene raises the CPU alone (the film boost's own Induction checks it with the film boost on).
+        {
+            Run run(true, false);
+            Clock clock(run, 16);
+            ToPlay(run, clock);
+            run.cutscene = true;
+            clock.To(90.0);
+            Check(run.held && run.console.FilmOwn() && run.filmAttempts == 0 && !run.sharpScene,
+                  "MW2_CUTSCENE_SHARP=0: the CPU alone for the cutscene");
+        }
+        // The load boost off (MW2_LOAD_BOOST=0, the player's clocks): nothing.
+        {
+            Run run(true, true);
+            run.enabled = false;
+            Clock clock(run, 16);
+            ToPlay(run, clock);
+            run.cutscene = true;
+            clock.To(90.0);
+            Check(run.console.Sets() == 0 && run.filmChanges.empty() && !run.sharpScene, "the load boost off: no sharper cutscene");
+        }
+        // The word in a menu, no world drawn: no cutscene, nothing raised.
+        {
+            Run run(false, true);
+            Clock clock(run, 16);
+            run.menuMovies++;
+            clock.To(40.0);
+            run.cutscene = true;
+            clock.To(60.0);
+            Check(run.filmAttempts == 0 && !run.sharpScene, "the word with no world drawn: nothing");
+        }
+    }
+
+    void APauseOverASharperCutscene()
+    {
+        // The save-device box over it: three seconds held, then the flag off
+        // and the two clocks back, "the game is paused"; raised again when the
+        // pause ends with the word still said; the 240 s cap from the first
+        // word; a word that stays is not raised for again.
+        Run run(false, true);
+        Clock clock(run, 16);
+        ToPlay(run, clock);
+        run.cutscene = true;
+        clock.To(70.0);
+        Check(run.sharpScene && run.console.FilmRaised(), "a pause over it: raised before it");
+        run.paused = true;
+        clock.To(72.9);
+        Check(run.sharpScene && run.console.FilmRaised(), "a pause under three seconds: held");
+        clock.To(73.05);
+        Check(!run.sharpScene, "three seconds of pause: the flag off");
+        clock.To(73.7);
+        Check(run.console.FilmOwn() && run.filmChanges.size() == 2 && run.filmChanges[1].why == "the game is paused",
+              "then the two clocks back, the game is paused: " + FilmSaid(run));
+        clock.To(100.0);
+        Check(run.filmRaises == 1 && run.console.FilmOwn() && !run.sharpScene, "not raised while the pause lasts");
+        run.paused = false;
+        clock.To(100.1);
+        Check(run.filmRaises == 2 && run.sharpScene && run.console.FilmRaised() && run.filmChanges.back().why == "a sharper cutscene",
+              "the pause over, the word still said: raised again: " + FilmSaid(run));
+        clock.To(299.9);
+        Check(run.sharpScene, "held to the cap");
+        clock.To(300.05);
+        Check(!run.sharpScene, "240 s from the first word: the flag off");
+        clock.To(300.7);
+        Check(run.console.FilmOwn() && !run.filmChanges.empty() && run.filmChanges.back().why == "it took too long",
+              "and the clocks back, it took too long: " + FilmSaid(run));
+        clock.To(400.0);
+        Check(run.filmRaises == 2, "a word that stays: not raised again");
+        run.cutscene = false;
+        clock.To(401.0);
+        run.cutscene = true;
+        clock.To(401.2);
+        Check(run.filmRaises == 3 && run.sharpScene, "taken back and said again: raised");
+    }
+
+    void ASharperCutsceneDockedAndAway()
+    {
+        // Docked in the middle of it: given back in that pass, inside the
+        // minimum hold; never raised docked; raised again in the hand.
+        {
+            Run run(false, true);
+            Clock clock(run, 16);
+            ToPlay(run, clock);
+            run.cutscene = true;
+            clock.To(60.5);
+            Check(run.sharpScene && run.console.FilmRaised(), "docked mid-cutscene: raised in the hand");
+            run.console.Dock(true);
+            clock.To(60.52);
+            Check(!run.sharpScene && run.filmChanges.size() == 2 && run.filmChanges[1].why == "the console was docked" &&
+                      run.console.FilmOwn() && run.console.raisedDocked == 0,
+                  "docked: given back in the next pass: " + FilmSaid(run));
+            clock.To(70.0);
+            Check(run.filmRaises == 1 && run.held && !run.sharpScene, "not raised docked; the CPU held for the cutscene");
+            run.console.Dock(false);
+            clock.To(70.02);
+            Check(run.filmRaises == 2 && run.sharpScene, "in the hand again: raised: " + FilmSaid(run));
+        }
+        // Docked from the start: the two clocks never touched.
+        {
+            Run run(false, true);
+            run.console.Dock(true);
+            Clock clock(run, 16);
+            ToPlay(run, clock);
+            run.cutscene = true;
+            clock.To(90.0);
+            Check(run.filmAttempts == 0 && run.console.sets[1] == 0 && run.console.sets[2] == 0 && !run.sharpScene,
+                  "docked from the start: nothing for the cutscene but the CPU");
+        }
+        // The HOME menu in front: the world stops; given back, the game is not in front.
+        {
+            Run run(false, true);
+            Clock clock(run, 16);
+            ToPlay(run, clock);
+            run.cutscene = true;
+            clock.To(65.0);
+            run.inFocus = false;
+            clock.WorldOn(false);
+            clock.To(66.5);
+            Check(run.console.FilmOwn() && !run.sharpScene && !run.filmChanges.empty() &&
+                      run.filmChanges.back().why == "the game is not in front",
+                  "HOME over a sharper cutscene: given back: " + FilmSaid(run));
+        }
+    }
+
+    void TheSharperCutsceneAndThePlayersClocks()
+    {
+        // His GPU and memory overrides: asked once a cutscene, nothing set, no flag.
+        {
+            Run run(false, true);
+            run.playersFilm = loadboost::kFilmModules;
+            Clock clock(run, 16);
+            ToPlay(run, clock);
+            run.cutscene = true;
+            clock.To(90.0);
+            Check(run.filmAttempts == 1 && run.console.sets[1] == 0 && run.console.sets[2] == 0 && !run.sharpScene && run.held,
+                  "his overrides: asked once, nothing set, the CPU raised");
+            run.cutscene = false;
+            clock.To(91.0);
+            run.cutscene = true;
+            clock.To(95.0);
+            Check(run.filmAttempts == 2 && !run.sharpScene, "the next cutscene: asked once more");
+        }
+        // His GPU override alone: the memory raised, and the scene does not
+        // grow on the memory alone.
+        {
+            Run run(false, true);
+            run.playersFilm = loadboost::Bit(clocks::kGpu);
+            Clock clock(run, 16);
+            ToPlay(run, clock);
+            run.cutscene = true;
+            clock.To(65.0);
+            Check(run.console.sets[1] == 0 && run.console.rate[2] == 1600000000u && !run.sharpScene,
+                  "his GPU override: the memory raised alone, no flag");
+            run.cutscene = false;
+            clock.To(66.0);
+            Check(run.console.FilmOwn(), "and given back alone");
+        }
+    }
+
+    void AFilmAndASharperCutscene()
+    {
+        // The title card over the world, and the cutscene's word as it
+        // closes: one raise from the card on, the flag on with the cutscene,
+        // given back as the cutscene ends.
+        {
+            Run run(true, true);
+            Clock clock(run, 16);
+            run.menuMovies++;
+            clock.To(47.573);
+            run.LevelLoads();
+            run.MovieOpens(Kind::Sound);                  // seoul_load.bik
+            clock.To(56.571);
+            clock.WorldOn(true);
+            clock.To(56.585);
+            run.MovieCloses(Kind::Sound);
+            clock.To(56.648);
+            run.MovieOpens(Kind::Sound);                  // the title card, over the world
+            clock.To(65.69);
+            Check(run.console.FilmRaised() && !run.sharpScene, "the title card: raised for the film, no flag");
+            run.MovieCloses(Kind::Sound);
+            clock.To(65.75);
+            run.cutscene = true;                          // the pod, as the card closes
+            clock.To(66.0);
+            Check(run.console.FilmRaised() && run.sharpScene && run.filmRaises == 1,
+                  "the card closes into the cutscene: the same raise, the flag on: " + FilmSaid(run));
+            clock.To(110.0);
+            run.cutscene = false;
+            clock.To(111.0);
+            Check(run.console.Own() && run.filmChanges.size() == 2 && run.filmChanges[1].why == "the cutscene ended",
+                  "given back as the cutscene ends: " + FilmSaid(run));
+        }
+        // A movie over a sharper cutscene: no second raise; it closes and the
+        // cutscene keeps the hold.
+        {
+            Run run(true, true);
+            Clock clock(run, 16);
+            ToPlay(run, clock);
+            run.cutscene = true;
+            clock.To(62.0);
+            run.MovieOpens(Kind::Sound);
+            clock.To(70.0);
+            Check(run.filmRaises == 1 && run.sharpScene, "a movie over the cutscene: one raise, the flag on");
+            run.MovieCloses(Kind::Sound);
+            clock.To(75.0);
+            Check(run.filmRaises == 1 && run.filmChanges.size() == 1 && run.sharpScene,
+                  "the movie closes: the cutscene keeps the hold: " + FilmSaid(run));
+            run.cutscene = false;
+            clock.To(76.0);
+            Check(run.console.Own() && run.filmChanges.size() == 2 && run.filmChanges[1].why == "the cutscene ended",
+                  "the cutscene ends: given back: " + FilmSaid(run));
+        }
+    }
 }
 
 int main()
@@ -1702,6 +1992,13 @@ int main()
     TheFilmBoostsSwitch();
     TheFilmClocksThePlayerHolds();
     TheFilmBoostsHolds();
+    TheSharperCutscene(16);
+    TheSharperCutscene(100);
+    TheSharperCutscenesSwitch();
+    APauseOverASharperCutscene();
+    ASharperCutsceneDockedAndAway();
+    TheSharperCutsceneAndThePlayersClocks();
+    AFilmAndASharperCutscene();
     std::printf("load boost: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

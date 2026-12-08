@@ -403,21 +403,22 @@ namespace
         return true;
     }
 
-    bool FilmRaise(const char* why, uint32_t number)
+    uint32_t FilmRaise(const char* why, uint32_t number)
     {
         char line[160];
-        if (!BoostTake(loadboost::kFilmModules, line, sizeof line)) return false;
-        LOGI("clocks: raised for %s (film raise %u): %s%s", why, number, line,
-             g_hocOpen ? ", asked of Horizon-OC's hoc-clk" : "");
-        return true;
+        const uint32_t taken = BoostTake(loadboost::kFilmModules, line, sizeof line);
+        if (taken)
+            LOGI("clocks: raised for %s (film raise %u): %s%s", why, number, line,
+                 g_hocOpen ? ", asked of Horizon-OC's hoc-clk" : "");
+        return taken;
     }
 
-    bool FilmGiveBack(const char* why, uint32_t number, double seconds)
+    uint32_t FilmGiveBack(const char* why, uint32_t number, double seconds)
     {
         char line[160];
-        if (!BoostReturn(loadboost::kFilmModules, line, sizeof line)) return false;
-        LOGI("clocks: given back, %s (film raise %u): %s MHz again, held %.1f s", why, number, line, seconds);
-        return true;
+        const uint32_t given = BoostReturn(loadboost::kFilmModules, line, sizeof line);
+        if (given) LOGI("clocks: given back, %s (film raise %u): %s MHz again, held %.1f s", why, number, line, seconds);
+        return given;
     }
 
     // clocks.txt at the start: the last run changed the clocks and the
@@ -857,16 +858,26 @@ void horizon::SetClocks()
     LogPower();
     // The load boost (runtime/load_boost.h): only where the player left the
     // clocks to the console, and not told otherwise. The first raise is the
-    // start-up's, now. The film boost runs beside it unless MW2_FILM_BOOST=0.
+    // start-up's, now. The film boost runs beside it unless MW2_FILM_BOOST=0,
+    // and in the campaign the sharper cutscene unless MW2_CUTSCENE_SHARP=0.
     const char* boost = std::getenv("MW2_LOAD_BOOST");
     if (!loadboost::Known(boost))
         LOGW("clocks: MW2_LOAD_BOOST=%s is not 0 or 1: the load boost stays on", boost);
     const char* film = std::getenv("MW2_FILM_BOOST");
     if (!loadboost::Known(film))
         LOGW("clocks: MW2_FILM_BOOST=%s is not 0 or 1: the film boost stays on", film);
+    const char* sharpness = std::getenv("MW2_CUTSCENE_SHARP");
+    if (!loadboost::Known(sharpness))
+        LOGW("clocks: MW2_CUTSCENE_SHARP=%s is not 0 or 1: the sharper cutscene stays on", sharpness);
     g_boost = loadboost::Enabled(g_choice, boost) && g_clocks[clocks::kCpu].open;
-    const bool filmBoost = g_boost && loadboost::FilmOn(film) && g_clocks[clocks::kGpu].open &&
-                           g_clocks[clocks::kMemory].open;
+    const bool chipAndMemory = g_clocks[clocks::kGpu].open && g_clocks[clocks::kMemory].open;
+    const bool filmBoost = g_boost && loadboost::FilmOn(film) && chipAndMemory;
+#if defined(AW_TITLE_MP)
+    // The multiplayer's programs have no word for an in-engine cutscene (load_boost.cpp).
+    const bool sharp = false;
+#else
+    const bool sharp = g_boost && loadboost::SharpOn(sharpness) && chipAndMemory;
+#endif
     if (g_boost)
     {
         LOGI("clocks: the load boost is on: the CPU goes to %.1f MHz, Nintendo's highest, while the game starts up,"
@@ -881,7 +892,19 @@ void horizon::SetClocks()
         else
             LOGI("clocks: no film boost (%s)", !loadboost::FilmOn(film) ? "MW2_FILM_BOOST=0"
                                                                          : "the GPU's or the memory's clock cannot be reached");
-        loadboost::Begin(filmBoost);
+#if !defined(AW_TITLE_MP)
+        if (sharp)
+            LOGI("clocks: the sharper cutscene is on: while an in-engine cutscene plays in the hand, the GPU goes to"
+                 " %.1f and the memory to %.1f MHz as for a movie and the scene is drawn larger than in play, up to"
+                 " its whole size; back to the console's own after; docked nothing changes (MW2_CUTSCENE_SHARP=0"
+                 " turns it off)",
+                 loadboost::RateHz(clocks::kGpu) / 1e6, loadboost::RateHz(clocks::kMemory) / 1e6);
+        else
+            LOGI("clocks: no sharper cutscene (%s)", !loadboost::SharpOn(sharpness)
+                                                         ? "MW2_CUTSCENE_SHARP=0"
+                                                         : "the GPU's or the memory's clock cannot be reached");
+#endif
+        loadboost::Begin(filmBoost, sharp);
     }
     else
         LOGI("clocks: no load boost (%s)", g_choice != clocks::Choice::Console ? "the clocks were chosen in MW2_CLOCKS"
@@ -934,7 +957,7 @@ bool horizon::LoadBoost(bool raise, const char* why, uint32_t number, double sec
     return raise ? BoostRaise(why, number) : BoostGiveBack(why, number, seconds);
 }
 
-bool horizon::FilmBoost(bool raise, const char* why, uint32_t number, double seconds)
+uint32_t horizon::FilmBoost(bool raise, const char* why, uint32_t number, double seconds)
 {
     return raise ? FilmRaise(why, number) : FilmGiveBack(why, number, seconds);
 }

@@ -210,6 +210,20 @@ namespace adaptive
         uint32_t level = 0, levels = 1, percent = 100;
     };
 
+    // The sharper cutscene's step up (renderer_scene.cpp, load_boost.h): from
+    // step `level` of `shares` (the scene's width at each step, the largest
+    // first), where a frame takes `took` of the chip, the largest share whose
+    // frame would still take under `room` -- by the scene stepper's careful
+    // estimate, at most half of a frame being its pixels -- or `level`
+    // itself. `took` and `room` in one unit.
+    inline uint32_t SharpLevel(const float* shares, uint32_t level, double took, double room)
+    {
+        const double pixels = double(shares[level]) * double(shares[level]);
+        for (uint32_t up = 0; up < level; up++)
+            if (took * (0.5 + 0.5 * double(shares[up]) * double(shares[up]) / pixels) < room) return up;
+        return level;
+    }
+
     // Whether anything here runs: MW2_ADAPTIVE, unset on under Android.
     bool On();
     // The renderer finished a frame (its thread).

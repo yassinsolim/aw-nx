@@ -39,17 +39,19 @@ as 0.3.1's.
 - **The clocks go up only while you wait or watch.** The processor is back at
   1020 MHz half a second after the loading screen, the film or the cutscene
   ends. In the hand the graphics chip (921.6 MHz) and the memory (1600 MHz)
-  are raised only while a film with sound plays; docked they are never
-  raised. A pause menu, or one of the game's boxes that holds the level, over
-  a cutscene gives the processor back after 3 seconds and raises it again
-  when the cutscene goes on. An override you set in Horizon-OC's overlay is
+  are raised only while a film with sound plays or, in the campaign, a
+  cutscene the game draws itself (below); docked they are never raised. A
+  pause menu, or one of the game's boxes that holds the level, over a
+  cutscene gives them back after 3 seconds and raises them again when the
+  cutscene goes on. An override you set in Horizon-OC's overlay is
   left as it is, and with **Clocks: Nintendo's highest** or **Overclock**
-  chosen your choice wins and neither boost runs.
+  chosen your choice wins and no boost runs.
 - **A little warmer while they last.** The chip peaked at 45 to 47 °C in these
   launches, against 43 °C with 0.3.1. What the raises take of the battery was
   not measured: the console was on its charger.
-- **To turn them off**, put `MW2_LOAD_BOOST=0` (both boosts) or
-  `MW2_FILM_BOOST=0` (the film's alone) in `sdmc:/aw-nx/.env`.
+- **To turn them off**, put `MW2_LOAD_BOOST=0` (all of them),
+  `MW2_FILM_BOOST=0` (the film's alone) or `MW2_CUTSCENE_SHARP=0` (the
+  sharper cutscenes, below) in `sdmc:/aw-nx/.env`.
   `MW2_LOG_QUEUE=0` writes the log the old way.
 - **Not yet tried on a console:** the multiplayer programs with these changes
   (they raise the processor the same way while a map loads and while a film
@@ -65,8 +67,68 @@ as 0.3.1's.
   `MW2_VIEW_CULL=0`, `MW2_POST_SCENE=0` or `MW2_CHIP_CUTS=0` in
   `sdmc:/aw-nx/.env` turns one off. Not on in the multiplayer programs, where
   they were not measured; docked play was not measured either.
+- **Sharper cutscenes in the hand.** While a cutscene the game draws itself
+  plays (Induction's drop pod, the funeral that opens Atlas), the graphics
+  chip and the memory are raised as for a film, and the game spends them on
+  the picture: the drop pod was drawn at the whole 1024x600 instead of 58% of
+  it (594x348) for 54 to 55 of its 61 seconds and at 92% for most of the
+  rest, and it still ran faster, 52 frames a second against 38 (the crew's
+  close-up 57 against 43). The chip peaked at 48 °C against 45 to 46, the
+  board at 50 against 48
+  to 49. The console's own clocks come back half a second after the cutscene
+  ends, or after 3 seconds of a pause over it, and the scene goes back to its
+  share at once. Docked nothing changes (not measured there).
+  `MW2_CUTSCENE_SHARP=0` in `sdmc:/aw-nx/.env` turns it off.
 
 The entries below are the detail behind these, newest first.
+
+- **The sharper cutscene (`MW2_CUTSCENE_SHARP`, on by default; the Switch's
+  campaign, in the hand).** While an in-engine cutscene counts for the load
+  boost (`ammoCounterHide` over a world that is drawn, its 240 s cap, a pause
+  of 3 s taking it away until the pause is over), the graphics chip and the
+  memory are raised to the film boost's 921.6 and 1600 MHz by the film
+  boost's own hold (`loadboost::Machine`: one hold for a movie and for a
+  cutscene, `Decision::filmReason`, the give-back's words for either), so
+  with its rules: an override of the player's in Horizon-OC is left a clock
+  at a time, hoc-clk's lag after a give-back is not taken for the player's,
+  two seconds at least, half a second of nothing before the give-back,
+  docked at once, HOME in front. `horizon::FilmBoost` now returns the clocks
+  it took. The renderer follows `loadboost::SharpScene()` (the hold is for a
+  cutscene and the GPU itself is among the clocks taken: the memory alone
+  grows no scene): a frame is given two refreshes of the display (33.3 ms)
+  instead of one, the share jumps as far as the stepper's careful estimate
+  allows (`adaptive::SharpLevel`, half of a frame its pixels) after two
+  windows of ten frames with room, a step that had to come down again makes
+  the next one up wait the usual second and a half, the shadows are left to
+  play, and when the cutscene stops counting the scene goes straight back to
+  its share, half a second before the clocks. On the console (Induction from
+  its start, the opening and the drop pod to its checkpoint dialog, two
+  launches an arm in the order B A A B, `MW2_CUTSCENE_SHARP=0` against 1,
+  handheld on the charger): the pod's 61 s ran at 52.1 and 52.6 frames a
+  second against 38.1 and 38.1, the chip 17.0 and 16.8 ms a frame at 921.6
+  MHz against 26.6 and 26.5 at 307.2, the scene at 100% for 54 and 55 of the
+  61 s and at 92% for 6 (the drop through the clouds) against 58% for all of
+  them; the crew's close-up 57.0 and 57.4 against 42.9 and 42.5, the whole
+  scene throughout; the vest's crop in the looks has 2.4 times the variance
+  of its Laplacian (72 and 64 against 29 and 27). The SoC peaked at 48 and
+  48 °C against 45 and 46, the board at 50 and 50 against 48 and 49. The two
+  clocks were raised 17 to 22 ms after the CPU's raise for the cutscene and
+  given back 0.5 s after the scene went back, `the game is paused`, 3.5 s
+  into the pod's checkpoint dialog; hoc-clk had them at 307.2 and 1331.2 MHz
+  2 s later. Under that dialog (both arms at the console's own clocks and
+  58%) the frame took 46.3 and 47.1 ms against 44.0 and 44.4: the view the
+  dialog freezes is not the same one (more of the cloud in front of the pod
+  after the faster drop, the same in both launches of an arm, the same draws
+  and indices). The log says `clocks: raised for a sharper cutscene (film
+  raise N)`, `renderer: a sharper cutscene: ...`, `renderer: the sharper
+  cutscene is over at 100% of the scene's width: 58% again` and at exit
+  `renderer: in sharper cutscenes it was drawn at ...` (100% in 92.3 and
+  92.6% of their frames). Docked and the multiplayer programs (which have no
+  word for a cutscene) are unchanged.
+  (`runtime/load_boost.h`, `runtime/load_boost.cpp`,
+  `runtime/switch/system_switch.cpp`, `runtime/switch/horizon.h`,
+  `runtime/gpu/vulkan/renderer_scene.cpp`, `renderer_state.h`,
+  `runtime/adaptive.h`, `tests/load_boost_test.cpp`, `tests/adaptive_test.cpp`)
 
 - **The campaign has the graphics chip's three levers on by default
   (`MW2_VIEW_CULL=1`, `MW2_POST_SCENE=1`, `MW2_CHIP_CUTS=all`;

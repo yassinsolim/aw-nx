@@ -21,10 +21,18 @@
 // its name, and a chip with time in hand never leaves the first step. Where
 // the sun's shadows are the runtime's to choose they go before the first
 // pixel does (adaptive.h).
+//
+// In a sharper cutscene (load_boost.h, MW2_CUTSCENE_SHARP: an in-engine
+// cutscene in the hand, the graphics chip and the memory raised as for a
+// movie) a frame is given a cutscene's pace instead, kSharpHz, and the share
+// goes up as far as the careful estimate says a frame still fits
+// (adaptive::SharpLevel), not a step at a time; at its end the scene goes
+// straight back to the step it had, before the clocks are given back.
 #include "renderer_state.h"
 #include "gpu_time.h"
 #include "../../adaptive.h"
 #include "../../frame_rate.h"
+#include "../../load_boost.h"
 #include "../../log.h"
 #include "../../render_size.h"
 #include "../../report.h"
@@ -51,6 +59,14 @@ namespace vk::renderer::detail
         // Windows in a row with room for the step above before it is taken:
         // a second and a half, so the size does not pump at a view's edge.
         constexpr uint32_t kCalm = 9;
+        // A sharper cutscene's frame is given two of the 60 Hz display's
+        // refreshes, a cutscene's pace (load_boost.h): 33.3 ms of the chip
+        // instead of 16.7.
+        constexpr double kSharpHz = 30.0;
+        // Windows in a row with room before a sharper cutscene's step up: a
+        // cutscene's shot is seconds of one view, not play's turning. Once a
+        // step up has had to come down again in it, kCalm.
+        constexpr uint32_t kSharpCalm = 2;
 
         void Draw(uint32_t level)
         {
@@ -76,6 +92,35 @@ namespace vk::renderer::detail
         {
             const float share = State::Scene::kShares[level];
             return double(share) * double(share);
+        }
+
+        double SharpNanoseconds() { return std::max(FrameNanoseconds(), 1e9 / kSharpHz); }
+
+        // The sharper cutscene begins or ends (loadboost::SharpScene). At its
+        // end the scene goes straight back to the step it had when it began
+        // (or stays smaller): the clocks are given back half a second on, and
+        // play after a cutscene does not begin with the console's own clock
+        // drawing the larger scene for the windows a step at a time takes.
+        void Sharpen(bool on)
+        {
+            State::Scene& scene = g.scene;
+            if (on == scene.sharp) return;
+            scene.sharp = on;
+            scene.backedOff = false;
+            scene.calm = 0;
+            scene.settle = kSettle;
+            const uint32_t was = scene.level;
+            if (on)
+            {
+                scene.before = was;
+                LOGI("renderer: a sharper cutscene: the scene, at %.0f%% of its width, may be drawn up to its whole"
+                     " %ux%u while a frame of the chip fits %.1f ms",
+                     double(State::Scene::kShares[was]) * 100.0, scene.width, scene.height, SharpNanoseconds() / 1e6);
+                return;
+            }
+            Draw(std::max(was, scene.before));
+            LOGI("renderer: the sharper cutscene is over at %.0f%% of the scene's width: %.0f%% again",
+                 double(State::Scene::kShares[was]) * 100.0, double(State::Scene::kShares[scene.level]) * 100.0);
         }
     }
 
@@ -146,7 +191,9 @@ namespace vk::renderer::detail
             scene.settle = kSettle;
             return;
         }
+        if (scene.stepping) Sharpen(loadboost::SharpScene());
         scene.framesAt[scene.level]++;
+        if (scene.sharp) scene.sharpAt[scene.level]++;
         report::Scene(uint32_t(std::lround(State::Scene::kShares[scene.level] * 100.0f)));
         if (!scene.stepping)
         {
@@ -168,7 +215,7 @@ namespace vk::renderer::detail
         scene.busyAt = busy;
         scene.frames = 0;
 
-        const double given = FrameNanoseconds();
+        const double given = scene.sharp ? SharpNanoseconds() : FrameNanoseconds();
         // What the frame would take with the chip's clock at its fastest: the
         // governor holds the clock down while there is time in hand, and a
         // frame that only looks long for that is not a reason to draw less.
@@ -181,8 +228,9 @@ namespace vk::renderer::detail
         {
             // The sun's shadows before the scene's pixels, where they are the
             // runtime's choice and on: the title takes a few frames to stop
-            // drawing them, and the windows after that say what is left.
-            if (adaptive::GiveUpShadows())
+            // drawing them, and the windows after that say what is left. Not
+            // in a sharper cutscene: they are play's to give up.
+            if (!scene.sharp && adaptive::GiveUpShadows())
             {
                 scene.settle = 3 * kSettle;
                 scene.calm = 0;
@@ -192,9 +240,24 @@ namespace vk::renderer::detail
             Draw(std::min(last, scene.level + (atFull > 1.12 * given ? 2u : 1u)));
             scene.settle = kSettle;
             scene.calm = 0;
+            if (scene.sharp) scene.backedOff = true;
             return;
         }
         if (!scene.level) return;
+        if (scene.sharp)
+        {
+            // As far up as the careful estimate allows, after kSharpCalm
+            // windows with room for it.
+            const uint32_t up = adaptive::SharpLevel(State::Scene::kShares, scene.level, atFull, 0.82 * given);
+            scene.calm = up < scene.level ? scene.calm + 1 : 0;
+            if (scene.calm >= (scene.backedOff ? kCalm : kSharpCalm))
+            {
+                Draw(up);
+                scene.settle = kSettle;
+                scene.calm = 0;
+            }
+            return;
+        }
         // The step above, were everything the frame takes its pixels: at
         // most half of it is (the rest is vertices and the frame's own
         // passes), so this is on the careful side.
@@ -234,6 +297,15 @@ namespace vk::renderer::detail
                                     100.0 * double(scene.framesAt[level]) / double(frames));
         LOGI("renderer: the %ux%u scene was drawn at %s of the world's %llu frames", scene.width, scene.height,
              line, (unsigned long long)frames);
+        uint64_t sharp = 0;
+        for (const uint64_t at : scene.sharpAt) sharp += at;
+        if (!sharp) return;
+        length = 0;
+        for (uint32_t level = 0; level < State::Scene::kLevels; level++)
+            length += std::snprintf(line + length, sizeof line - size_t(length), "%s%.0f%% of its width in %.1f%%",
+                                    level ? ", " : "", double(State::Scene::kShares[level]) * 100.0,
+                                    100.0 * double(scene.sharpAt[level]) / double(sharp));
+        LOGI("renderer: in sharper cutscenes it was drawn at %s of their %llu frames", line, (unsigned long long)sharp);
     }
 
     void ToDrawnScene(VkViewport& viewport, VkRect2D& scissor)
