@@ -658,17 +658,247 @@ extern "C" [[noreturn]] void MW2ReportBadIndirectCall(unsigned int guestAddress)
 // first time, then the report of a real fault.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <tuple>
+#include <vector>
 
 namespace
 {
     std::mutex g_threadsLock;
     std::deque<std::string> g_names;
     thread_local const char* t_name = nullptr;
+    // The registered threads, for MW2_PROFILE: a handle of each and the top
+    // of its stack.
+    struct Registered { const char* name; HANDLE handle; uintptr_t stackBase; };
+    std::deque<Registered> g_handles;
+
+    // MW2_PROFILE=<ms>, as on the Switch (switch/crash_switch.cpp): the
+    // registered threads MW2_PROFILE_THREADS names (parts of their names,
+    // comma-separated; every one when unset) sampled that often, each held
+    // (SuspendThread) only while its registers are read and its stack is
+    // walked. Every MW2_PROFILE_EVERY seconds (10) the samples since are
+    // appended to profile.txt in the working folder: a row a distinct stack,
+    // `<count> <svc> <pc> 0 <return addresses...>`, this executable's
+    // addresses as offsets from its base (`llvm-addr2line -e aw.exe` with the
+    // image base added); svc is -1 for a sample in this executable and 0 for
+    // one in a library, whose pc is then written `module+offset`.
+    //
+    // The stack is walked by this executable's own unwind table (.pdata), not
+    // RtlLookupFunctionEntry, which can take the loader's lock the held thread
+    // might hold. A library's frames have no entry here: the walk goes on from
+    // the first word on the stack that returns into this executable's code.
+    constexpr int kProfileFrames = 32;
+    struct Sample
+    {
+        uint64_t pc;
+        bool own;
+        std::array<uint64_t, kProfileFrames> at;
+        bool operator<(const Sample& o) const { return std::tie(pc, own, at) < std::tie(o.pc, o.own, o.at); }
+    };
+
+    struct OwnImage
+    {
+        uintptr_t base = 0, end = 0;
+        const RUNTIME_FUNCTION* functions = nullptr;
+        size_t count = 0;
+    };
+
+    const OwnImage& Image()
+    {
+        static const OwnImage image = [] {
+            OwnImage own;
+            own.base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(own.base);
+            const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(own.base + uintptr_t(dos->e_lfanew));
+            own.end = own.base + nt->OptionalHeader.SizeOfImage;
+            const IMAGE_DATA_DIRECTORY& table = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+            own.functions = reinterpret_cast<const RUNTIME_FUNCTION*>(own.base + table.VirtualAddress);
+            own.count = table.Size / sizeof(RUNTIME_FUNCTION);
+            return own;
+        }();
+        return image;
+    }
+
+    bool Own(uintptr_t pc) { return pc >= Image().base && pc < Image().end; }
+
+    RUNTIME_FUNCTION* FunctionOf(uintptr_t pc)
+    {
+        const OwnImage& image = Image();
+        if (!Own(pc)) return nullptr;
+        const DWORD rva = DWORD(pc - image.base);
+        size_t lo = 0, hi = image.count;
+        while (lo < hi)
+        {
+            const size_t mid = (lo + hi) / 2;
+            if (image.functions[mid].EndAddress <= rva) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo == image.count || image.functions[lo].BeginAddress > rva) return nullptr;
+        auto* function = const_cast<RUNTIME_FUNCTION*>(&image.functions[lo]);
+        if (function->UnwindData & 1)   // an indirect entry
+            function = reinterpret_cast<RUNTIME_FUNCTION*>(image.base + (function->UnwindData & ~1u));
+        return function;
+    }
+
+    // Whether `word` is an address just past a call in this executable.
+    bool ReturnAddress(uintptr_t word)
+    {
+        if (!Own(word) || word < Image().base + 0x1000) return false;
+        const auto* p = reinterpret_cast<const uint8_t*>(word);
+        if (p[-5] == 0xE8) return true;                                       // call rel32
+        if (p[-2] == 0xFF && (p[-1] & 0xF8) == 0xD0) return true;             // call reg
+        if (p[-3] == 0xFF && (p[-2] & 0x38) == 0x10 && (p[-2] >> 6) == 1) return true;   // call [reg+d8]
+        if (p[-6] == 0xFF && (p[-5] & 0x38) == 0x10 && ((p[-5] >> 6) == 2 || p[-5] == 0x15)) return true;
+        if (p[-3] == 0xFF && (p[-2] & 0xF8) == 0x10) return true;             // call [reg]
+        return false;
+    }
+
+    void Walk(CONTEXT c, uintptr_t stackBase, Sample& s)
+    {
+        int n = 0;
+        for (int step = 0; step < 4 * kProfileFrames && n < kProfileFrames; step++)
+        {
+            if (c.Rsp < 8 || c.Rsp + 8 > stackBase) break;
+            if (RUNTIME_FUNCTION* function = FunctionOf(c.Rip))
+            {
+                void* handlerData = nullptr;
+                DWORD64 establisher = 0;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, Image().base, c.Rip, function, &c, &handlerData, &establisher,
+                                 nullptr);
+            }
+            else if (Own(c.Rip))
+            {
+                // A leaf without an entry has its return address on top.
+                c.Rip = *reinterpret_cast<const DWORD64*>(c.Rsp);
+                c.Rsp += 8;
+            }
+            else
+            {
+                bool found = false;
+                for (uintptr_t at = c.Rsp; at + 8 <= stackBase && at < c.Rsp + 64 * 1024; at += 8)
+                {
+                    const uintptr_t word = *reinterpret_cast<const uintptr_t*>(at);
+                    if (ReturnAddress(word))
+                    {
+                        c.Rip = word;
+                        c.Rsp = at + 8;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) break;
+            }
+            if (!Own(c.Rip)) continue;
+            s.at[size_t(n++)] = c.Rip - Image().base;
+        }
+    }
+
+    std::string ModuleOf(uint64_t pc)
+    {
+        HMODULE module = nullptr;
+        char path[MAX_PATH] = "?";
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCSTR>(pc), &module))
+            GetModuleFileNameA(module, path, sizeof path);
+        const char* name = std::strrchr(path, '\\');
+        char text[MAX_PATH + 24];
+        std::snprintf(text, sizeof text, "%s+%llx", name ? name + 1 : path,
+                      (unsigned long long)(pc - reinterpret_cast<uintptr_t>(module)));
+        return text;
+    }
+
+    void Profile(unsigned ms)
+    {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        const char* wanted = diag::Text("MW2_PROFILE_THREADS");
+        const auto chosen = [&](const char* name) {
+            if (!wanted || !*wanted) return true;
+            for (const char* part = wanted; *part;)
+            {
+                const char* comma = std::strchr(part, ',');
+                const size_t length = comma ? size_t(comma - part) : std::strlen(part);
+                if (length && std::string_view(name).find(std::string_view(part, length)) != std::string_view::npos)
+                    return true;
+                if (!comma) break;
+                part = comma + 1;
+            }
+            return false;
+        };
+        const unsigned every = std::max(1u, unsigned(diag::Number("MW2_PROFILE_EVERY", 10)));
+        const char* file = diag::Text("MW2_PROFILE_FILE");
+        if (!file || !*file) file = "profile.txt";
+        HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+        if (!timer) timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+        struct Profiled { const char* name; std::map<Sample, uint32_t> samples; uint32_t total = 0; };
+        std::map<HANDLE, Profiled> profile;
+        std::vector<Registered> threads;
+        auto written = std::chrono::steady_clock::now();
+        for (;;)
+        {
+            LARGE_INTEGER due;
+            due.QuadPart = -int64_t(ms) * 10000;
+            if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+                WaitForSingleObject(timer, INFINITE);
+            else
+                std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            {
+                std::lock_guard g(g_threadsLock);
+                threads.assign(g_handles.begin(), g_handles.end());
+            }
+            for (const Registered& t : threads)
+            {
+                if (!t.handle || !chosen(t.name)) continue;
+                if (SuspendThread(t.handle) == DWORD(-1)) continue;
+                CONTEXT c{};
+                c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+                Sample s{};
+                bool got = GetThreadContext(t.handle, &c);
+                if (got)
+                {
+                    s.own = Own(c.Rip);
+                    s.pc = s.own ? c.Rip - Image().base : c.Rip;
+                    Walk(c, t.stackBase, s);
+                }
+                ResumeThread(t.handle);
+                if (!got) continue;
+                Profiled& p = profile[t.handle];
+                p.name = t.name;
+                p.samples[s]++;
+                p.total++;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (now - written < std::chrono::seconds(every)) continue;
+            written = now;
+            FILE* out = std::fopen(file, "a");
+            if (!out) continue;
+            std::fprintf(out, "== %s\n", mw2log::Stamp());
+            for (const auto& [handle, p] : profile)
+            {
+                std::fprintf(out, "T %p %u %s\n", static_cast<void*>(handle), p.total, p.name);
+                for (const auto& [s, n] : p.samples)
+                {
+                    if (s.own) std::fprintf(out, "%u -1 %llx 0", n, (unsigned long long)s.pc);
+                    else std::fprintf(out, "%u 0 %s 0", n, ModuleOf(s.pc).c_str());
+                    for (uint64_t a : s.at)
+                    {
+                        if (!a) break;
+                        std::fprintf(out, " %llx", (unsigned long long)a);
+                    }
+                    std::fputc('\n', out);
+                }
+            }
+            std::fclose(out);
+            profile.clear();
+        }
+    }
 
     const char* Describe(DWORD code)
     {
@@ -767,6 +997,11 @@ void crash::Install()
             TerminateProcess(GetCurrentProcess(), 5);
         }).detach();
     }
+    if (const unsigned ms = unsigned(diag::Number("MW2_PROFILE")))
+    {
+        LOGI("profiling the registered threads every %u ms into profile.txt", ms);
+        std::thread(Profile, ms).detach();
+    }
 }
 
 void crash::RegisterThread(const char* name)
@@ -775,6 +1010,14 @@ void crash::RegisterThread(const char* name)
     std::lock_guard g(g_threadsLock);
     t_name = g_names.emplace_back(name).c_str();
     if (!platform::IsMainThread()) platform::SetThreadName(name);
+    if (diag::Number("MW2_PROFILE"))
+    {
+        HANDLE handle = nullptr;
+        DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &handle, 0, FALSE,
+                        DUPLICATE_SAME_ACCESS);
+        const auto* tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+        g_handles.push_back({ t_name, handle, reinterpret_cast<uintptr_t>(tib->StackBase) });
+    }
 }
 
 const char* crash::CurrentThreadName() { return t_name; }

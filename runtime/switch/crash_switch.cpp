@@ -39,6 +39,7 @@ extern "C" {
 #include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -247,7 +248,11 @@ namespace
     // callers: `at` holds kFrames of them and then up to kScanned return
     // addresses found on the stack itself (words just past a BL or BLR in the
     // program's code), which reach past Mesa to the runtime that called it.
-    constexpr int kFrames = 4, kScanned = 16;
+    // Each section of profile.txt says how many of each its rows hold
+    // (`F <frames> <scanned>`). MW2_PROFILE_THREADS=<part>,<part>... samples
+    // only the threads whose names hold one of the parts, which leaves the
+    // others to run unpaused.
+    constexpr int kFrames = 12, kScanned = 8;
     struct Sample
     {
         uint64_t pc, lr;
@@ -276,6 +281,21 @@ namespace
     {
         svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2A);
         const Handle self = threadGetCurHandle();
+        const char* wanted = diag::Text("MW2_PROFILE_THREADS");
+        const auto chosen = [&](const char* name) {
+            if (!wanted || !*wanted) return true;
+            if (!name) return false;
+            for (const char* part = wanted; *part;)
+            {
+                const char* comma = std::strchr(part, ',');
+                const size_t length = comma ? size_t(comma - part) : std::strlen(part);
+                if (length && std::string_view(name).find(std::string_view(part, length)) != std::string_view::npos)
+                    return true;
+                if (!comma) break;
+                part = comma + 1;
+            }
+            return false;
+        };
         std::vector<Registered> threads;
         std::vector<std::pair<size_t, Sample>> taken;
         for (;;)
@@ -288,7 +308,7 @@ namespace
             taken.clear();
             for (size_t i = 0; i < threads.size(); i++)
             {
-                if (threads[i].handle == self) continue;
+                if (threads[i].handle == self || !chosen(threads[i].name)) continue;
                 if (R_FAILED(svcSetThreadActivity(threads[i].handle, ThreadActivity_Paused))) continue;
                 ThreadContext c{};
                 const bool got = R_SUCCEEDED(svcGetThreadContext3(&c, threads[i].handle));
@@ -305,19 +325,22 @@ namespace
                         const uint32_t insn = *reinterpret_cast<const uint32_t*>(c.pc.x - 4);
                         if ((insn & 0xFFE0001Fu) == 0xD4000001u) s.svc = (insn >> 5) & 0xFFFF;
                     }
-                    uintptr_t fp = c.fp;
-                    for (int depth = 0; depth < kFrames && Readable(fp); depth++)
-                    {
-                        const auto* record = reinterpret_cast<const uintptr_t*>(fp);
-                        s.at[depth] = Program(record[1]);
-                        if (record[0] <= fp) break;
-                        fp = record[0];
-                    }
                     MemoryInfo stack{};
                     u32 page = 0;
                     if (!(c.sp & 7) && R_SUCCEEDED(svcQueryMemory(&stack, &page, c.sp)) && (stack.perm & Perm_R))
                     {
-                        const uintptr_t end = std::min<uintptr_t>(stack.addr + stack.size, c.sp + 8192);
+                        // The frame records lie in the same mapping as the
+                        // stack pointer: one query for all of them.
+                        const uintptr_t top = stack.addr + stack.size;
+                        uintptr_t fp = c.fp;
+                        for (int depth = 0; depth < kFrames && fp >= c.sp && !(fp & 7) && fp + 16 <= top; depth++)
+                        {
+                            const auto* record = reinterpret_cast<const uintptr_t*>(fp);
+                            s.at[depth] = Program(record[1]);
+                            if (record[0] <= fp) break;
+                            fp = record[0];
+                        }
+                        const uintptr_t end = std::min<uintptr_t>(top, c.sp + 8192);
                         int found = 0;
                         for (uintptr_t at = c.sp; at + 8 <= end && found < kScanned; at += 8)
                         {
@@ -351,7 +374,7 @@ namespace
         if (profile.empty()) return;
         FILE* out = std::fopen(ProfileFile(), "a");
         if (!out) return;
-        std::fprintf(out, "== %s\n", mw2log::Stamp());
+        std::fprintf(out, "== %s\nF %d %d\n", mw2log::Stamp(), kFrames, kScanned);
         for (const auto& [handle, p] : profile)
         {
             std::fprintf(out, "T %08x %u %s\n", unsigned(handle), p.total, p.name);

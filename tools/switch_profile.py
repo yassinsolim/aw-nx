@@ -10,7 +10,7 @@ path, elf = sys.argv[1], sys.argv[2]
 lo = float(sys.argv[3]) if len(sys.argv) > 3 else 0.0
 hi = float(sys.argv[4]) if len(sys.argv) > 4 else 1e9
 top = int(sys.argv[5]) if len(sys.argv) > 5 else 12
-FRAMES = 4  # crash_switch.cpp kFrames: frame records, then scanned return addresses
+FRAMES = 4  # crash_switch.cpp kFrames: frame records, then scanned return addresses (a section's `F` line says)
 RUNTIME = 4  # C++ functions shown from the scanned return addresses
 ADDR2LINE = os.environ.get('ADDR2LINE', '/opt/devkitpro/devkitA64/bin/aarch64-none-elf-addr2line')
 
@@ -27,6 +27,9 @@ for line in open(path, errors='replace'):
         except (IndexError, ValueError):
             t = 0.0
         use = lo <= t <= hi
+        continue
+    if line.startswith('F '):
+        FRAMES = int(line.split()[1])
         continue
     if not use:
         continue
