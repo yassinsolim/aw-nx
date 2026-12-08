@@ -143,10 +143,11 @@ float except where all three corners agree (packed colours).
 ### A draw wholly outside the view
 
 `MW2_VIEW_CULL=1` (`runtime/gpu/view_cull.cpp`, `vulkan/renderer_viewcull.cpp`;
-off unless set) leaves out a draw of triangles whose every vertex lies beyond
-one and the same plane of the view: left, right, bottom, top, or behind the
-eye. Each of its triangles is then outside the clip volume whatever its
-indices are, so the draw rasterises nothing and the picture is the one it was;
+on by default in the Switch's campaign, off elsewhere unless set) leaves out a
+draw of triangles whose every vertex lies beyond one and the same plane of
+the view: left, right, bottom, top, or behind the eye. Each of its triangles
+is then outside the clip volume whatever its indices are, so the draw
+rasterises nothing and the picture is the one it was;
 what goes is the vertex work the chip does before it finds that out, and the
 draw's indices and vertex windows, which are not converted or copied.
 

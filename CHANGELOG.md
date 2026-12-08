@@ -54,8 +54,44 @@ as 0.3.1's.
 - **Not yet tried on a console:** the multiplayer programs with these changes
   (they raise the processor the same way while a map loads and while a film
   plays), and docked play.
+- **The campaign's heaviest scenes run smoother.** Three changes to how the
+  game asks the graphics chip for a frame are now on in the campaign, with the
+  same picture: parts of a model wholly outside the view are no longer drawn,
+  the after-effects (glow, colour) are made at the size the scene is drawn at
+  and stretched once, and two steps the chip did for nothing are left out.
+  Inside Induction's drop pod the frame went from 18 to 23 frames a second,
+  and Atlas's opening at the funeral from 34 to 40, at the console's own
+  clocks. Scenes where the processor sets the pace keep their rate.
+  `MW2_VIEW_CULL=0`, `MW2_POST_SCENE=0` or `MW2_CHIP_CUTS=0` in
+  `sdmc:/aw-nx/.env` turns one off. Not on in the multiplayer programs, where
+  they were not measured; docked play was not measured either.
 
 The entries below are the detail behind these, newest first.
+
+- **The campaign has the graphics chip's three levers on by default
+  (`MW2_VIEW_CULL=1`, `MW2_POST_SCENE=1`, `MW2_CHIP_CUTS=all`;
+  `horizon::ApplyDefaults`, campaign only).** `MW2_PLAY_TURN=<world frames>`
+  (new, `renderer_playturn.cpp`) has them take turns inside one launch
+  (`MW2_PLAY_ARMS`, `base,cull,table+depth,post,all` unless said), each report
+  second naming its arm, so they are compared on the same frames. On the
+  console at 307.2 MHz, the frame Induction's first checkpoint holds under
+  its dialog (1,206 draws), two launches: chip 57.8 / 57.5 ms a frame as
+  before, the cull 49.15 / 48.8, the post effects at the scene's size 54.1 /
+  53.8, the colour table in one pass and the depth clear cut 56.9 / 56.6, all
+  three 44.6 / 44.15 (18 to 23 fps); the renderer's thread 18.9 to 20.0 ms in
+  every arm. Atlas's funeral in play: 30.2 ms and 33.7 fps as before, 25.0 ms
+  and 39.9 fps with all three (the cull 29.6, the post effects 26.7, the cuts
+  29.3). At the street below the owner's Induction checkpoint, where the
+  renderer's thread sets the pace (31 fps), the frame's time is the same in
+  every arm within 1 ms; the cull's asking costs that thread 1.6 to 3.6 ms a
+  frame there and saves the chip about 1 ms, all three save the chip about
+  4 ms. The cull turned at that street, 12 still steps of about 50 degrees
+  with six looks each and a slow pan, the arms taking turns every 120 world
+  frames: nothing missing or late at the view's edges in any look; what the
+  looks of one view differ by is the level's flickering lights, its smoke and
+  the gun's sway, in every arm alike. With the post effects at the scene's
+  size the picture is the same, the scene sits half a pixel to a pixel higher
+  and to the left under the interface, and a little crisper.
 
 - **The second mission's loading film no longer breaks up: no thread waits
   for the SD card to write a line of the log (`MW2_LOG_QUEUE`, on).** The

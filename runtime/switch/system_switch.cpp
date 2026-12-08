@@ -678,6 +678,22 @@ void horizon::ApplyDefaults()
     // the campaign plays with no network, as the Android app's does.
     for (const char* name : { "MW2_NETWORK", "MW2_SERVER", "MW2_SERVER_PASSWORD", "MW2_LIVE", "MW2_BOTS" })
         unsetenv(name);
+    // The graphics chip is what holds the campaign's heavy views back: the frame
+    // Induction's first checkpoint holds under its dialog, in the drop pod, took
+    // 57.8 ms of the chip at the console's own clock (18 fps). Three levers that
+    // leave the picture as it was, measured on the console taking turns in one
+    // launch on that same frame: a draw wholly outside the view is not made
+    // (MW2_VIEW_CULL, -8.65 ms), the post effects run at the scene's size and
+    // are stretched over the frame once (MW2_POST_SCENE, -3.7 ms), and the
+    // colour table in one pass with no clear of an untouched depth target
+    // (MW2_CHIP_CUTS, -0.9 ms): 44.6 ms and 23 fps together. Where the
+    // renderer's thread holds the frame back instead (the street below the
+    // owner's checkpoint, 31 fps) the rate stays as it was. Not measured in the
+    // multiplayer programs, so theirs stay off. A line in .env with 0 turns
+    // each off.
+    setenv("MW2_VIEW_CULL", "1", 0);
+    setenv("MW2_POST_SCENE", "1", 0);
+    setenv("MW2_CHIP_CUTS", "all", 0);
 #endif
     LOGI("switch: pipeline cache %s, shader cache %s, async pipelines %s, post effects %s, no MSAA %s, no shadow %s,"
          " host-order vertices %s, adaptive %s, detail bias %s",

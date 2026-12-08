@@ -28,7 +28,7 @@
 
 namespace post_scene
 {
-    // Off unless asked for.
+    // Off unless asked for; the Switch's campaign asks (horizon::ApplyDefaults).
     inline bool Asked() { return env::Flag("MW2_POST_SCENE"); }
 
     struct Size
