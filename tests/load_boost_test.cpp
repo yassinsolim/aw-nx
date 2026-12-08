@@ -793,8 +793,9 @@ namespace
 
     void TheHomeMenuInFront()
     {
-        // The HOME menu over a load: the console's own, and back when the
-        // game is in front again and the load is still on.
+        // The HOME menu over a load: the console's own in the next pass (the
+        // system suspends the game there: a give-back that waits never runs),
+        // and back when the game is in front again and the load is still on.
         Run run;
         Clock clock(run, 16);
         run.menuMovies++;
@@ -803,14 +804,16 @@ namespace
         clock.To(45.0);
         Check(run.held, "a load: raised");
         run.inFocus = false;
-        clock.To(46.0);
-        Check(!run.held && run.changes.back().why == "the game is not in front", "HOME over the load: given back: " + Said(run));
+        clock.To(45.016);
+        Check(!run.held && run.changes.back().why == "the game is not in front" && run.console.CpuOwn(),
+              "HOME over the load: given back in the next pass: " + Said(run));
         clock.To(60.0);
         Check(!run.held, "HOME over the load: still the console's own");
         run.inFocus = true;
         clock.To(61.0);
         Check(run.held && run.changes.back().raise, "back in front, still loading: raised again: " + Said(run));
-        // The HOME menu inside a raise's first two seconds: held its two seconds.
+        // The HOME menu inside a raise's first two seconds: given back at once
+        // all the same.
         Run quick;
         Clock c2(quick, 16);
         quick.menuMovies++;
@@ -818,10 +821,11 @@ namespace
         quick.LevelLoads();
         c2.To(40.3);
         quick.inFocus = false;
-        c2.To(41.0);
-        Check(quick.held, "HOME inside the minimum hold: not yet given back");
+        c2.To(40.316);
+        Check(!quick.held && quick.changes.back().why == "the game is not in front",
+              "HOME inside the minimum hold: given back in the next pass: " + Said(quick));
         c2.To(43.0);
-        Check(!quick.held, "HOME inside the minimum hold: given back after it");
+        Check(!quick.held && quick.raises == 1, "HOME inside the minimum hold: not raised behind it: " + Said(quick));
     }
 
     void ALevelLoadWhileThePlayIsStillDrawn()
@@ -1650,7 +1654,9 @@ namespace
             clock.To(at + 2.0);
             Check(run.filmChanges.size() == 2, "twelve films, one after another: one film raise, one give-back: " + FilmSaid(run));
         }
-        // The HOME menu over a movie: given back, and raised again in front.
+        // The HOME menu over a movie: the film's two clocks and the CPU given
+        // back in the next pass (the system suspends the game there), and
+        // raised again in front.
         {
             Run run(true);
             Clock clock(run, 16);
@@ -1659,9 +1665,10 @@ namespace
             run.MovieOpens(Kind::Sound);
             clock.To(45.0);
             run.inFocus = false;
-            clock.To(46.0);
-            Check(run.console.FilmOwn() && run.filmChanges.back().why == "the game is not in front",
-                  "HOME over a film: given back: " + FilmSaid(run));
+            clock.To(45.016);
+            Check(run.console.Own() && !run.held && run.filmChanges.back().why == "the game is not in front" &&
+                      run.changes.back().why == "the game is not in front",
+                  "HOME over a film: all three given back in the next pass: " + FilmSaid(run) + " / " + Said(run));
             run.inFocus = true;
             clock.To(46.5);
             Check(run.console.FilmRaised() && run.filmChanges.back().raise, "back in front, the film on: raised: " + FilmSaid(run));
@@ -1868,10 +1875,10 @@ namespace
             clock.To(65.0);
             run.inFocus = false;
             clock.WorldOn(false);
-            clock.To(66.5);
-            Check(run.console.FilmOwn() && !run.sharpScene && !run.filmChanges.empty() &&
+            clock.To(65.016);
+            Check(run.console.Own() && !run.sharpScene && !run.held && !run.filmChanges.empty() &&
                       run.filmChanges.back().why == "the game is not in front",
-                  "HOME over a sharper cutscene: given back: " + FilmSaid(run));
+                  "HOME over a sharper cutscene: given back in the next pass, the CPU with it: " + FilmSaid(run));
         }
     }
 

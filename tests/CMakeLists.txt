@@ -207,6 +207,17 @@ add_executable(load-boost-test
 target_include_directories(load-boost-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME load-boost COMMAND load-boost-test)
 
+# ---- the HOME menu and the clocks the game holds -----------------------------
+# When the game lets the system suspend it behind the HOME menu
+# (runtime/switch/home_watch.h): only once what the boosts hold is given back
+# and read back, never counted in front there, in front again within a tenth
+# of a second of the return; against a model of the system's applet manager,
+# and where a system suspends late, says otherwise or never suspends.
+add_executable(home-watch-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/home_watch_test.cpp")
+target_include_directories(home-watch-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME home-watch COMMAND home-watch-test)
+
 # ---- the audio mixer's timing and its thread's placement --------------------
 # What MW2_MIXER_LOG says a second at a time (runtime/mixer_timing.h): a frame
 # late past one frame, put where its time went (the thread started it late, the

@@ -47,6 +47,13 @@ have it there, or put `MW2_PERFORMANCE=1` in `sdmc:/aw-nx/.env` yourself.
   cutscene goes on. An override you set in Horizon-OC's overlay is
   left as it is, and with **Clocks: Nintendo's highest** or **Overclock**
   chosen your choice wins and no boost runs.
+- **The HOME menu gives the clocks back.** HOME pressed while a loading
+  screen, a film or a cutscene had them raised left them raised behind the
+  HOME menu until you came back: the system suspends the game the moment the
+  HOME menu comes up, before it could give them back. The game now hears of
+  the HOME menu first, gives them back and only then lets the system suspend
+  it; back in the game they go up again if the film or the cutscene is still
+  on.
 - **A little warmer while they last.** The chip peaked at 45 to 47 °C in these
   launches, against 43 °C with 0.3.1. What the raises take of the battery was
   not measured: the console was on its charger.
@@ -95,6 +102,45 @@ have it there, or put `MW2_PERFORMANCE=1` in `sdmc:/aw-nx/.env` yourself.
 
 The entries below are the detail behind these, newest first.
 
+- **The HOME menu gives back what the boosts hold before the system suspends
+  the game (`runtime/switch/home_watch.h`, new).** libnx starts an
+  application under `SuspendHomeSleep`, which has the system suspend it the
+  moment the HOME menu is up and tell it nothing, so a give-back there never
+  ran: on the console a launch holding the GPU at 921.6 and the memory at
+  1600 MHz logged them so 0.8 s before HOME, and its next line came 32 s
+  later, back in the game, the memory still at 1600 and the give-back half a
+  second after that, for `play stopped` (NxPlayDeep3, 8 Dec). Now, while the
+  load boost runs, the game asks for `NoSuspend` (the system tells it the
+  focus went to the background and lets it run), and a thread of its own
+  reads the applet's messages in the presenter's place (`WatchHome`; a
+  present the HOME menu holds up does not hold them up): on `Background` it
+  marks the game not in front, polls the boosts' rules under the clocks'
+  lock -- the CPU's hold and the two clocks' are now given back at once
+  with the game not in front, whatever the quiet and the two seconds say --
+  reads the clocks until what was given back has left the boost's rate
+  (hoc-clk's next tick, a second at most), logs `clocks: behind the HOME
+  menu: CPU ..., GPU ..., memory ... MHz, read N ms after the give-back`,
+  and then asks for `SuspendHomeSleep`, under which the system suspends a
+  game behind the HOME menu at once. The system's `InFocus` while it waits
+  is not believed (under `SuspendHomeSleep` it says so of a game behind the
+  HOME menu) until the game has been suspended and runs again -- 250 ms gone
+  between two of its looks 50 ms apart, or the system's count of the time
+  suspended (`appletGetProgramTotalActiveTime`) -- or 5 s have passed; then
+  it asks for `NoSuspend` again and reads the focus afresh
+  (`focus: in front again, N s after the HOME menu`). A library applet in
+  front (`OutOfFocus`) is in front as before. `tests/home_watch_test.cpp`
+  (new, `home-watch`) runs the rules against a model of the applet manager
+  (yuzu's reverse-engineered `lifecycle_manager.cpp`), with hoc-clk's tick at
+  four phases, a suspension 30 ms late, `Background` said under
+  `SuspendHomeSleep`, no count of the time suspended, a moment's run behind
+  the HOME menu and a system that never suspends: the clocks read back at
+  their own before every suspension, never in front behind the HOME menu,
+  in front within 0.1 s of the return; `load-boost` checks both holds given
+  back in the next pass. Ten copies with one rule taken out each fail them.
+  (`runtime/load_boost.h`, `runtime/switch/system_switch.cpp`,
+  `runtime/switch/horizon.h`, `tests/load_boost_test.cpp`,
+  `tests/CMakeLists.txt`)
+
 - **Performance mode (`MW2_PERFORMANCE`, off by default; the launcher's row
   of that name; the Switch's campaign, in the hand).** While the game is in
   play (`WorldRun::Playing`, thirty world frames in a row), with no pause of
@@ -120,12 +166,12 @@ The entries below are the detail behind these, newest first.
   (the renderer's thread sets the pace) at equal draws 26.9 against 27.3
   fps, the SoC 44 against 43 °C. The rule (at most 8 °C over the control,
   never 70) holds at 921.6 MHz, the highest level, so that is the level.
-  On the console the system suspends the game within 0.2 s of a HOME press,
-  so the hold is given back at once when the game loses the front (and
-  docked), not after the half second of quiet.
+  On the console the system suspends the game the moment the HOME menu is
+  up; the hold is given back before it lets it (the HOME entry above).
   (`runtime/load_boost.h`, `runtime/load_boost.cpp`,
   `runtime/switch/system_switch.cpp`, `switch/launcher/main.cpp`,
   `tests/load_boost_test.cpp`, `README.md`, `docs/switches.md`)
+
 - **The sharper cutscene (`MW2_CUTSCENE_SHARP`, on by default; the Switch's
   campaign, in the hand).** While an in-engine cutscene counts for the load
   boost (`ammoCounterHide` over a world that is drawn, its 240 s cap, a pause

@@ -4,6 +4,8 @@
 #include "clock_choice.h"
 #include "../load_boost.h"
 #include "home.h"
+#include "home_watch.h"
+#include "../platform.h"
 #include "../log.h"
 #include "../run.h"
 #include "../online/service.h"
@@ -21,6 +23,7 @@
 #include <cstring>
 #include <cstdarg>
 #include <exception>
+#include <mutex>
 #include <vector>
 
 namespace
@@ -226,6 +229,9 @@ namespace
     // right after a give-back is still the boost's own rate.
     loadboost::PlayersClock g_boostPlayer[clocks::kModules];
     u64 g_boostGaveAt[clocks::kModules]{};   // armGetSystemTick of the last give-back asked of hoc-clk
+    // The clocks' state is the presenter's (KeepClocks, the boosts' rules)
+    // and the HOME menu's thread's (WatchHome's give-back): one at a time.
+    std::mutex g_clockLock;
 
     int Say(char* line, size_t size, int at, const char* format, ...) __attribute__((format(printf, 4, 5)));
     int Say(char* line, size_t size, int at, const char* format, ...)
@@ -522,6 +528,7 @@ namespace
     void KeepClocks()
     {
         if (!g_clkrst) return;
+        std::lock_guard lock(g_clockLock);
         const u64 now = armGetSystemTick();
         if (g_powerEvery && now - g_powerLast >= g_powerEvery)
         {
@@ -573,6 +580,176 @@ namespace
                  clock.held.wanted / 1e6);
         }
         if (moved && g_clocksSet.load()) WriteLeft(Holding());
+    }
+
+    // ---- the HOME menu (home_watch.h) --------------------------------------
+    //
+    // Once a boost may hold a clock, the applet's messages are a thread's own
+    // (horizon::Pump leaves them): a present the HOME menu holds up does not
+    // hold them up too, and what the boosts hold is given back in the pass
+    // that hears of the HOME menu, before the system is let suspend the game.
+    std::atomic<bool> g_watching{ false };
+
+    int64_t SteadyMs() { return int64_t(armTicksToNs(armGetSystemTick()) / 1000000ull); }
+
+    // The time the process has spent suspended, up to a constant; -1 where
+    // the system does not count it.
+    int64_t SuspendedMs()
+    {
+        u64 active = 0;
+        if (R_FAILED(appletGetProgramTotalActiveTime(&active))) return -1;
+        return int64_t((armTicksToNs(armGetSystemTick()) - active) / 1000000ull);
+    }
+
+    // The game is going behind the HOME menu: under the clocks' lock, so that
+    // the presenter's pass cannot come between, horizon::InFocus says so and
+    // what the boosts hold goes back in this pass (the rules give back both
+    // holds at once with the game not in front). Then the clocks are read
+    // until what was given back -- now, or in the second before by the
+    // presenter -- has left the boost's rate (hoc-clk puts it in place at its
+    // next tick, 300 ms on; through clkrst at once), a second at most, and the
+    // log says what they are as the system is let suspend the game. Returns
+    // whether the game was in front.
+    bool GiveBackForHome()
+    {
+        std::lock_guard lock(g_clockLock);
+        const bool was = g_focus.exchange(false, std::memory_order_relaxed);
+        const uint32_t held = g_boostHeld;
+        if (g_boost) loadboost::Poll();
+        uint32_t given = held & ~g_boostHeld;
+        const u64 from = armGetSystemTick();
+        for (int m = 0; m < clocks::kModules; m++)
+            if (g_boostGaveAt[m] && from - g_boostGaveAt[m] < armNsToTicks(1000000000ull))
+                given |= loadboost::Bit(clocks::Module(m));
+        for (int wait = 0; given && wait < 20; ++wait)
+        {
+            bool landed = true;
+            for (Clock& clock : g_clocks)
+            {
+                const clocks::Module module = clocks::Module(&clock - g_clocks);
+                u32 hz = 0;
+                if ((given & loadboost::Bit(module)) && clock.open &&
+                    R_SUCCEEDED(clkrstGetClockRate(&clock.session, &hz)) && hz + 1000000 >= loadboost::RateHz(module))
+                    landed = false;
+            }
+            if (landed) break;
+            svcSleepThread(50000000);
+        }
+        char rates[96];
+        int at = 0;
+        for (Clock& clock : g_clocks)
+        {
+            u32 hz = 0;
+            if (clock.open) clkrstGetClockRate(&clock.session, &hz);
+            at = Say(rates, sizeof rates, at, "%s%s %.1f", at ? ", " : "", ClockName(clock), hz / 1e6);
+        }
+        if (given)
+            LOGI("clocks: behind the HOME menu: %s MHz, read %.0f ms after the give-back; the system may suspend the"
+                 " game now", rates, armTicksToNs(armGetSystemTick() - from) / 1e6);
+        else
+            LOGI("clocks: behind the HOME menu: %s MHz, nothing raised; the system may suspend the game now", rates);
+        return was;
+    }
+
+    void AskHandling(homewatch::Handling handling)
+    {
+        const bool told = handling == homewatch::Handling::NoSuspend;
+        const Result rc = appletSetFocusHandlingMode(told ? AppletFocusHandlingMode_NoSuspend
+                                                          : AppletFocusHandlingMode_SuspendHomeSleep);
+        if (R_FAILED(rc))
+            LOGW("focus: the system could not be asked %s behind the HOME menu (result %08X)",
+                 told ? "to tell the game and let it run" : "to suspend the game", unsigned(rc));
+    }
+
+    void WatchHome(void*)
+    {
+        Event* messages = appletGetMessageEvent();
+        homewatch::Watch watch;
+        auto focus = homewatch::Focus(appletGetFocusState());
+        int64_t lookIn = -1, awayAt = -1;
+        bool suspended = false;
+        for (;;)
+        {
+            const Result waited = eventWait(messages, lookIn < 0 ? UINT64_MAX : u64(lookIn) * 1000000ull);
+            if (R_FAILED(waited) && R_VALUE(waited) != KERNELRESULT(TimedOut))
+            {
+                LOGW("focus: the applet's messages cannot be waited for (result %08X); the presenter reads them again",
+                     unsigned(waited));
+                g_watching.store(false, std::memory_order_release);
+                return;
+            }
+            bool heard = false;
+            u32 message = 0;
+            while (R_SUCCEEDED(appletGetMessage(&message)))
+            {
+                heard = true;
+                if (!appletProcessMessage(message)) g_running.store(false, std::memory_order_relaxed);
+                if (message == AppletMessage_FocusStateChanged) focus = homewatch::Focus(appletGetFocusState());
+            }
+            // Closing (the HOME menu's Close Software): nothing more is asked of the system.
+            if (!g_running.load(std::memory_order_relaxed))
+            {
+                lookIn = -1;
+                continue;
+            }
+            // Woken with nothing to read and no look due.
+            if (R_SUCCEEDED(waited) && !heard && lookIn < 0)
+            {
+                svcSleepThread(5000000);
+                continue;
+            }
+            for (;;)
+            {
+                const int64_t now = SteadyMs();
+                const homewatch::Step step = watch.Update(focus, now, SuspendedMs());
+                const bool was = step.giveBack ? GiveBackForHome() : g_focus.exchange(step.front, std::memory_order_relaxed);
+                if (was && !step.front) awayAt = now;
+                suspended |= step.back;
+                if (step.gaveUp)
+                    LOGW("focus: the system has not suspended the game %.0f s after it was asked to",
+                         double(homewatch::kGiveUpMs) / 1000.0);
+                if (!was && step.front && awayAt >= 0)
+                {
+                    LOGI("focus: in front again, %.1f s after the HOME menu%s", double(now - awayAt) / 1000.0,
+                         suspended ? "" : " (the game was not suspended)");
+                    awayAt = -1;
+                    suspended = false;
+                }
+                if (step.ask)
+                {
+                    if (step.handling == homewatch::Handling::SuspendHomeSleep) watch.Asking(SteadyMs(), SuspendedMs());
+                    AskHandling(step.handling);
+                }
+                lookIn = step.lookInMs;
+                if (!step.readAgain) break;
+                // The focus as the system has it now (libnx reads it as for its message).
+                appletProcessMessage(AppletMessage_FocusStateChanged);
+                focus = homewatch::Focus(appletGetFocusState());
+            }
+        }
+    }
+
+    // Once a boost may hold a clock: the system asked to tell the game of the
+    // HOME menu and let it run until it has given back, and the applet's
+    // messages read by WatchHome.
+    void StartHomeWatch()
+    {
+        if (appletGetAppletType() != AppletType_Application) return;
+        if (const Result rc = appletSetFocusHandlingMode(AppletFocusHandlingMode_NoSuspend); R_FAILED(rc))
+        {
+            LOGW("focus: the system cannot be asked to tell the game of the HOME menu (result %08X): what a boost holds"
+                 " may stay raised behind it", unsigned(rc));
+            return;
+        }
+        g_watching.store(true, std::memory_order_release);
+        if (!platform::StartThread(&WatchHome, nullptr, 64 * 1024, "HOME watch"))
+        {
+            g_watching.store(false, std::memory_order_release);
+            appletSetFocusHandlingMode(AppletFocusHandlingMode_SuspendHomeSleep);
+            return;
+        }
+        LOGI("focus: the game hears of the HOME menu before the system suspends it there: what the boosts hold is given"
+             " back and read back first");
     }
 }
 
@@ -919,6 +1096,7 @@ void horizon::SetClocks()
             LOGI("clocks: no performance mode (the GPU's or the memory's clock cannot be reached)");
 #endif
         loadboost::Begin(filmBoost, sharp, play);
+        StartHomeWatch();
     }
     else
         LOGI("clocks: no load boost%s (%s)", loadboost::PerformanceOn(performance) ? " and no performance mode" : "",
@@ -1017,8 +1195,13 @@ void horizon::Shutdown()
 
 bool horizon::Pump()
 {
-    if (!appletMainLoop()) g_running.store(false, std::memory_order_relaxed);
-    g_focus.store(appletGetFocusState() == AppletFocusState_InFocus, std::memory_order_relaxed);
+    // With the HOME menu watched (StartHomeWatch) the applet's messages are
+    // WatchHome's, and so is InFocus.
+    if (!g_watching.load(std::memory_order_acquire))
+    {
+        if (!appletMainLoop()) g_running.store(false, std::memory_order_relaxed);
+        g_focus.store(appletGetFocusState() == AppletFocusState_InFocus, std::memory_order_relaxed);
+    }
     KeepClocks();
     return g_running.load(std::memory_order_relaxed);
 }

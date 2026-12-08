@@ -14,10 +14,14 @@ namespace horizon
     void Shutdown();
 
     // The applet's messages -- the HOME menu, sleep, an exit request. From the
-    // presenter's loop; false once the system has asked the game to close.
+    // presenter's loop (once a boost may hold a clock a thread of
+    // system_switch.cpp's reads them instead, and gives back what the boosts
+    // hold before the system suspends the game behind the HOME menu:
+    // home_watch.h); false once the system has asked the game to close.
     bool Pump();
     bool Running();
-    // Whether the game is in front. In the background the GPU may not present.
+    // Whether the game is in front: not behind the HOME menu, where the GPU
+    // may not present.
     bool InFocus();
 
     // nwindowGetDefault(), as VkViSurfaceCreateInfoNN::window takes it.

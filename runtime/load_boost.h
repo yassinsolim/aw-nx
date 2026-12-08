@@ -88,6 +88,15 @@
 // menu in front and docking (at once), as for the film boost. The player
 // chose it: more frames for a warmer console and a shorter battery.
 //
+// The HOME menu in front gives back what is held at once, the CPU's and the
+// two clocks alike, whatever the quiet and the two seconds below say: on the
+// console the system suspends the game the moment the HOME menu is up, and a
+// give-back that waits never runs there (the GPU stayed at 921.6 and the
+// memory at 1600 MHz under the HOME menu). The runtime hears of the HOME menu
+// before the system suspends the game, gives back in that pass and reads the
+// clocks back, and only then lets the system suspend it
+// (switch/home_watch.h).
+//
 // The player's own choice wins: with MW2_CLOCKS=max or oc nothing here runs,
 // and MW2_LOAD_BOOST=0 turns all four off, MW2_FILM_BOOST=0 the film boost
 // alone, MW2_CUTSCENE_SHARP=0 the sharper cutscene alone.
@@ -442,12 +451,8 @@ namespace loadboost
             // is in play, in the hand and in front alone: one hold for all
             // three. Its own hold, as the CPU's: two seconds at least, half a
             // second of nothing before the give-back; docked or the HOME menu
-            // in front, at once (on the console the system suspends the game
-            // within 0.2 s of the HOME press, so a half second later never
-            // comes, and the two clocks stayed raised under the HOME menu
-            // until the game was closed). A raise that was refused (an
-            // override in Horizon-OC that is the player's) waits until none
-            // asks for it.
+            // in front, at once. A raise that was refused (an override in
+            // Horizon-OC that is the player's) waits until none asks for it.
             Decision decision;
             const bool forMovie = film_ && movieNow_, forCutscene = sharp_ && cutsceneNow_, forPlay = play_ && playNow_;
             if (!forMovie && !forCutscene && !forPlay) filmRefused_ = false;
@@ -542,7 +547,8 @@ namespace loadboost
             }
             if (quietFrom_ < 0) quietFrom_ = s.now;
             const int64_t quiet = menuQuiet_ && s.inFocus ? kMenuQuietMs : kQuietMs;
-            if (s.now - quietFrom_ < quiet || s.now - raisedAt_ < kMinHoldMs) return decision;
+            // The HOME menu in front: at once (the system suspends the game there).
+            if (s.inFocus && (s.now - quietFrom_ < quiet || s.now - raisedAt_ < kMinHoldMs)) return decision;
             held_ = false;
             menuQuiet_ = false;
             decision.change = Change::GiveBack;
