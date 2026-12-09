@@ -244,12 +244,17 @@ The entries below are the detail behind these, newest first.
   scene's textures nearer the whole scene's mip while it is drawn smaller
   (off by default: 0.12 ms at 50, 0.25 at 100).
 
-  The profile book (`profiles.txt`) is read at start-up before the title's
-  threads (`main.cpp`, NxDockMP's finding: its first read held the sign-in's
-  lock while XAudio2's thread asked for it). The audout underrun as the
-  sound starts still came in four launches of six in the hand, 105 to 121 ms
-  after audout opened, against four of four and 163 to 306 ms before: not
-  fixed. It comes about 20 s before the first film plays.
+  Tried and left out: reading the profile book (`profiles.txt`) before the
+  title's threads start, so its first read is not under the sign-in lock
+  XAudio2's thread asks for as the sound starts (NxDockMP's finding). The
+  wait went, but audout then ran dry 3 to 12 times a launch instead of once
+  (nine launches against five): that stall had been giving audout's queue a
+  head start, and without it the mixer ran at the queue's floor for the
+  rest of the run (0 frames dropped and 716 to 6,404 early pumps a launch,
+  against 7 to 34 dropped and at most 2). The same build without it: 8
+  dropped, 2 early pumps, one dry at 16 s (Atlas). The one underrun as the
+  sound starts, about 20 s before the first film, stays; a fix belongs in
+  the sink (a fuller start), not the sign-in.
 
 - **A film's close no longer holds up the sound (December 2026).**
   `kernel::CloseHandle` (`runtime/kernel/objects.cpp`) let the closed object
