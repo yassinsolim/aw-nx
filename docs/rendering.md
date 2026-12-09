@@ -940,10 +940,18 @@ material's sampler state falls. On the console the materials ask for 1:1 to
 4:1, and samplers that filter without mips (the menus, the HUD) for none.
 
 `MW2_ANISOTROPY=<n>` (`runtime/texture_filtering.cpp`) is the PC's ANISOTROPIC
-FILTERING slider: `Dvar_RegisterInt` registers `r_texFilterAnisoMin` with n as
-its default. The setting has no flags, so it is no cheat, and nothing the title
-runs sets it; with 16 every mipmapped sampler of a level asks for 16:1, and the
-menus' stay at none.
+FILTERING slider: `r_texFilterAnisoMin` is registered with n as its default.
+The setting has no flags, so it is no cheat, and nothing the title runs sets
+it; with 16 every mipmapped sampler of a level asks for 16:1, and the menus'
+stay at none. Modern Warfare 2 and 3 register it with `Dvar_RegisterInt`,
+whose default is hooked. Advanced Warfare registers it, 1 by default and 1 to
+16, through the one routine every dvar goes through (`T_Dvar_Register`,
+hooked once in `runtime/dvar_register.cpp` for all three of its programs),
+with the value in the high word of r6 and the range in r8's two words; its
+sampler states (the campaign's `sub_825D6E78`) take each material's 1:1, 2:1
+or 4:1 as at least `r_texFilterAnisoMin` and at most `r_texFilterAnisoMax`,
+and a `r_texFilterDisable` of 1 still turns it all off. The log says
+`anisotropy: r_texFilterAnisoMin registered with n` in each program.
 
 ## Submissions, segments and frame slots
 

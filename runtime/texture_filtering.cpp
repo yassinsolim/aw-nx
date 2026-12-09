@@ -12,19 +12,26 @@
 // with the setting as its default, which is the value it has from then on,
 // as a PC player's saved one is.
 //
+// Advanced Warfare has the same two (title.h) and registers them through the
+// one routine every dvar goes through, in all three of its programs: there
+// the default is given as the routine is entered (dvar_register.cpp), with
+// the title's own packing of an integer's value and range (AsDefault).
+//
 // Without the switch, or with 1, nothing changes.
 #include <ppc_recomp_shared.h>
+#include "texture_filtering.h"
 #include "title.h"
 #include "env.h"
 #include "log.h"
 
 #include <cstring>
 
-#ifdef T_Dvar_RegisterInt
+#if defined(T_Dvar_RegisterInt) || (defined(T_Dvar_Register) && defined(T_DVAR_INT))
 
 namespace
 {
-    constexpr uint32_t kConsole = 1, kMost = 16;
+    using anisotropy::kConsole;
+    using anisotropy::kMost;
 
     uint32_t Asked()
     {
@@ -42,6 +49,10 @@ namespace
     }
 }
 
+#endif
+
+#ifdef T_Dvar_RegisterInt
+
 GUEST_HOOK(T_Dvar_RegisterInt)
 {
     const char* name = reinterpret_cast<const char*>(base + ctx.r3.u32);
@@ -50,6 +61,24 @@ GUEST_HOOK(T_Dvar_RegisterInt)
         ctx.r5.u32 <= Asked() && Asked() <= ctx.r6.u32 && ctx.r6.u32 <= kMost)
         ctx.r4.u64 = Asked();
     GUEST_ORIG(T_Dvar_RegisterInt)(ctx, base);
+}
+
+#endif
+
+#if defined(T_Dvar_Register) && defined(T_DVAR_INT)
+
+uint64_t anisotropy::Registering(const char* name, uint32_t type, uint64_t value, uint64_t domain)
+{
+    if (type != T_DVAR_INT || !name || std::strcmp(name, "r_texFilterAnisoMin") != 0) return value;
+    const uint64_t made = AsDefault(value, domain, Asked());
+    if (made != value)
+        LOGI("anisotropy: r_texFilterAnisoMin registered with %u, its range %u to %u: every material's sampler"
+             " filters at %u:1 at least",
+             unsigned(made >> 32), unsigned(domain >> 32), unsigned(domain & 0xFFFFFFFFu), unsigned(made >> 32));
+    else if (Asked() != kConsole)
+        LOGW("anisotropy: r_texFilterAnisoMin's range is %u to %u: %u:1 is not in it, the title's own stays",
+             unsigned(domain >> 32), unsigned(domain & 0xFFFFFFFFu), unsigned(Asked()));
+    return made;
 }
 
 #endif

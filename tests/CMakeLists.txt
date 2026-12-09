@@ -194,6 +194,14 @@ add_executable(clock-choice-test
 target_include_directories(clock-choice-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME clock-choice COMMAND clock-choice-test)
 
+# ---- the least anisotropy in Advanced Warfare ------------------------------
+# MW2_ANISOTROPY as r_texFilterAnisoMin's default, in the registration's own
+# packing of an integer's value and range (runtime/texture_filtering.h).
+add_executable(anisotropy-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/anisotropy_test.cpp")
+target_include_directories(anisotropy-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME anisotropy COMMAND anisotropy-test)
+
 # ---- the temporary CPU boost -----------------------------------------------
 # When the game takes the Switch's CPU to Nintendo's highest on its own and
 # when it gives the console's own back (runtime/load_boost.h): at the start-up,
@@ -383,6 +391,7 @@ if(WIN32)
     target_link_options(demonware-aw17-test PRIVATE -static)
     target_link_options(pipeline-cache-test PRIVATE -static)
     target_link_options(clock-choice-test PRIVATE -static)
+    target_link_options(anisotropy-test PRIVATE -static)
     target_link_options(load-boost-test PRIVATE -static)
     target_link_options(mixer-timing-test PRIVATE -static)
     target_link_options(heap-zone-test PRIVATE -static)

@@ -54,13 +54,13 @@ namespace
     std::atomic<bool> g_sharp{ false };
 
     // The dvar that says an in-engine cutscene has the view (load_boost.h's
-    // kCutsceneDvar), once the title has registered it; 0 until then, and in
-    // an executable whose registrations are not hooked.
+    // kCutsceneDvar), once the title has registered it (Registered); 0 until
+    // then, and in the multiplayer, which has no scripted scenes.
     std::atomic<uint32_t> g_cutsceneDvar{ 0 };
 
     bool CutsceneSaid()
     {
-#if defined(T_Dvar_Register)
+#if defined(T_Dvar_Register) && !defined(AW_TITLE_MP)
         const uint32_t dvar = g_cutsceneDvar.load(std::memory_order_acquire);
         if (!dvar) return false;
         static bool found = false;   // the poll's thread only
@@ -82,7 +82,7 @@ namespace
 
     bool PauseSaid()
     {
-#if defined(T_Dvar_Register) && defined(T_DVAR_INT)
+#if defined(T_Dvar_Register) && defined(T_DVAR_INT) && !defined(AW_TITLE_MP)
         const uint32_t dvar = g_pausedDvar.load(std::memory_order_acquire);
         if (!dvar) return false;
         static bool found = false;   // the poll's thread only
@@ -302,15 +302,12 @@ void loadboost::BeginTrace()
 #endif
 }
 
-#if defined(T_Dvar_Register)
-// The title registers a dvar (every registration goes through this routine):
-// the ones that are the cutscene's and the pause's words are kept as they go
-// by.
-GUEST_HOOK(T_Dvar_Register)
+#if defined(T_Dvar_Register) && !defined(AW_TITLE_MP)
+// The title registered a dvar (dvar_register.cpp hooks the routine every
+// registration goes through): the ones that are the cutscene's and the
+// pause's words are kept as they go by.
+void loadboost::Registered(uint32_t name, uint32_t dvar)
 {
-    const uint32_t name = ctx.r3.u32;
-    GUEST_ORIG(T_Dvar_Register)(ctx, base);
-    const uint32_t dvar = ctx.r3.u32;
     if (!name || !dvar) return;
     const char* text = GuestPtr<const char>(name);
     if (loadboost::SameName(text, loadboost::kCutsceneDvar))

@@ -737,4 +737,7 @@ namespace loadboost
     // Where there is no clock to set: with MW2_LOAD_BOOST_LOG=1, the rules on
     // a thread of their own, logging what they decide.
     void BeginTrace();
+    // The campaign registered a dvar (dvar_register.cpp): `name` and the dvar
+    // are guest addresses. The cutscene's and the pause's words are kept.
+    void Registered(uint32_t name, uint32_t dvar);
 }

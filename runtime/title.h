@@ -190,6 +190,15 @@
 #define T_DATA_CgFovDvar          0x829AAEB4u
 #define T_DVAR_REAL               12u
 
+// ---- every dvar's registration (dvar_register.cpp): the anisotropy's least
+// (texture_filtering.cpp) ----
+// As the disc's below (sub_823846C8): the one routine every registration goes
+// through, (name r3, type r4, flags r5, value r6:r7, domain r8), its typed
+// routines inlined into their callers, which pack an integer's value into
+// r6's high word and its least and most into r8's two words.
+#define T_Dvar_Register        82366E48
+#define T_DVAR_INT                5u
+
 // Not derived for this title: the code that reads each of these checks for zero.
 #define T_DATA_DeviceTable        0u
 #define T_DATA_ClientStates       0u
@@ -561,6 +570,17 @@
 #define T_DATA_CgFovDvar          0x829FF390u
 #define T_DVAR_REAL               12u
 
+// ---- every dvar's registration (dvar_register.cpp): the anisotropy's least
+// (texture_filtering.cpp) ----
+// The campaign's T_Dvar_Register (sub_8249FA18) here: the one routine every
+// registration goes through, (name r3, type r4, flags r5, value r6:r7, domain
+// r8). The typed routines are inlined into their callers: R_RegisterDvars
+// registers r_texFilterAnisoMin (its name at 820A0674) by a call of its own at
+// 827D74A8, an integer (type 5) with its value in r6's high word and its least
+// and most in r8's two words.
+#define T_Dvar_Register        823846C8
+#define T_DVAR_INT                5u
+
 // Not derived for this title: the code that reads each of these checks for zero.
 #define T_DATA_DeviceTable        0u
 #define T_DATA_ClientStates       0u
@@ -729,16 +749,20 @@
 #define T_DATA_CgFovDvar          0x828FD160u
 #define T_DVAR_REAL               12u
 
-// ---- the load boost's in-engine cutscene (load_boost.cpp) ----
+// ---- every dvar's registration (dvar_register.cpp): the load boost's
+// in-engine cutscene and pause (load_boost.cpp), the anisotropy's least
+// (texture_filtering.cpp) ----
 // The one routine every dvar's registration goes through, (name r3, type r4,
-// flags r5, ...) -> the dvar: find by name, then make or merge; the
-// campaign's typed routines (a bool's sub_8249FAA0, an int's sub_8249FAE8, a
-// float's sub_8249FB28) call it. A dvar has its name's pointer at +0, its
-// type's byte at +8 (0 a bool) and its current value at +12 (a bool's is one
-// byte). The level scripts' SetSavedDvar writes the same dvar, so the pointer
-// kept at its registration is where its value is read. The same routine is
-// sub_823846C8 in the disc's multiplayer and sub_82366E48 in title update
-// 17's, which are not hooked: the multiplayer has no scripted scenes.
+// flags r5, value r6:r7, domain r8) -> the dvar: find by name, then make or
+// merge; the campaign's typed routines (a bool's sub_8249FAA0, an int's
+// sub_8249FAE8, a float's sub_8249FB28) call it, an int's with the value in
+// r6's high word and the least and most in r8's two words. A dvar has its
+// name's pointer at +0, its type's byte at +8 (0 a bool) and its current
+// value at +12 (a bool's is one byte). The level scripts' SetSavedDvar writes
+// the same dvar, so the pointer kept at its registration is where its value
+// is read. The same routine is sub_823846C8 in the disc's multiplayer and
+// sub_82366E48 in title update 17's (their blocks): the multiplayer has no
+// scripted scenes, and only the anisotropy is looked for there.
 #define T_Dvar_Register        8249FA18
 #define T_DVAR_TYPE               8u
 #define T_DVAR_BOOL               0u
@@ -748,7 +772,11 @@
 // routine above, its value an integer at +12. The pause routines write it
 // (sub_8246D6D0 and sub_8246DBA0 the value of sub_82247C00, 1 unless a flag of
 // the session's is set, as a pause begins, and 0 as it ends) and the client
-// reads it through the pointer it keeps.
+// reads it through the pointer it keeps. r_texFilterAnisoMin (its name at
+// 820455D0) is one too: R_RegisterDvars (sub_825A3C08) registers it 1 by
+// default, 1 to 16, beside r_texFilterAnisoMax (16), and the sampler states
+// (sub_825D6E78) take each material's 1:1, 2:1 or 4:1 as at least the one and
+// at most the other.
 #define T_DVAR_INT                5u
 
 // Not derived for this title: the code that reads each of these checks for zero.
