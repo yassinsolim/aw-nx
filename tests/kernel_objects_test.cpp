@@ -208,6 +208,47 @@ namespace
         assert(!LookupHandle(h1));
     }
 
+    // A closed object is let go after the table's lock: another thread's
+    // lookup is answered while its going takes its time (a file's close waits
+    // for the card, and the title's sound thread for the lookup), and the
+    // close itself returns only once it has gone.
+    void CloseLetsGoOutsideTheLock()
+    {
+        struct Slow : Object
+        {
+            std::atomic<bool>* inside = nullptr;
+            std::atomic<bool>* answered = nullptr;
+            ~Slow() override
+            {
+                inside->store(true);
+                // At most two seconds: with the lock held the lookup below is
+                // answered only after this, and the check on its time fails.
+                for (int i = 0; i < 200 && !answered->load(); i++)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        };
+        std::atomic<bool> inside{ false }, answered{ false }, closed{ false };
+        auto other = std::make_shared<Event>();
+        const uint32_t kept = InsertHandle(other);
+        auto slow = std::make_shared<Slow>();
+        slow->inside = &inside;
+        slow->answered = &answered;
+        const uint32_t going = InsertHandle(std::move(slow));
+        std::thread closer([&] {
+            assert(CloseHandle(going));
+            closed.store(true);
+        });
+        while (!inside.load()) std::this_thread::yield();
+        const auto began = Clock::now();
+        assert(LookupHandle(kept) == other);
+        assert(!LookupHandle(going));
+        assert(Clock::now() - began < std::chrono::milliseconds(500));
+        assert(!closed.load());   // still going
+        answered.store(true);
+        closer.join();
+        assert(closed.load() && CloseHandle(kept));
+    }
+
     void GuestHeaders()
     {
         assert(!ObjectAt(0));
@@ -284,6 +325,7 @@ int main()
     BlockedWaitIsWoken();
     Pulses();
     Handles();
+    CloseLetsGoOutsideTheLock();
     GuestHeaders();
     Timers();
     std::puts("kernel-objects-test ok");

@@ -639,11 +639,25 @@ Object* kernel::LookupHandleFast(uint32_t handle, std::shared_ptr<Object>& hold)
     return raw;
 }
 
+// The object goes with the last of its references, and its going can take a
+// while: a file's is the card's close, which waits behind whatever else the
+// card is serving -- 60 to 130 ms as a film ends while the level's shaders and
+// textures are read. Let go with the table's lock held, it held up every
+// other thread's lookup that long, the title's sound thread among them, which
+// the mixer waits for: the sound broke each time a film closed (MW2_MIXER_TRACE,
+// 9 Dec). So the handle is taken out under the lock and the object let go
+// after it, still before the close returns.
 bool kernel::CloseHandle(uint32_t handle)
 {
-    std::lock_guard held(g_handleLock);
-    if (g_handles.erase(handle) == 0) return false;
-    g_handleGeneration.fetch_add(1, std::memory_order_acq_rel);
+    std::shared_ptr<Object> going;
+    {
+        std::lock_guard held(g_handleLock);
+        const auto found = g_handles.find(handle);
+        if (found == g_handles.end()) return false;
+        going = std::move(found->second);
+        g_handles.erase(found);
+        g_handleGeneration.fetch_add(1, std::memory_order_acq_rel);
+    }
     return true;
 }
 
