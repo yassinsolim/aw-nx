@@ -630,6 +630,16 @@ void crash::UnregisterThread()
     report::ThreadEnded();
 }
 
+size_t horizon::RegisteredThreads(RegisteredThread* out, size_t most)
+{
+    std::lock_guard g(g_threadsLock);
+    // The newest where they do not all fit: the ones that ended stay listed.
+    const size_t skip = g_handles.size() > most ? g_handles.size() - most : 0;
+    size_t count = 0;
+    for (size_t i = skip; i < g_handles.size(); i++) out[count++] = { g_handles[i].name, g_handles[i].handle };
+    return count;
+}
+
 void crash::DumpAllThreads(const char* reason)
 {
     if (reason) std::fprintf(stderr, "\n[E] ==== HANG / THREAD DUMP: %s ====\n", reason);

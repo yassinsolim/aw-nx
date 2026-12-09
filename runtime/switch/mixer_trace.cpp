@@ -19,6 +19,12 @@
 //     system call it sits in, its frame-pointer chain and the return addresses
 //     on its stack, the steps it is in, and whose stderr's lock is; and when
 //     another thread holds that lock, that thread's place the same way;
+//   * the same thread takes every registered thread's place, priority and
+//     time on a core, and the title's waits they are in, once a callback has
+//     run 24 ms and again at 72 ms: a long callback that no lock of stderr's
+//     explains sits in the wait for the title's own sound thread, and what
+//     holds that thread is elsewhere (a film's close stalls the mixer 110 to
+//     130 ms: NxLoadBoost, NxDockMP);
 //   * the title's file reads and the log's writes to the card are kept with
 //     when they began and ended, on which thread.
 //
@@ -29,6 +35,7 @@
 // the totals by step at the run's end. Off, every hook is a load of a flag.
 #include "horizon.h"
 #include "../diagnostics.h"
+#include "../kernel/kernel.h"
 #include "../log.h"
 
 #include <switch.h>
@@ -212,12 +219,32 @@ namespace
         Place at;
     };
     constexpr int kSamples = 96, kHolders = 8;
+    // Every registered thread at one moment of a long callback.
+    constexpr int kSurveys = 2, kSurveyed = 96;
+    constexpr uint64_t kSurveyAfterTicks[kSurveys] = { 24 * kTicksPerMs, 72 * kTicksPerMs };
+    struct ThreadPlace
+    {
+        const char* name = nullptr;   // crash::RegisterThread's
+        uint32_t handle = 0;
+        s32 priority = -1, ideal = -1;
+        u64 mask = 0;                 // the cores it may run on
+        uint64_t ticks = 0;           // its time on a core so far
+        Place at;
+    };
+    struct Survey
+    {
+        uint64_t tick = 0;
+        uint16_t threads = 0, waits = 0;
+        ThreadPlace t[kSurveyed];
+        kernel::WaitCopy w[kSurveyed];
+    };
     struct SampleSet
     {
         uint64_t seq = 0, began = 0;
-        uint16_t count = 0, holders = 0;
+        uint16_t count = 0, holders = 0, surveys = 0;
         Sample s[kSamples];
         HolderSample h[kHolders];
+        Survey survey[kSurveys];
     };
     Ring<Record, 16> g_records;
     Ring<SampleSet, 6> g_sets;
@@ -299,6 +326,30 @@ namespace
         return got;
     }
 
+    // Every registered thread as it is now, one paused at a time; the title's
+    // waits copied as they stand. An ended thread cannot be paused and is left
+    // out.
+    void TakeSurvey(Survey& survey)
+    {
+        horizon::RegisteredThread listed[kSurveyed];
+        const size_t count = horizon::RegisteredThreads(listed, kSurveyed);
+        survey.tick = armGetSystemTick();
+        survey.threads = 0;
+        for (size_t i = 0; i < count; i++)
+        {
+            ThreadPlace& t = survey.t[survey.threads];
+            t = ThreadPlace{};
+            t.name = listed[i].name;
+            t.handle = listed[i].handle;
+            if (!Take(t.handle, t.at)) continue;
+            svcGetThreadPriority(&t.priority, t.handle);
+            svcGetThreadCoreMask(&t.ideal, &t.mask, t.handle);
+            t.ticks = ThreadTicks(t.handle);
+            survey.threads++;
+        }
+        survey.waits = uint16_t(kernel::CopyWaits(survey.w, kSurveyed));
+    }
+
     // Above every thread of the game's, on the last core the process has. Every
     // 2 ms for the first 48 samples of a callback, then every 8 ms: 480 ms of it.
     void Sampler(void*)
@@ -324,9 +375,11 @@ namespace
                 if (!set) continue;
                 set->seq = setSeq = seq;
                 set->began = began;
-                set->count = set->holders = 0;
+                set->count = set->holders = set->surveys = 0;
                 looks = 0;
             }
+            if (set->surveys < kSurveys && armGetSystemTick() - began >= kSurveyAfterTicks[set->surveys])
+                TakeSurvey(set->survey[set->surveys++]);
             if (set->count >= kSamples || (set->count >= kSamples / 2 && ++looks % 4)) continue;
             Sample& s = set->s[set->count];
             s = Sample{};
@@ -389,6 +442,49 @@ namespace
         va_end(args);
         // Past the log's folding of repeats, as the heartbeat's lines are.
         std::fprintf(stderr, "%s[i] mixtrace: %s\n", mw2log::Stamp(), text);
+    }
+
+    // One survey: a line a thread, with its time on a core since the survey
+    // before, and the title's wait it was in.
+    void PrintSurvey(const Survey& s, uint64_t began, const Survey* before)
+    {
+        Line("  every thread %.1f ms into it: %u registered threads that could be paused, %u of them in the title's"
+             " waits", Ms(s.tick - began), unsigned(s.threads), unsigned(s.waits));
+        for (int i = 0; i < s.threads; i++)
+        {
+            const ThreadPlace& t = s.t[i];
+            char label[96] = "";
+            char ran[64] = "";
+            if (horizon::ThreadLabel(t.handle, label + 2, sizeof label - 3))
+            {
+                label[0] = ' ';
+                label[1] = '"';
+                std::strcat(label, "\"");
+            }
+            if (before)
+                for (int j = 0; j < before->threads; j++)
+                    if (before->t[j].handle == t.handle)
+                    {
+                        std::snprintf(ran, sizeof ran, ", %.2f ms on a core since the look before",
+                                      Ms(t.ticks - before->t[j].ticks));
+                        break;
+                    }
+            std::string wait;
+            for (int j = 0; j < s.waits; j++)
+            {
+                const kernel::WaitCopy& w = s.w[j];
+                if (!w.thread || w.thread != t.name) continue;
+                char text[400];
+                std::snprintf(text, sizeof text, "; in the title's wait%s from %08X < %08X < %08X < %08X: %s",
+                              w.timed ? " with a timeout" : "", w.callers[0], w.callers[1], w.callers[2], w.callers[3],
+                              kernel::DescribeHandle(w.handle).c_str());
+                wait = text;
+                break;
+            }
+            Line("    %s%s (handle %x, priority 0x%X, core %d of mask %llx%s): %s%s", t.name ? t.name : "?", label,
+                 unsigned(t.handle), unsigned(t.priority), int(t.ideal), (unsigned long long)t.mask, ran,
+                 PlaceText(t.at).c_str(), wait.c_str());
+        }
     }
 
     void Print(const Record& r, const SampleSet* set)
@@ -468,6 +564,8 @@ namespace
                 Line("    the lock's holder %s, %.1f ms into it: %s", NameOf(h.handle).c_str(), Ms(h.tick - set->began),
                      PlaceText(h.at).c_str());
             }
+            for (int k = 0; k < set->surveys; k++)
+                PrintSurvey(set->survey[k], set->began, k ? &set->survey[k - 1] : nullptr);
         }
         else Line("  no samples (the sampler takes them from %.0f ms on)", Ms(kSampleAfterTicks));
 
@@ -555,7 +653,8 @@ void horizon::MixerTraceStart()
     g_on.store(true, std::memory_order_release);
     LOGI("mixtrace: MW2_MIXER_TRACE=1: the mixer's callbacks timed step by step; one of 20 ms or more is written with"
          " its steps, where it sat (sampled every 2 ms from 8 ms on by a thread on core %d%s), whose stderr's lock was,"
-         " and the card's reads and the log's writes meanwhile; program offsets for addr2line -e aw.elf",
+         " every registered thread and the title's waits at 24 and 72 ms of it, and the card's reads and the log's"
+         " writes meanwhile; program offsets for addr2line -e aw.elf",
          core, sampler ? "" : ": NOT STARTED");
 }
 

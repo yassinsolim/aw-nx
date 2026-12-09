@@ -24,6 +24,22 @@ namespace kernel
 
     // The threads blocked in a kernel wait, and on what: for the watchdog.
     void ReportWaits();
+    // The same, copied as it stands and without a lookup that could wait for a
+    // lock (MW2_MIXER_TRACE takes it while a callback of the mixer's is long):
+    // the thread's name as crash::RegisterThread gave it, the handle it waits
+    // on, and the title's return addresses that led to the wait. As many as
+    // fit; their count. Without diagnostics, none.
+    struct WaitCopy
+    {
+        const char* thread = nullptr;
+        uint32_t handle = 0;
+        uint32_t callers[4]{};
+        bool timed = false;
+    };
+    size_t CopyWaits(WaitCopy* out, size_t most);
+    // What a handle is, for a line: its type, who made it and, for an event,
+    // who set it last. Takes the handle table's lock.
+    std::string DescribeHandle(uint32_t handle);
 
     void Initialise(const std::filesystem::path& gameRoot,
                     const std::vector<uint8_t>& xexHeader = {});

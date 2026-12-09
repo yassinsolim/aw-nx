@@ -105,6 +105,15 @@ namespace horizon
     // The registered thread whose handle this is, as the `cores:` line names
     // it ("Database#13", "audio worker@42"); false for a thread not registered.
     bool ThreadLabel(uint32_t handle, char* out, size_t size);
+    // The threads crash::RegisterThread knows (an ended one stays), oldest
+    // first, the newest `most` where more are: MW2_MIXER_TRACE's look at every
+    // thread. Their count.
+    struct RegisteredThread
+    {
+        const char* name;
+        uint32_t handle;
+    };
+    size_t RegisteredThreads(RegisteredThread* out, size_t most);
 
     // MW2_MIXER_TRACE=1 (switch/mixer_trace.cpp): where a long callback of the
     // audio mixer's spends its time and what holds it. MixerTraceStart: once

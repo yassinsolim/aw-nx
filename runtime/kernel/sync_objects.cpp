@@ -234,6 +234,49 @@ PPC_FUNC(__imp__NtWaitForSingleObjectEx)
     if (pacing::On()) pacing::Note(pacing::kKernelWaitEnd);
 }
 
+std::string kernel::DescribeHandle(uint32_t handle)
+{
+    char text[256];
+    auto obj = LookupHandle(handle);
+    if (!obj)
+        std::snprintf(text, sizeof text, "%08X is no handle (a Ke wait names its object's header)", handle);
+    else if (auto* ev = dynamic_cast<Event*>(obj.get()))
+        std::snprintf(text, sizeof text,
+                      "handle %08X is Event [manual=%d, sig=%d, sets=%u, resets=%u, created by '%s' @ %08X, last set"
+                      " by '%s' @ %08X]",
+                      handle, ev->manualReset, ev->signalled.load(), ev->setCounter.load(), ev->resetCounter.load(),
+                      ev->creatorThread ? ev->creatorThread : "?", ev->creatorLr,
+                      ev->lastSignalerThread.load() ? ev->lastSignalerThread.load() : "none",
+                      ev->lastSignalerLr.load());
+    else
+        std::snprintf(text, sizeof text, "handle %08X is %s [created by '%s' @ %08X]", handle, obj->TypeName(),
+                      obj->creatorThread ? obj->creatorThread : "?", obj->creatorLr);
+    return text;
+}
+
+size_t kernel::CopyWaits(WaitCopy* out, size_t most)
+{
+    size_t count = 0;
+#if MW2_DIAGNOSTICS
+    std::lock_guard g(g_waitLock);
+    for (const WaitRecord* w : g_waitRecords)
+    {
+        if (count == most) break;
+        const uint32_t handle = w->handle.load(std::memory_order_acquire);
+        if (!handle) continue;
+        WaitCopy& c = out[count++];
+        c.thread = w->thread;
+        c.handle = handle;
+        for (int i = 0; i < 4; i++) c.callers[i] = w->callers[i].load(std::memory_order_relaxed);
+        c.timed = w->timed.load(std::memory_order_relaxed);
+    }
+#else
+    (void)out;
+    (void)most;
+#endif
+    return count;
+}
+
 // Only useful once something has stopped, so the watchdog and the fault
 // handler are the callers.
 void kernel::ReportWaits()
@@ -254,24 +297,7 @@ void kernel::ReportWaits()
              w->callers[1].load(std::memory_order_relaxed),
              w->callers[2].load(std::memory_order_relaxed),
              w->callers[3].load(std::memory_order_relaxed));
-
-        auto obj = LookupHandle(handle);
-        if (obj)
-        {
-            if (auto* ev = dynamic_cast<Event*>(obj.get()))
-            {
-                LOGW("sync:   -> handle %08X is Event [manual=%d, sig=%d, sets=%u, resets=%u, created by '%s' @ %08X, last set by '%s' @ %08X]",
-                     handle, ev->manualReset, ev->signalled.load(), ev->setCounter.load(), ev->resetCounter.load(),
-                     ev->creatorThread ? ev->creatorThread : "?", ev->creatorLr,
-                     ev->lastSignalerThread.load() ? ev->lastSignalerThread.load() : "none",
-                     ev->lastSignalerLr.load());
-            }
-            else
-            {
-                LOGW("sync:   -> handle %08X is %s [created by '%s' @ %08X]",
-                     handle, obj->TypeName(), obj->creatorThread ? obj->creatorThread : "?", obj->creatorLr);
-            }
-        }
+        if (LookupHandle(handle)) LOGW("sync:   -> %s", DescribeHandle(handle).c_str());
     }
     if (any) LOGW("sync: --------------------------------");
 #endif
