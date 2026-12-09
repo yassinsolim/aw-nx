@@ -1130,10 +1130,11 @@ void horizon::SetClocks()
                                                          ? "MW2_CUTSCENE_SHARP=0"
                                                          : "the GPU's or the memory's clock cannot be reached");
         if (play)
-            LOGI("clocks: performance mode is on: while the game is in play in the hand, the GPU goes to %.1f and the"
-                 " memory to %.1f MHz, and back to the console's own in a loading screen, after 3 s of a pause, at"
-                 " the HOME menu and docked (MW2_PERFORMANCE=0 turns it off)",
-                 loadboost::RateHz(clocks::kGpu) / 1e6, loadboost::RateHz(clocks::kMemory) / 1e6);
+            LOGI("clocks: performance mode is on: while the game is in play in the hand, the CPU goes to %.1f,"
+                 " the GPU to %.1f and the memory to %.1f MHz; the play boost ends when play stops, after 3 s of"
+                 " a pause, at HOME or when docked (MW2_PERFORMANCE=0 turns it off)",
+                 loadboost::RateHz(clocks::kCpu) / 1e6, loadboost::RateHz(clocks::kGpu) / 1e6,
+                 loadboost::RateHz(clocks::kMemory) / 1e6);
         else if (loadboost::PerformanceOn(performance))
             LOGI("clocks: no performance mode (the GPU's or the memory's clock cannot be reached)");
 #endif

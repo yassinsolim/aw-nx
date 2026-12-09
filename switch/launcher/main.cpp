@@ -466,10 +466,9 @@ namespace
                   { { "", "Console's own" }, { "max", "Nintendo's highest" }, { "oc", "Overclock (Horizon-OC)" } },
                   "" },
                 { "MW2_PERFORMANCE", "Performance mode",
-                  "Smoother play in the hand: while you play the campaign, the graphics chip and the memory run "
-                  "faster than the console's own. The console gets warmer and the battery runs down sooner. Loading "
-                  "screens, a pause, the HOME menu and docked play stay at the console's own. With Clocks set to "
-                  "Nintendo's highest or Overclock it changes nothing.",
+                  "Smoother play in the hand: while you play the campaign, the CPU, graphics chip and memory run "
+                  "faster. The console gets warmer and the battery runs down sooner. The play boost stops in a "
+                  "pause, at HOME and when docked. With Clocks set to Nintendo's highest or Overclock it does nothing.",
                   { { "", "Off" }, { "1", "On" } }, "" },
 #else
                 // The Switch 2's fixed resolution and its edge smoothing

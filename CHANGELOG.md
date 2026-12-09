@@ -12,8 +12,8 @@ breaks up, and the first mission loads in about 23 seconds instead of 38.
 For those moments only -- the game starting, a level loading, a film with
 sound, a cutscene the game draws itself -- the processor is raised, and in
 the hand the graphics chip and the memory while a film plays; the console's
-own clocks come back as soon as they are over, and play itself stays at the
-console's own clocks, as in 0.3.1.
+own clocks come back as soon as they are over. With Performance mode off,
+play itself stays at the console's own clocks, as in 0.3.1.
 
 **To update**, build the three programs again from your discs, as for 0.3.1
 (`git pull` and `switch/setup.sh` on a PC, or your builder's workflow again),
@@ -132,21 +132,18 @@ have it there, or put `MW2_PERFORMANCE=1` in `sdmc:/aw-nx/.env` yourself.
   ends, or after 3 seconds of a pause over it, and the scene goes back to its
   share at once. Docked nothing changes (not measured there).
   `MW2_CUTSCENE_SHARP=0` in `sdmc:/aw-nx/.env` turns it off.
-- **Performance mode (off unless you choose it).** A new launcher setting,
-  **Settings, Performance mode**: in the campaign, while you play in the
-  hand, the graphics chip and the memory run at 921.6 and 1600 MHz instead
-  of 307.2 and 1331.2. Smoother play where the graphics chip holds the
-  frame back, for a warmer console and a shorter battery. At Atlas's funeral
-  ten minutes ran at 51 frames a second, the scene drawn at 77% of its width,
-  against 45 at 58% without it; the chip peaked at 48 °C against 46. Where
-  the processor sets the pace (Induction's street) it adds nothing.
-  The console's own clocks come back in loading screens, 3 seconds into a
-  pause, at the HOME menu, when you dock and when the game closes. An
-  override you set in Horizon-OC's overlay stays yours. Not in the
-  multiplayer programs, and not measured docked (it does nothing there).
-- **A sharper picture where the processor sets the pace.** In Performance
-  mode, which leaves the processor at 1020 MHz, Induction's street ran at 30
-  frames a second with the scene still at 58% of its width: its size was
+- **Performance mode (off unless you choose it).** While you play the
+  campaign handheld, the CPU joins the existing GPU and memory boost at
+  Nintendo's highest clocks: 1785 / 921.6 / 1600 MHz. This helps CPU-limited
+  play without lowering picture quality. Short gaps between world frames,
+  such as checkpoint writes, no longer send the clocks back to stock
+  just as play resumes. A level load, sustained pause or idle world ends the
+  play boost; at HOME, when docking or on exit its clocks are given back
+  immediately. The usual load boosts and any player-set Horizon-OC clocks
+  still apply. Expect more heat and shorter battery life while playing.
+- **A sharper picture where the processor sets the pace.** Before the
+  Performance mode CPU boost, Induction's street ran at 30 frames a second
+  with the scene still at 58% of its width: its size was
   chosen for a frame every 16.7 ms that the processor never kept. A frame of
   play is now given what the game's renderer takes of the processor, up to
   33.3 ms, where that is longer, and the scene is drawn larger in that time
@@ -441,24 +438,24 @@ The entries below are the detail behind these, newest first.
   `tests/CMakeLists.txt`)
 
 - **Performance mode (`MW2_PERFORMANCE`, off by default; the launcher's row
-  of that name; the Switch's campaign, in the hand).** While the game is in
-  play (`WorldRun::Playing`, thirty world frames in a row), with no pause of
-  3 s or more (`cl_paused`, as for the sharper cutscene), the graphics chip
-  and the memory are held at the film boost's 921.6 and 1600 MHz by the film
-  boost's own hold (`loadboost::Machine`'s third reason, `Reason::Play`: one
-  hold for a film, a sharper cutscene and play, so a title card, the drop pod
-  and the play after it are one raise; `Ended::PlayStopped` and
-  `Ended::Paused` for its give-back), so with its rules: an override of the
-  player's in Horizon-OC is left a clock at a time and the raise is not
-  asked for again until play stops, hoc-clk's lag after a give-back is not
-  taken for the player's, two seconds at least, half a second of nothing
-  before the give-back, docked at once, HOME in front, every way out.
+  of that name; the Switch's campaign, in the hand).** Play qualifies after
+  thirty consecutive world frames and remains active through brief gaps.
+  It ends after three seconds without a world frame, on a level load or
+  after a three-second pause (`cl_paused`). The CPU uses the ordinary load
+  boost's 1785 MHz hold; the GPU and memory use the film boost's 921.6 and
+  1600 MHz hold. Handoffs between loading, cutscenes and play reuse a hold;
+  the audio load cushion does not follow the CPU boost into ordinary play.
+  `Ended::PlayStopped` and `Ended::Paused` distinguish the give-back.
+  Each clock honours its existing Horizon-OC override, including the lag
+  as a boost is released. The minimum hold is two seconds, with half a
+  second of quiet before an ordinary give-back. Docking during play and
+  HOME bypass that delay.
   `loadboost::Begin` takes it beside the film boost and the sharper
   cutscene; it runs only where the load boost does (the console's own
   clocks, `MW2_LOAD_BOOST` not 0). The launcher's Settings have a
   Performance mode row (Off, On) that writes `MW2_PERFORMANCE=1` to `.env`.
-  On the console (handheld, charger, the owner's keys, ten minutes of play a
-  launch, nothing pressed): Atlas's funeral 51.2 fps, 1 % low 27.0, chip
+  Earlier GPU-only measurements (handheld, charger, ten minutes per run):
+  Atlas's funeral 51.2 fps, 1% low 27.0, chip
   12.7 ms, scene 77 % against 44.5 fps, 24.4, 22.4 ms, 58 % at the console's
   own (`MW2_CUTSCENE_SHARP=0` in the control so its play stays at 307.2), the
   SoC peak 48 against 46 °C, the board 49 against 48; Induction's street

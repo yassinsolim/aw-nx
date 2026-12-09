@@ -39,7 +39,7 @@ namespace
 
     loadboost::Machine* g_machine = nullptr;
     std::atomic<bool> g_stopped{ false };
-    std::atomic<bool> g_raised{ false };   // a raise is held (Raised)
+    std::atomic<bool> g_raised{ false };   // the CPU is held for loading or cinematics (Raised)
     uint32_t g_raises = 0;
     int64_t g_raisedAt = 0, g_heldMs = 0;
     // The film boost's own count, beside the CPU's, and of its raises those
@@ -208,6 +208,7 @@ void loadboost::Poll()
     {
         std::lock_guard lock(g_worldLock);
         signals.playing = g_world.Playing(signals.now);
+        signals.worldRecent = g_world.WorldRecent(signals.now);
     }
     signals.movie = g_soundMovies.load(std::memory_order_relaxed) > 0;
     signals.cutscene = CutsceneSaid();
@@ -222,16 +223,17 @@ void loadboost::Poll()
         {
             g_raises++;
             g_raisedAt = signals.now;
-            g_raised.store(true, std::memory_order_relaxed);
         }
         else g_machine->Refused();
     }
     else if (decision.change == Change::GiveBack)
     {
         g_heldMs += decision.heldMs;
-        g_raised.store(false, std::memory_order_relaxed);
         GiveBack(decision.ended, decision.heldMs);
     }
+    const bool loadHeld = g_machine->LoadHeld();
+    if (loadHeld != g_raised.load(std::memory_order_relaxed))
+        g_raised.store(loadHeld, std::memory_order_relaxed);
     if (decision.film == Change::Raise)
     {
         if (const uint32_t taken = FilmRaise(decision.filmReason))
