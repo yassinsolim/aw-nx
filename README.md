@@ -181,7 +181,11 @@ The original 2017 console tops out at Nintendo's highest.
 - **A new player's first visit to a place** draws some surfaces a moment late
   while their shaders compile (they are compiled during the level's load
   where there is time); later visits are quick.
-- **Docked play is untested.** It should work; tell us.
+- **Docked play has not been tried in a dock.** With the dock's clocks set in
+  the hand (CPU 1020, graphics chip 768, memory 1600 MHz) the campaign ran
+  faster than in the hand (Induction's street 40 frames a second against 25,
+  Atlas's funeral 53 against 48); the picture the TV gets is the 1280x720
+  frame, scaled up by the console. Tell us how it goes.
 - **A whole match between a Switch and an Android player is untested.** They
   see each other on the relay. Players only meet on the same multiplayer
   version (the disc's or title update 17).

@@ -37,6 +37,15 @@ have it there, or put `MW2_PERFORMANCE=1` in `sdmc:/aw-nx/.env` yourself.
   log could wait up to half a second for the SD card. The second mission's
   loading film now plays through with at most one short break in the whole
   film (five launches).
+- **No break in the sound as a film ends.** Each time a film closed -- the
+  start screen's giving way to the loading film, the mission's title card,
+  the drop pod's screens -- the sound stopped for a moment: closing the film's
+  file takes the SD card 60 to 130 ms while the level is being read, and every
+  other thread of the game waited for that close, the one that mixes the sound
+  among them. Now only the thread that closes the file waits. Induction from
+  the start on the console: the sound ran dry once a launch, as the game
+  starts up, against three or four times before this change (at 58 s and
+  111 s, and in one launch at 142 s as well); two launches against four.
 - **The clocks go up only while you wait or watch.** The processor is back at
   1020 MHz half a second after the loading screen, the film or the cutscene
   ends. In the hand the graphics chip (921.6 MHz) and the memory (1600 MHz)
@@ -62,9 +71,21 @@ have it there, or put `MW2_PERFORMANCE=1` in `sdmc:/aw-nx/.env` yourself.
   `MW2_FILM_BOOST=0` (the film's alone) or `MW2_CUTSCENE_SHARP=0` (the
   sharper cutscenes, below) in `sdmc:/aw-nx/.env`.
   `MW2_LOG_QUEUE=0` writes the log the old way.
-- **Not yet tried on a console:** the multiplayer programs with these changes
-  (they raise the processor the same way while a map loads and while a film
-  plays), and docked play.
+- **The multiplayer programs, tried on the console.** Title update 17's ran
+  a System Link match on Retreat with six bots for three minutes at 45.5
+  frames a second (nx-next's in the same session: 44.6), the map loaded in
+  14.4 s (15.2), then it left the match and handed over to the campaign's
+  main menu; no crash and no error. The disc's ran two minutes of the same
+  match at 42.2 frames a second, its map loaded in 23 s. They raise the
+  clocks the same way while a map loads.
+- **Docked play, tried with the dock's clocks in the hand.** A docked Switch
+  gives a game the CPU at 1020 MHz, the graphics chip at 768 and the memory
+  at 1600; set in the hand, Induction's street ran at 40 frames a second
+  against 25 at the hand's own clocks, and Atlas's funeral at 53 against 48
+  with the scene drawn at 76% of its width there against 58%. The processor
+  holds the street back, so its scene stays at 58%. Docked the processor is
+  raised for loading, films and cutscenes, and the graphics chip and the
+  memory never, as in the code's tests. Not yet tried in a dock.
 - **The campaign's heaviest scenes run smoother.** Three changes to how the
   game asks the graphics chip for a frame are now on in the campaign, with the
   same picture: parts of a model wholly outside the view are no longer drawn,
@@ -135,8 +156,76 @@ have it there, or put `MW2_PERFORMANCE=1` in `sdmc:/aw-nx/.env` yourself.
   36.4 frames a second. At the console's own clocks, where the graphics chip
   holds the frames back, nothing changes: Atlas's funeral (48 frames a
   second), the street and Induction's opening drew as before.
+- **Anisotropic filtering works in Advanced Warfare.** `MW2_ANISOTROPY=16`
+  (2, 4 or 8 too) in `sdmc:/aw-nx/.env`, the PC launcher's ANISOTROPY, did
+  nothing in this game: it was set where Modern Warfare 2 and 3 make the
+  setting, and Advanced Warfare makes it another way. Now it is set there, in
+  the campaign and both multiplayer programs: ground and walls seen at an
+  angle keep their detail further away. On the console at its own clocks 16
+  costs about 3% at Atlas's funeral (46.6 frames a second against 48.1) and
+  more in the open: on Retreat in the disc's multiplayer 35.9 against 42.2
+  (two matches with bots, one each). Without the line nothing changes.
 
 The entries below are the detail behind these, newest first.
+
+- **A film's close no longer holds up the sound (December 2026).**
+  `kernel::CloseHandle` (`runtime/kernel/objects.cpp`) let the closed object
+  go with the handle table's lock held. A file's going is its `fclose`, a
+  request the SD card answers after whatever else it serves: 60 to 130 ms on
+  the console as a film ended while the level's shaders and textures were
+  read (the Cinematic thread closing the title card's film at 112 s of
+  Induction from the start, the main thread as the start screen's film gave
+  way to the loading film at 58 s). Every thread that looked a handle up
+  meanwhile slept for the lock -- the title's XAudio2 thread releasing a
+  semaphore, the main thread setting an event, the film's thread releasing a
+  mutant, the XAM notification thread -- and the mixer's callback waits for
+  XAudio2's thread: callbacks of 52 to 196 ms, audout dry, at those moments in
+  every launch. The handle is now taken out under the lock
+  and the object let go after it, still before the close returns
+  (`tests/kernel_objects_test.cpp`: another thread's lookup is answered while
+  a closed object's going takes its time); a save file's flush at its close
+  no longer holds the lock either. `MW2_MIXER_TRACE` showed it: it now also
+  takes every registered thread at 24 and 72 ms of a long callback, where it
+  is and the title's wait it is in (`runtime/switch/mixer_trace.cpp`,
+  `crash_switch.cpp`, `kernel/sync_objects.cpp`).
+
+  On the console at its own clocks, Induction from the start, 300 s: the
+  callbacks of 20 ms or more 3 -> 1 with the trace on, the longest
+  102.5-196.3 -> 55.4 ms, frames mixed late 50-66 -> 15 (49-53 -> 40 with it
+  off); audout dry 3 or 4 times a launch -> once (four launches before, two
+  after), the one left at 16 s as the game starts up, at none of the seven
+  film closes. That one is another lock: the sign-in's first read of
+  `profiles.txt` holds the sign-in's lock, which XAudio2's thread asks for in
+  the same second. Seven more launches of the build (Atlas, the street, the
+  dock's clocks): audout ran dry within a second of a film's close once, at
+  the dock's clocks without the boosts, in a launch whose longest callback
+  was 13 ms (the mixer ran late there, nothing held it), and the traced
+  launch at the street had no callback of 20 ms or more.
+
+- **`MW2_ANISOTROPY` in Advanced Warfare (December 2026).** Its hook was
+  `Dvar_RegisterInt`'s, through which Modern Warfare 2 and 3 register
+  `r_texFilterAnisoMin`; Advanced Warfare has no such routine. Its
+  R_RegisterDvars (`sub_825A3C08`) registers the setting, 1 by default and 1
+  to 16, through a wrapper (`sub_8249FAE8`) of the one routine every dvar goes
+  through, and its sampler states (`sub_825D6E78`) take each material's 1:1,
+  2:1 or 4:1 as at least `r_texFilterAnisoMin` and at most
+  `r_texFilterAnisoMax` (16). `runtime/dvar_register.cpp` (new) hooks that
+  routine once (`T_Dvar_Register`: the campaign's, the disc multiplayer's
+  `823846C8`, title update 17's `82366E48`): `anisotropy::Registering` puts
+  the asked value in the default's word of r6 when the name is
+  `r_texFilterAnisoMin`, the type an integer and the value inside the range
+  in r8 (`anisotropy::AsDefault`), and the load boost's two campaign dvars are
+  kept after it as before (`loadboost::Registered`, the campaign only). On the
+  console at its own clocks, a launch an arm (9 Dec 2026), Atlas's funeral:
+  in play 48.1 -> 46.6 frames a second (the chip 20.8 -> 21.5 ms a frame, the
+  scene at 58% of its width), its cutscene 60.0 -> 58.8 (15.5 -> 16.3 ms, the
+  scene whole); the grave's carpet and the soil keep their grain at an angle
+  in the same looks; the log says `anisotropy: r_texFilterAnisoMin registered
+  with 16` each time the renderer registers its dvars, in all three programs.
+  The disc multiplayer on Retreat, two minutes of a match with six bots each:
+  42.2 -> 35.9 frames a second, 0 -> 39 seconds under 30.
+  (`runtime/texture_filtering.cpp`, `texture_filtering.h`, `load_boost.cpp`,
+  `load_boost.h`, `title.h`, `tests/anisotropy_test.cpp`)
 
 - **The film boost covers the whole loading screen, and a pause over a film
   that plays over the level (December 2026).** The graphics chip and the
