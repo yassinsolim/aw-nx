@@ -28,6 +28,14 @@
 // goes up as far as the careful estimate says a frame still fits
 // (adaptive::SharpLevel), not a step at a time; at its end the scene goes
 // straight back to the step it had, before the clocks are given back.
+//
+// On the Switch a frame of play is given what the renderer's own thread takes
+// a frame instead, where that is longer than the display's period (up to a
+// cutscene's pace): a frame that waits for the thread anyway leaves the chip
+// that time, and the scene is drawn larger in it at no frame's cost. At
+// Nintendo's highest clocks, or in performance mode, Induction's street took
+// 16.3 ms of the chip and 29.6 of the thread a frame, and the scene stayed at
+// 58% of its width for a period of 16.7 ms it never kept (30 frames a second).
 #include "renderer_state.h"
 #include "gpu_time.h"
 #include "../../adaptive.h"
@@ -95,6 +103,29 @@ namespace vk::renderer::detail
         }
 
         double SharpNanoseconds() { return std::max(FrameNanoseconds(), 1e9 / kSharpHz); }
+
+        // What the renderer's thread has spent of its own so far: its waits
+        // for the chip, the display and the recorder left out, as adaptive.cpp
+        // counts it. The thread's work is the draws', not the pixels', so the
+        // scene's size does not move it.
+        uint64_t OwnSoFar()
+        {
+            const uint64_t executing = report::SpentSoFar(report::kExecuting);
+            const uint64_t waits = report::SpentSoFar(report::kGpuWait) + report::SpentSoFar(report::kDisplayWait) +
+                                   report::SpentSoFar(report::kRecorderWait);
+            return executing > waits ? executing - waits : 0;
+        }
+
+        // What a frame of play is given (the file's head).
+        double PlayNanoseconds(double ownNs)
+        {
+#ifdef MW2_SWITCH
+            return std::max(FrameNanoseconds(), std::min(ownNs, 1e9 / kSharpHz));
+#else
+            (void)ownNs;
+            return FrameNanoseconds();
+#endif
+        }
 
         // The sharper cutscene begins or ends (loadboost::SharpScene). At its
         // end the scene goes straight back to the step it had when it began
@@ -189,6 +220,7 @@ namespace vk::renderer::detail
             // A menu or a loading screen says nothing of the scene.
             scene.frames = 0;
             scene.settle = kSettle;
+            scene.ownNs = 0;
             return;
         }
         if (scene.stepping) Sharpen(loadboost::SharpScene());
@@ -206,16 +238,27 @@ namespace vk::renderer::detail
         }
         if (scene.settle)
         {
-            if (!--scene.settle) { scene.busyAt = vk::gpu_time::Busy(); scene.frames = 0; }
+            if (!--scene.settle)
+            {
+                scene.busyAt = vk::gpu_time::Busy();
+                scene.ownAt = OwnSoFar();
+                scene.frames = 0;
+            }
             return;
         }
         if (++scene.frames < kWindow) return;
         const uint64_t busy = vk::gpu_time::Busy();
         const double taken = double(busy - scene.busyAt) / double(kWindow);
+        const uint64_t own = OwnSoFar();
+        const double ownTaken = own > scene.ownAt ? double(own - scene.ownAt) / double(kWindow) : 0.0;
         scene.busyAt = busy;
+        scene.ownAt = own;
         scene.frames = 0;
+        // Over windows: one window of a texture's upload or a view's first
+        // draws is not the thread's pace.
+        scene.ownNs = scene.ownNs > 0 ? 0.75 * scene.ownNs + 0.25 * ownTaken : ownTaken;
 
-        const double given = scene.sharp ? SharpNanoseconds() : FrameNanoseconds();
+        const double given = scene.sharp ? SharpNanoseconds() : PlayNanoseconds(scene.ownNs);
         // What the frame would take with the chip's clock at its fastest: the
         // governor holds the clock down while there is time in hand, and a
         // frame that only looks long for that is not a reason to draw less.

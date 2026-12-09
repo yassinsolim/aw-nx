@@ -122,6 +122,15 @@ have it there, or put `MW2_PERFORMANCE=1` in `sdmc:/aw-nx/.env` yourself.
   pause, at the HOME menu, when you dock and when the game closes. An
   override you set in Horizon-OC's overlay stays yours. Not in the
   multiplayer programs, and not measured docked (it does nothing there).
+- **A sharper picture where the processor sets the pace.** With Performance
+  mode or **Clocks: Nintendo's highest**, Induction's street ran at 30 frames
+  a second with the scene still at 58% of its width: its size was chosen for
+  a frame every 16.7 ms that the processor never kept. A frame of play is
+  now given what the game's renderer takes of the processor, up to 33.3 ms,
+  where that is longer, and the scene is drawn larger in that time at no
+  frame's cost. At the console's own clocks, where the graphics chip holds
+  the frames back, nothing changes: Atlas's funeral (48 frames a second) and
+  Induction's opening drew as before.
 
 The entries below are the detail behind these, newest first.
 
