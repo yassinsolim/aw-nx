@@ -5,7 +5,7 @@ port's changes, which this fork shares its runtime with, are in
 [docs/CHANGELOG-android.md](docs/CHANGELOG-android.md) and in
 [aw-recomp](https://github.com/yassinsolim/aw-recomp/blob/main/CHANGELOG.md).
 
-## Unreleased
+## 0.3.2
 
 The sound of the loading films and of the campaign's cutscenes no longer
 breaks up, and the first mission loads in about 23 seconds instead of 38.
@@ -14,6 +14,10 @@ sound, a cutscene the game draws itself -- the processor is raised, and in
 the hand the graphics chip and the memory while a film plays; the console's
 own clocks come back as soon as they are over. With Performance mode off,
 play itself stays at the console's own clocks, as in 0.3.1.
+
+0.3.1 was prepared but never published, so this release also carries
+everything in the 0.3.1 section below: if you are on 0.3.0, update to this
+one.
 
 **To update**, build the three programs again from your discs, as for 0.3.1
 (`git pull` and `switch/setup.sh` on a PC, or your builder's workflow again),
