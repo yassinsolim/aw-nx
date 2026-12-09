@@ -40,11 +40,12 @@ have it there, or put `MW2_PERFORMANCE=1` in `sdmc:/aw-nx/.env` yourself.
 - **The clocks go up only while you wait or watch.** The processor is back at
   1020 MHz half a second after the loading screen, the film or the cutscene
   ends. In the hand the graphics chip (921.6 MHz) and the memory (1600 MHz)
-  are raised only while a film with sound plays or, in the campaign, a
-  cutscene the game draws itself (below); docked they are never raised. A
-  pause menu, or one of the game's boxes that holds the level, over a
-  cutscene gives them back after 3 seconds and raises them again when the
-  cutscene goes on. An override you set in Horizon-OC's overlay is
+  are raised only while a level loads, while a film with sound plays or, in
+  the campaign, through a cutscene the game draws itself (below); docked they
+  are never raised. A pause menu, or one of the game's boxes that holds the
+  level, over a cutscene or over a film that plays over the level gives them
+  back after 3 seconds and raises them again when the scene goes on. An
+  override you set in Horizon-OC's overlay is
   left as it is, and with **Clocks: Nintendo's highest** or **Overclock**
   chosen your choice wins and no boost runs.
 - **The HOME menu gives the clocks back.** HOME pressed while a loading
@@ -133,6 +134,30 @@ have it there, or put `MW2_PERFORMANCE=1` in `sdmc:/aw-nx/.env` yourself.
   Induction's opening drew as before.
 
 The entries below are the detail behind these, newest first.
+
+- **The film boost covers the whole loading screen, and a pause over a film
+  that plays over the level (December 2026).** The graphics chip and the
+  memory were raised while the loading screen's film played; they are now
+  raised from the moment the level starts loading until play begins, film or
+  not (`clocks: raised for the loading screen (film raise 2)`). A film over
+  the level was held 40 s at most; a box that held the level over Atlas's
+  minute-long opening film (the save-device box on a console that has none
+  chosen, or the pause menu) used those 40 s up, the last 19 s of the film
+  had nothing raised, and the mixer was late into the funeral. Such a film now
+  stands still with the pause: 3 s into it the clocks are given back, they go
+  up again when the box goes, and only the time without a pause counts
+  towards a cap of 60 s. On the console: Induction from the start loaded in
+  22.8 s (23.0 before), the mixer never late, 49 frames mixed late in the
+  launch (77 before), audout dry 3 times (4 before); Atlas's opening and
+  funeral raised from the box's end to the funeral's end (45 s), 59.6 frames
+  a second there against 52.3, the mixer on time through both.
+
+- **Tried and not kept on the Switch: FSR 1's EASU for the scene's stretch,
+  and sharpening by default.** EASU in place of the linear stretch from the
+  street's 594x348 to 1280x720 took 6.13 ms of the chip a frame at the
+  console's own clock, against 0.49 ms. RCAS on the way to the window
+  (`MW2_SHARPEN=50`, still there to choose) crisped the funeral's edges and
+  their stair steps for 47.9 -> 45.4 frames a second (docs/rendering.md).
 
 - **Vertex programs in the form made for their draw (`MW2_LEAN_VS=1`, on by
   default in the Switch's campaign; `horizon::ApplyDefaults`).** A draw's

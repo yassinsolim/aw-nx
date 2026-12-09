@@ -314,19 +314,24 @@ turn it off with `MW2_LOAD_BOOST=0` in `.env`, and
 it does nothing with **Clocks: Nintendo's highest** or **Overclock** chosen:
 your choice wins.
 
-**The film boost.** While a movie with sound plays (the loading screen's, a
-mission's title card, a logo, a cutscene), and only in the hand, the graphics
-chip and the memory are raised as well, to 921.6 and 1600 MHz, and come back
-half a second after the movie ends. The game shows a movie one frame for
+**The film boost.** While a level loads (its whole loading screen, until play
+begins) or a movie with sound plays (the loading screen's, a mission's title
+card, a logo, a cutscene), and only in the hand, the graphics chip and the
+memory are raised as well, to 921.6 and 1600 MHz, and come back half a second
+after the load or the movie ends. The game shows a movie one frame for
 every two it draws, and the movie's sound comes with its frames: at the
 console's own graphics clock the first loading screen draws about 52 frames a
 second and the title card 18 to 37, so the films played at 26 and 9 to 18
-frames a second and their sound broke off several times a second. Docked, the
+frames a second and their sound broke off several times a second. A pause
+menu, or a box of the game's that holds the level, over a film that plays
+over the level (a mission's opening) gives them back once it has stood 3
+seconds, with the CPU, and they go up again when the film goes on. Docked, the
 console's own rates are left as they are, and docking during a movie gives
 them back at once. An override you set for the GPU or the memory in
 Horizon-OC's overlay is left as it is. The log says `clocks: raised for a
-film` and `clocks: given back, the movie ended`. `MW2_FILM_BOOST=0` in `.env`
-turns it off; `MW2_LOAD_BOOST=0` turns off both, and the sharper cutscene.
+film` (or `for the loading screen`) and `clocks: given back, the movie ended`
+(or `play began`). `MW2_FILM_BOOST=0` in `.env` turns it off;
+`MW2_LOAD_BOOST=0` turns off both, and the sharper cutscene.
 
 **The sharper cutscene.** In the campaign, while a cutscene the game draws
 itself plays (Induction's drop pod, the funeral that opens Atlas), and only in
@@ -511,7 +516,7 @@ The online builder's workflow is kept in `switch/builder/` and published as
 | `MW2_FOV=<degrees>` | | multiplayer's field of view (the launcher's setting) |
 | `MW2_CLOCKS=console\|max\|oc` | unset: the console's own | the launcher's Clocks setting ([Clocks](#clocks)). Unset, `console` or `0` (or anything else): the game changes no clock in play (the load boost, the film boost and the sharper cutscene, below, are the exceptions). `max`: Nintendo's highest, CPU 1785 / GPU 921.6 / memory 1600 MHz. `oc`: CPU 1963.5 / GPU 1075.2 / memory 1600 asked of Horizon-OC's hoc-clk, Nintendo's highest without it. Versions 0.1.0 to 0.3.0 overclocked when it was unset. The console's own are put back at exit |
 | `MW2_LOAD_BOOST=0\|1` | unset: on | with the console's own clocks, the CPU is raised to 1785 MHz while the game starts up, loads a level, plays a movie or, in the campaign, shows a cutscene the engine draws itself, and the console's own comes back after ([Clocks](#clocks)). `0` turns it off, and the film boost and the sharper cutscene with it. `MW2_CLOCKS=max` or `oc` chosen: it does nothing |
-| `MW2_FILM_BOOST=0\|1` | unset: on | where the load boost runs, in the hand: the GPU and memory are raised to 921.6 and 1600 MHz as well while a movie with sound plays, and the console's own come back after; never docked ([Clocks](#clocks)). `0` turns it off |
+| `MW2_FILM_BOOST=0\|1` | unset: on | where the load boost runs, in the hand: the GPU and memory are raised to 921.6 and 1600 MHz as well while a level loads or a movie with sound plays, and the console's own come back after; never docked ([Clocks](#clocks)). `0` turns it off |
 | `MW2_CUTSCENE_SHARP=0\|1` | unset: on | the campaign, where the load boost runs, in the hand: while a cutscene the engine draws itself plays, the GPU and memory are raised as for a movie and the scene is drawn larger than the 58% of 1024x600 those scenes fall to, up to the whole of it, as far as a frame fits two of the screen's refreshes; the console's own come back after; never docked ([Clocks](#clocks)). `0` turns it off |
 | `MW2_PERFORMANCE=0\|1` | unset: off | the launcher's Performance mode: the campaign, where the load boost runs, in the hand: while you play, the GPU and memory are held at 921.6 and 1600 MHz, for more frames where the graphics chip sets the pace and a warmer console; back to the console's own in loading screens, 3 s into a pause, at the HOME menu, docked and at exit ([Clocks](#clocks)). `1` turns it on |
 | `MW2_CPU_MHZ`, `MW2_GPU_MHZ`, `MW2_EMC_MHZ` | | with `max` or `oc` only: a rate of one's own for one clock |

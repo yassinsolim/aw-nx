@@ -213,12 +213,13 @@ namespace
     }
 
     // The load boost and the film boost (runtime/load_boost.h): the CPU, and
-    // while a movie with sound plays in the hand the graphics chip and the
-    // memory, at Nintendo's highest, taken and given back with the code above
-    // and SetClocks's, so they are held, kept, written to clocks.txt and given
-    // back on every way out as the max choice's clocks are. They may run when
-    // the player left the clocks to the console; g_clocksEnding: RestoreClocks
-    // has run, and nothing is taken again.
+    // while a level loads or a movie with sound plays in the hand the
+    // graphics chip and the memory, at Nintendo's highest, taken and given
+    // back with the code above and SetClocks's, so they are held, kept,
+    // written to clocks.txt and given back on every way out as the max
+    // choice's clocks are. They may run when the player left the clocks to
+    // the console; g_clocksEnding: RestoreClocks has run, and nothing is
+    // taken again.
     bool g_boost = false;
     std::atomic<bool> g_clocksEnding{ false };
     bool g_boostHocTried = false;
@@ -1101,9 +1102,9 @@ void horizon::SetClocks()
              " (MW2_LOAD_BOOST=0 turns it off)",
              loadboost::RateHz(loadboost::kModule) / 1e6);
         if (filmBoost)
-            LOGI("clocks: the film boost is on: while a movie with sound plays in the hand, the GPU goes to %.1f and"
-                 " the memory to %.1f MHz as well, and back to the console's own after; docked they are not raised"
-                 " (MW2_FILM_BOOST=0 turns it off)",
+            LOGI("clocks: the film boost is on: while a level loads or a movie with sound plays in the hand, the GPU"
+                 " goes to %.1f and the memory to %.1f MHz as well, and back to the console's own after; docked they"
+                 " are not raised (MW2_FILM_BOOST=0 turns it off)",
                  loadboost::RateHz(clocks::kGpu) / 1e6, loadboost::RateHz(clocks::kMemory) / 1e6);
         else
             LOGI("clocks: no film boost (%s)", !loadboost::FilmOn(film) ? "MW2_FILM_BOOST=0"

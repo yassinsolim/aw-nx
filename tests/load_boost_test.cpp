@@ -879,29 +879,31 @@ namespace
     void AMovieThatStaysOverTheWorld()
     {
         // A title card the title leaves open over a world that is drawn: held
-        // 40 s, then the console's own, and not raised again until the next
+        // 60 s, then the console's own, and not raised again until the next
         // movie.
-        Run run;
-        Clock clock(run, 16);
-        run.menuMovies++;
-        clock.WorldOn(true);
-        clock.To(60.0);
-        run.MovieOpens(Kind::Sound);
-        clock.To(61.0);
-        Check(run.held, "an open title card: raised");
-        clock.To(98.0);
-        Check(run.held, "an open title card: held at 38 s of it");
-        clock.To(102.0);
-        Check(!run.held && run.changes.back().why == "it took too long" && run.changes.back().ms >= Ms(100.4) &&
-                  run.changes.back().ms <= Ms(100.7),
-              "an open title card: given back at 40 s over the world: " + Said(run));
-        clock.To(200.0);
-        Check(run.raises == 1 && !run.held, "an open title card: not raised again");
-        run.MovieCloses(Kind::Sound);
-        clock.To(201.0);
-        run.MovieOpens(Kind::Sound);
-        clock.To(202.0);
-        Check(run.held, "the next movie: raised");
+        {
+            Run run;
+            Clock clock(run, 16);
+            run.menuMovies++;
+            clock.WorldOn(true);
+            clock.To(60.0);
+            run.MovieOpens(Kind::Sound);
+            clock.To(61.0);
+            Check(run.held, "an open title card: raised");
+            clock.To(118.0);
+            Check(run.held, "an open title card: held at 58 s of it");
+            clock.To(122.0);
+            Check(!run.held && run.changes.back().why == "it took too long" && run.changes.back().ms >= Ms(120.4) &&
+                      run.changes.back().ms <= Ms(120.7),
+                  "an open title card: given back at 60 s over the world: " + Said(run));
+            clock.To(200.0);
+            Check(run.raises == 1 && !run.held, "an open title card: not raised again");
+            run.MovieCloses(Kind::Sound);
+            clock.To(201.0);
+            run.MovieOpens(Kind::Sound);
+            clock.To(202.0);
+            Check(run.held, "the next movie: raised");
+        }
     }
 
     void TheStartUpEnds()
@@ -1316,8 +1318,9 @@ namespace
             Check(!run.held && run.changes.back().why == "it took too long" && run.changes.back().ms < Ms(70.0) + loadboost::kCutsceneMaxMs + 1000,
                   "and given back at the cap, 240 s from when it was first said: " + Said(run));
         }
-        // A pause in play, over a loading screen, over a movie: nothing
-        // changes. The pause is the cutscene's alone.
+        // A pause in play and over a loading screen: nothing changes. A movie
+        // over a world that stands under a pause stands still with it, and is
+        // not raised for until the pause is over (AMovieThatStaysOverTheWorld).
         {
             Run run;
             Clock clock(run, 16);
@@ -1328,9 +1331,11 @@ namespace
             Check(run.raises == 1 && !run.held && run.changes.size() == 2, "a pause in play: nothing: " + Said(run));
             run.MovieOpens(Kind::Sound);
             clock.To(160.0);
-            Check(run.held && run.changes.back().why == "a movie", "a movie under a pause: raised and held: " + Said(run));
-            run.MovieCloses(Kind::Sound);
+            Check(run.raises == 1 && !run.held, "a movie over a world under a pause: nothing raised: " + Said(run));
             run.paused = false;
+            clock.To(160.1);
+            Check(run.held && run.changes.back().why == "a movie", "the pause over, the movie on: raised: " + Said(run));
+            run.MovieCloses(Kind::Sound);
         }
         {
             Run run;
@@ -1395,9 +1400,10 @@ namespace
     {
         // The recorded run of TheCampaignsInduction with the film boost on:
         // the CPU's eight changes as they were, and the graphics chip and the
-        // memory raised for the logo, for the loading screen and the title
-        // card after it (one raise: 63 ms apart), and for the cutscene's
-        // movie; not for the in-engine cutscene, not in play, not at the menu.
+        // memory raised for the logo, for the loading screen (its film and
+        // the load alike) and the title card after it (one raise: 63 ms
+        // apart), and for the cutscene's movie; not for the in-engine
+        // cutscene, not in play, not at the menu.
         const std::string name = "the film boost in Induction, a pass every " + std::to_string(tickMs) + " ms: ";
         Run run(true);
         Clock clock(run, tickMs);
@@ -1460,12 +1466,125 @@ namespace
             const auto& f = run.filmChanges;
             Check(At(f[0], 5.4, 0.12, true, "a film"), name + "first: the logo: " + FilmSaid(run));
             Check(At(f[1], 38.39, 0.12, false, "the movie ended"), name + "second: the logo ended: " + FilmSaid(run));
-            Check(At(f[2], 47.573, 0.1, true, "a film"), name + "third: the loading screen: " + FilmSaid(run));
+            Check(At(f[2], 47.573, 0.1, true, "the loading screen"), name + "third: the loading screen: " + FilmSaid(run));
             Check(At(f[3], 66.18, 0.12, false, "the movie ended"), name + "fourth: the title card ended: " + FilmSaid(run));
             Check(At(f[4], 120.05, 0.1, true, "a film"), name + "fifth: the cutscene's movie: " + FilmSaid(run));
             Check(At(f[5], 150.48, 0.12, false, "the movie ended"), name + "sixth: it ended: " + FilmSaid(run));
         }
         Check(run.console.sets[1] == 6 && run.console.sets[2] == 6, name + "the graphics chip and the memory set at each change");
+    }
+
+    void TheFilmBoostForALoad(int64_t tickMs)
+    {
+        // A load with no movie with sound over it (a checkpoint's restart, a
+        // silent loading film, a multiplayer map): the graphics chip and the
+        // memory with the CPU from the loading screen until play has begun,
+        // and back with it, as for a loading film.
+        const std::string name = "a load with no film, a pass every " + std::to_string(tickMs) + " ms: ";
+        {
+            Run run(true);
+            Clock clock(run, tickMs);
+            clock.To(1.0);
+            run.MovieOpens(Kind::Silent);             // the menu: the start-up ends
+            clock.To(10.0);
+            Check(!run.held && run.console.Own() && run.filmChanges.empty(),
+                  name + "the menu: nothing raised: " + Said(run) + FilmSaid(run));
+            run.LevelLoads();                         // 10.0 s: the loading screen, no film with sound
+            clock.To(10.0 + double(tickMs) / 1000.0 + 0.001);
+            Check(run.held && run.console.FilmRaised() && run.console.rate[0] == 1785000000u,
+                  name + "the loading screen: all three raised in the next pass: " + FilmSaid(run));
+            clock.To(30.0);
+            Check(run.console.FilmRaised() && run.held && run.filmRaises == 1, name + "held through the load");
+            clock.WorldOn(true);                      // 30 s: the level's first frames
+            clock.To(30.45);
+            Check(run.console.FilmRaised() && run.held, name + "held until play has begun, thirty frames on");
+            clock.To(31.5);
+            Check(run.console.Own() && !run.held, name + "play began: all three back: " + Said(run) + FilmSaid(run));
+            Check(run.filmChanges.size() == 2, name + "one film raise and one give-back: " + FilmSaid(run));
+            if (run.filmChanges.size() == 2)
+            {
+                Check(At(run.filmChanges[0], 10.0, 0.11, true, "the loading screen"),
+                      name + "raised for the loading screen: " + FilmSaid(run));
+                Check(At(run.filmChanges[1], 31.0, 0.2, false, "play began"),
+                      name + "given back half a second after play began: " + FilmSaid(run));
+            }
+            clock.To(60.0);
+            Check(run.filmRaises == 1 && run.raises == 2 && run.console.Own(), name + "play raises nothing");
+        }
+        // A load that never reaches play: given back with the CPU at its cap,
+        // and not raised again with nothing new; the next load that reaches
+        // play is given back for that.
+        {
+            Run run(true);
+            Clock clock(run, tickMs);
+            clock.To(1.0);
+            run.MovieOpens(Kind::Silent);
+            clock.To(5.0);
+            run.LevelLoads();
+            clock.To(5.0 + double(loadboost::kLoadMaxMs) / 1000.0 - 1.0);
+            Check(run.console.FilmRaised() && run.held, name + "a load with no play: held a second before its cap");
+            clock.To(5.0 + double(loadboost::kLoadMaxMs) / 1000.0 + 1.0);
+            Check(run.console.Own() && !run.held && !run.filmChanges.empty() &&
+                      run.filmChanges.back().why == "it took too long",
+                  name + "a load with no play: all three back at its cap: " + FilmSaid(run));
+            clock.To(5.0 + double(loadboost::kLoadMaxMs) / 1000.0 + 20.0);
+            Check(run.filmRaises == 1 && run.raises == 2, name + "a load with no play: not raised again");
+            run.LevelLoads();
+            clock.To(5.0 + double(loadboost::kLoadMaxMs) / 1000.0 + 30.0);
+            clock.WorldOn(true);
+            clock.To(5.0 + double(loadboost::kLoadMaxMs) / 1000.0 + 32.0);
+            Check(run.console.Own() && run.filmRaises == 2 && run.filmChanges.back().why == "play began",
+                  name + "the next load: given back because play began: " + FilmSaid(run));
+        }
+        // Docked: the CPU alone, as ever.
+        {
+            Run run(true);
+            run.console.Dock(true);
+            Clock clock(run, tickMs);
+            clock.To(1.0);
+            run.MovieOpens(Kind::Silent);
+            clock.To(5.0);
+            run.LevelLoads();
+            clock.To(20.0);
+            Check(run.held && run.filmAttempts == 0 && run.console.sets[1] == 0 && run.console.sets[2] == 0 &&
+                      run.console.raisedDocked == 0,
+                  name + "docked: the CPU alone for the load: " + FilmSaid(run));
+        }
+        // The HOME menu in front during the load: all three back in that
+        // pass, raised again when the game is in front and still loading.
+        {
+            Run run(true);
+            Clock clock(run, tickMs);
+            clock.To(1.0);
+            run.MovieOpens(Kind::Silent);
+            clock.To(5.0);
+            run.LevelLoads();
+            clock.To(5.5);
+            Check(run.console.FilmRaised() && run.held, name + "HOME: raised before it");
+            run.inFocus = false;
+            clock.To(5.5 + double(tickMs) / 1000.0 + 0.001);
+            Check(run.console.Own() && !run.held && !run.filmChanges.empty() &&
+                      run.filmChanges.back().why == "the game is not in front" &&
+                      !run.changes.empty() && run.changes.back().why == "the game is not in front",
+                  name + "HOME during the load: all three back in the next pass, inside the minimum hold: " +
+                      Said(run) + FilmSaid(run));
+            run.inFocus = true;
+            clock.To(8.0);
+            Check(run.console.FilmRaised() && run.held && run.filmRaises == 2,
+                  name + "in front again, still loading: raised again: " + FilmSaid(run));
+        }
+        // The film boost off: the CPU alone.
+        {
+            Run run(false);
+            Clock clock(run, tickMs);
+            clock.To(1.0);
+            run.MovieOpens(Kind::Silent);
+            clock.To(5.0);
+            run.LevelLoads();
+            clock.To(20.0);
+            Check(run.held && run.filmAttempts == 0 && run.console.FilmOwn(),
+                  name + "MW2_FILM_BOOST=0: the CPU alone for the load");
+        }
     }
 
     void TheFilmBoostDocked()
@@ -1673,7 +1792,7 @@ namespace
             clock.To(46.5);
             Check(run.console.FilmRaised() && run.filmChanges.back().raise, "back in front, the film on: raised: " + FilmSaid(run));
         }
-        // A movie left open over a world: given back at 40 s with the CPU, and
+        // A movie left open over a world: given back at 60 s with the CPU, and
         // not raised again until the next movie.
         {
             Run run(true);
@@ -1682,11 +1801,11 @@ namespace
             clock.WorldOn(true);
             clock.To(60.0);
             run.MovieOpens(Kind::Sound);
-            clock.To(99.0);
-            Check(run.console.FilmRaised(), "a film over the world: raised at 39 s");
-            clock.To(101.0);
+            clock.To(119.0);
+            Check(run.console.FilmRaised(), "a film over the world: raised at 59 s");
+            clock.To(121.0);
             Check(run.console.FilmOwn() && run.filmChanges.back().why == "it took too long" && !run.held,
-                  "a film over the world: given back at 40 s with the CPU: " + FilmSaid(run));
+                  "a film over the world: given back at 60 s with the CPU: " + FilmSaid(run));
             clock.To(200.0);
             Check(run.filmRaises == 1, "a film left open: not raised again");
             run.MovieCloses(Kind::Sound);
@@ -1694,6 +1813,47 @@ namespace
             run.MovieOpens(Kind::Sound);
             clock.To(202.0);
             Check(run.filmRaises == 2 && run.console.FilmRaised(), "the next film: raised");
+        }
+    }
+
+    void AFilmOverTheWorldUnderABox()
+    {
+        // A box that holds the level over a film over the world (Atlas's
+        // opening on the console): the film stands still under it, so it is
+        // given back once the box has stood 3 s and raised again when it goes,
+        // and the time under the box is not the film's: 30 s before the box,
+        // 40 s under it and 25 s after it are no "took too long".
+        for (const int64_t tick : { int64_t(16), int64_t(100) })
+        {
+            const std::string name = "a film over the world under a box, a pass every " + std::to_string(tick) + " ms: ";
+            Run run(true);
+            Clock clock(run, tick);
+            run.menuMovies++;
+            clock.WorldOn(true);
+            clock.To(60.0);
+            run.MovieOpens(Kind::Sound);
+            clock.To(90.0);
+            Check(run.held && run.console.FilmRaised(), name + "raised before the box");
+            run.paused = true;                        // 90 s: the box
+            clock.To(92.9);
+            Check(run.held && run.console.FilmRaised(), name + "held for the box's first three seconds");
+            clock.To(94.0);
+            Check(!run.held && run.console.Own() && run.changes.back().why == "the game is paused" &&
+                      run.filmChanges.back().why == "the game is paused",
+                  name + "given back 3.5 s into the box: " + Said(run) + FilmSaid(run));
+            clock.To(130.0);
+            Check(run.raises == 1 && run.filmRaises == 1, name + "nothing raised under the box");
+            run.paused = false;                       // 130 s: the box goes, the film goes on
+            clock.To(130.0 + double(tick) / 1000.0 + 0.001);
+            Check(run.held && run.console.FilmRaised() && run.raises == 2 && run.filmRaises == 2,
+                  name + "raised again in the pass the box went: " + Said(run) + FilmSaid(run));
+            clock.To(155.0);
+            Check(run.held && run.console.FilmRaised(), name + "held 65 s after the film opened, 25 s after the box");
+            run.MovieCloses(Kind::Sound);
+            clock.To(156.0);
+            Check(run.console.Own() && run.changes.back().why == "the movie ended" &&
+                      run.filmChanges.back().why == "the movie ended",
+                  name + "given back as the film ends: " + Said(run) + FilmSaid(run));
         }
     }
 
@@ -1764,9 +1924,11 @@ namespace
             Run run(true, false);
             Clock clock(run, 16);
             ToPlay(run, clock);
+            // The load's own raise, given back as play began (TheFilmBoostForALoad).
+            const uint32_t attempts = run.filmAttempts;
             run.cutscene = true;
             clock.To(90.0);
-            Check(run.held && run.console.FilmOwn() && run.filmAttempts == 0 && !run.sharpScene,
+            Check(run.held && run.console.FilmOwn() && run.filmAttempts == attempts && !run.sharpScene,
                   "MW2_CUTSCENE_SHARP=0: the CPU alone for the cutscene");
         }
         // The load boost off (MW2_LOAD_BOOST=0, the player's clocks): nothing.
@@ -1955,18 +2117,22 @@ namespace
             Run run(true, true);
             Clock clock(run, 16);
             ToPlay(run, clock);
+            // The load's own raise and give-back come first (TheFilmBoostForALoad).
+            const uint32_t raises = run.filmRaises;
+            const size_t changes = run.filmChanges.size();
             run.cutscene = true;
             clock.To(62.0);
             run.MovieOpens(Kind::Sound);
             clock.To(70.0);
-            Check(run.filmRaises == 1 && run.sharpScene, "a movie over the cutscene: one raise, the flag on");
+            Check(run.filmRaises == raises + 1 && run.sharpScene, "a movie over the cutscene: one raise, the flag on");
             run.MovieCloses(Kind::Sound);
             clock.To(75.0);
-            Check(run.filmRaises == 1 && run.filmChanges.size() == 1 && run.sharpScene,
+            Check(run.filmRaises == raises + 1 && run.filmChanges.size() == changes + 1 && run.sharpScene,
                   "the movie closes: the cutscene keeps the hold: " + FilmSaid(run));
             run.cutscene = false;
             clock.To(76.0);
-            Check(run.console.Own() && run.filmChanges.size() == 2 && run.filmChanges[1].why == "the cutscene ended",
+            Check(run.console.Own() && run.filmChanges.size() == changes + 2 &&
+                      run.filmChanges[changes + 1].why == "the cutscene ended",
                   "the cutscene ends: given back: " + FilmSaid(run));
         }
     }
@@ -1985,8 +2151,10 @@ namespace
             Run run(true, true, false);
             Clock clock(run, 16);
             ToPlay(run, clock);
+            // The load's own raise was given back as play began (TheFilmBoostForALoad).
+            const uint32_t attempts = run.filmAttempts;
             clock.To(300.0);
-            Check(run.filmAttempts == 0 && run.console.FilmOwn(), "performance mode off: nothing in play");
+            Check(run.filmAttempts == attempts && run.console.FilmOwn(), "performance mode off: nothing in play");
         }
         // The load boost off (MW2_LOAD_BOOST=0, or the player's MW2_CLOCKS): nothing.
         {
@@ -2182,8 +2350,8 @@ namespace
         run.LevelLoads();
         run.MovieOpens(Kind::Sound);                  // seoul_load.bik
         clock.To(56.571);
-        Check(run.console.FilmRaised() && run.filmChanges.size() == 1 && run.filmChanges[0].why == "a film",
-              "the loading movie: raised for the film: " + FilmSaid(run));
+        Check(run.console.FilmRaised() && run.filmChanges.size() == 1 && run.filmChanges[0].why == "the loading screen",
+              "the loading movie: raised for the loading screen: " + FilmSaid(run));
         clock.WorldOn(true);
         clock.To(56.585);
         run.MovieCloses(Kind::Sound);
@@ -2230,10 +2398,13 @@ int main()
     TheBoostsOwnRateIsNotThePlayers();
     TheFilmBoostInInduction(16);
     TheFilmBoostInInduction(100);
+    TheFilmBoostForALoad(16);
+    TheFilmBoostForALoad(100);
     TheFilmBoostDocked();
     TheFilmBoostsSwitch();
     TheFilmClocksThePlayerHolds();
     TheFilmBoostsHolds();
+    AFilmOverTheWorldUnderABox();
     TheSharperCutscene(16);
     TheSharperCutscene(100);
     TheSharperCutscenesSwitch();

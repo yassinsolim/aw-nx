@@ -1208,6 +1208,18 @@ One run each. The Flip 2 is at its cap of 60 there with any of them; the Thor
 is bound by its GPU in those views and gives up three frames a second in 84
 for the sharpening, which is why it is off until the player asks.
 
+On the Switch it is off for the same reason (`MW2_SHARPEN=50` in `.env` turns
+it on). In the hand at the console's own 307.2 MHz the window is the frame's
+own 1280x720, so the filter only sharpens; measured December 2026, one launch
+each: at Atlas's funeral, the view held at "Pay Respects" with the scene at
+58% of its width, 47.9 frames a second without it and 45.4 with it (the
+chip's time a frame 20.8 and 22.2 ms), the mourners' and the canopy's edges
+crisper and their stair steps with them; under Induction's first checkpoint
+dialog 30.1 and 29.8 frames a second. Over those launches of Induction (the
+films and the drop pod at the raised clocks, the dialog at the console's own)
+the copies to the window took 0.72 ms of the chip a frame without it and 1.89
+ms with it.
+
 **What it gains**, against a picture whose truth is known. The three views
 drawn at twice the size (`MW2_SCALE=2`) and photographed at 1920x1080 are the
 truth; that picture was taken down to the scene's size and enlarged linearly
@@ -1240,7 +1252,7 @@ technique would need, and what was measured of the ones tried:
 | technique | needs | licence | here |
 |---|---|---|---|
 | [Snapdragon GSR 1](https://github.com/SnapdragonStudios/snapdragon-gsr) (spatial, one pass, twelve taps of luminance) | the picture | BSD-3-Clause | tried: as much GPU as RCAS, a lower SSIM in both tables above and the harsher picture; not kept |
-| [FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) EASU + RCAS (spatial, two passes) | the picture | MIT | tried: two to two and a half times RCAS's GPU for the same PSNR; EASU not kept, RCAS is the sharpening above |
+| [FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) EASU + RCAS (spatial, two passes) | the picture | MIT | tried: two to two and a half times RCAS's GPU for the same PSNR; EASU not kept, RCAS is the sharpening above. Tried again on the Switch (December 2026) in the scene's own stretch to the frame (`MW2_POST_SCENE`), from the 594x348 the street below Induction's checkpoint is drawn at to 1280x720: 6.13 ms of the chip a frame at the console's own 307.2 MHz against 0.49 ms for the linear stretch (`MW2_TIME_PASSES`), on a chip that already holds those frames back; not kept |
 | FidelityFX CAS | the picture | MIT | not built: RCAS is its successor in FSR 1 and the same five taps |
 | [Snapdragon GSR 2](https://github.com/SnapdragonStudios/snapdragon-gsr/tree/main/sgsr/v2), FSR 2 and 3 upscaling, [Arm ASR](https://github.com/arm/accuracy-super-resolution) (temporal) | the scene before the HUD, its depth, motion vectors (the camera's can be made from depth and the two frames' matrices; a moving object's cannot), and the projection moved by a part of a pixel every frame | BSD-3-Clause, MIT, MIT | not built: the title's view matrices would have to be found and jittered in four executables, and the scene taken before its own stretch to the frame |
 | TAA, TAAU | the same | | not built, for the same reason |

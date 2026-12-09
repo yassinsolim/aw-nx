@@ -43,8 +43,9 @@ namespace
     uint32_t g_raises = 0;
     int64_t g_raisedAt = 0, g_heldMs = 0;
     // The film boost's own count, beside the CPU's, and of its raises those
-    // for a sharper cutscene and those for performance mode.
-    uint32_t g_filmRaises = 0, g_sharpRaises = 0, g_playRaises = 0;
+    // for a loading screen, those for a sharper cutscene and those for
+    // performance mode.
+    uint32_t g_filmRaises = 0, g_loadingRaises = 0, g_sharpRaises = 0, g_playRaises = 0;
     int64_t g_filmRaisedAt = 0, g_filmHeldMs = 0;
     // The film boost's hold took the graphics chip (not only the memory: the
     // GPU's override may be the player's), and the sharper cutscene's scene
@@ -88,8 +89,8 @@ namespace
         if (!found)
         {
             found = true;
-            LOGI("clocks: the load boost reads the title's %s: a pause of %.0f s over an in-engine cutscene gives the "
-                 "CPU back until the pause is over",
+            LOGI("clocks: the load boost reads the title's %s: a pause of %.0f s over an in-engine cutscene or a movie "
+                 "over the level gives the clocks back until the pause is over",
                  loadboost::kPausedDvar, double(loadboost::kPauseGraceMs) / 1000.0);
         }
         return *GuestPtr<uint8_t>(dvar + T_DVAR_TYPE) == T_DVAR_INT && *GuestPtr<be32>(dvar + T_DVAR_VALUE) != 0;
@@ -236,6 +237,7 @@ void loadboost::Poll()
         if (const uint32_t taken = FilmRaise(decision.filmReason))
         {
             g_filmRaises++;
+            if (decision.filmReason == Reason::Loading) g_loadingRaises++;
             if (decision.filmReason == Reason::Cutscene) g_sharpRaises++;
             if (decision.filmReason == Reason::Play) g_playRaises++;
             g_filmRaisedAt = signals.now;
@@ -273,8 +275,8 @@ void loadboost::Report()
     {
         const int64_t held = g_filmHeldMs + (g_machine->FilmHeld() ? NowMs() - g_filmRaisedAt : 0);
         LOGI("clocks: the film boost raised the graphics chip and the memory %u time%s, %.1f s in all (%u of them for a"
-             " sharper cutscene, %u for performance mode)", g_filmRaises, g_filmRaises == 1 ? "" : "s",
-             double(held) / 1000.0, g_sharpRaises, g_playRaises);
+             " loading screen, %u for a sharper cutscene, %u for performance mode)", g_filmRaises,
+             g_filmRaises == 1 ? "" : "s", double(held) / 1000.0, g_loadingRaises, g_sharpRaises, g_playRaises);
     }
 }
 
