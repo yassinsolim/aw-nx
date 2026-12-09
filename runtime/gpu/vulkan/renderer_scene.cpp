@@ -29,14 +29,20 @@
 // (adaptive::SharpLevel), not a step at a time; at its end the scene goes
 // straight back to the step it had, before the clocks are given back.
 //
-// On the Switch a frame of play is given what the renderer's own thread takes
-// a frame instead, where that is longer than the display's period (up to a
-// cutscene's pace): a frame that waits for the thread anyway leaves the chip
-// that time, and the scene is drawn larger in it at no frame's cost. In
-// performance mode (the processor at the console's own 1020 MHz), Induction's
-// street took 16.3 ms of the chip and 29.6 of the thread a frame, and the
-// scene stayed at 58% of its width for a period of 16.7 ms it never kept (30
-// frames a second).
+// On the Switch a frame of play is given the frames' own pace instead, where
+// that is longer than the display's period (scene_pace.h): the period they
+// came at wherever the chip held none of them up, and that period less the
+// renderer's wait for the chip where it did. A frame that waits for the
+// title's threads or the renderer's anyway leaves the chip that time, and the
+// scene is drawn larger in it at no frame's cost. The step above is judged by
+// the share of the chip's time that grows with the pixels as measured
+// (scene_pace::kPixels), and a step up that has to come down again within
+// kHeld windows makes the next try wait twice as long, up to sixteen times.
+// In performance mode (the processor at the console's own 1020 MHz),
+// Induction's street took 16.3 ms of the chip and 29.6 of the thread a frame,
+// and the scene stayed at 58% of its width for a period of 16.7 ms it never
+// kept (30 frames a second); at the console's own clocks its garage view
+// came every 30 ms with the chip at 22 and stayed at 58% as well.
 #include "renderer_state.h"
 #include "gpu_time.h"
 #include "../../adaptive.h"
@@ -45,11 +51,13 @@
 #include "../../log.h"
 #include "../../render_size.h"
 #include "../../report.h"
+#include "../../scene_pace.h"
 #ifdef MW2_ANDROID
 #include "../../android/android.h"
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 
@@ -76,6 +84,11 @@ namespace vk::renderer::detail
         // cutscene's shot is seconds of one view, not play's turning. Once a
         // step up has had to come down again in it, kCalm.
         constexpr uint32_t kSharpCalm = 2;
+        // A step up that comes down again within this many windows did not
+        // hold: the next waits kCalm twice as long, and twice again, up to
+        // sixteen times (kMostFails doublings); one that holds this long
+        // clears the count.
+        constexpr uint32_t kHeld = 12, kMostFails = 4;
 
         void Draw(uint32_t level)
         {
@@ -97,12 +110,6 @@ namespace vk::renderer::detail
             return 1e9 / (rate > 0 ? rate : double(frame_rate::kConsole));
         }
 
-        double Pixels(uint32_t level)
-        {
-            const float share = State::Scene::kShares[level];
-            return double(share) * double(share);
-        }
-
         double SharpNanoseconds() { return std::max(FrameNanoseconds(), 1e9 / kSharpHz); }
 
         // What the renderer's thread has spent of its own so far: its waits
@@ -118,14 +125,39 @@ namespace vk::renderer::detail
         }
 
         // What a frame of play is given (the file's head).
-        double PlayNanoseconds(double ownNs)
+        double PlayNanoseconds()
         {
 #ifdef MW2_SWITCH
-            return std::max(FrameNanoseconds(), std::min(ownNs, 1e9 / kSharpHz));
+            return g.scene.pace.Given(FrameNanoseconds());
 #else
-            (void)ownNs;
             return FrameNanoseconds();
 #endif
+        }
+
+        // What a frame would take of the chip at the step above `level`,
+        // from what it takes at `level` (`atFull`), with the scene's share of
+        // it that grows with the pixels (StartScene: on the Switch the one
+        // measured there, scene_pace::kPixels; elsewhere at most half of a
+        // frame is taken to be its pixels -- the rest is vertices and the
+        // frame's own passes -- which is on the careful side).
+        double Above(double atFull, uint32_t level)
+        {
+            return scene_pace::At(atFull, State::Scene::kShares[level], State::Scene::kShares[level - 1],
+                                  g.scene.pixels);
+        }
+
+        // A step of play's scene, with the window that made it, for a
+        // diagnostics build's log (the log folds the repeats).
+        void Stepped(uint32_t was, const scene_pace::Window& window, double given)
+        {
+            if constexpr (!diag::kOn) return;
+            const State::Scene& scene = g.scene;
+            LOGI("renderer: the scene %.0f%% -> %.0f%%%s: a frame every %.1f ms, the chip %.1f, the renderer's own %.1f,"
+                 " its wait for the chip %.1f; given %.1f ms%s",
+                 double(State::Scene::kShares[was]) * 100.0, double(State::Scene::kShares[scene.level]) * 100.0,
+                 scene.sharp ? " (a sharper cutscene)" : "", window.periodNs / 1e6, window.chipNs / 1e6,
+                 window.ownNs / 1e6, window.chipWaitNs / 1e6, given / 1e6,
+                 scene.upFails ? " (a step up waits longer: one did not hold)" : "");
         }
 
         // The sharper cutscene begins or ends (loadboost::SharpScene). At its
@@ -193,6 +225,16 @@ namespace vk::renderer::detail
         scene.pitch = pitch;
         scene.width = size.width;
         scene.height = size.height;
+#ifdef MW2_SWITCH
+        scene.pixels = scene_pace::kPixels;
+        scene.room = scene_pace::kRoom;
+#endif
+        // Diagnostic: another share of the chip's time for the pixels, and
+        // another share of a frame's time for the step above, in percent.
+        if (const uint64_t pixels = diag::Number("MW2_SCENE_PIXELS"); pixels && pixels <= 100)
+            scene.pixels = double(pixels) / 100.0;
+        if (const uint64_t room = diag::Number("MW2_SCENE_ROOM"); room && room <= 100)
+            scene.room = double(room) / 100.0;
         Draw(0);
         if (fixed)
         {
@@ -209,6 +251,26 @@ namespace vk::renderer::detail
              uint32_t(std::lround(float(scene.width) * State::Scene::kShares[State::Scene::kLevels - 1] / 2.0f)) * 2,
              uint32_t(std::lround(float(scene.height) * State::Scene::kShares[State::Scene::kLevels - 1] / 2.0f)) * 2,
              scene.stepping ? "" : " (MW2_SCENE_SHARE says when instead)");
+        // MW2_SCENE_TEXTURE_LOD=<percent>: the scene's textures sampled that
+        // share of the way from the mip the drawn part takes to the one the
+        // whole scene would (renderer_draw.cpp): 100 at 58% of the width is
+        // 0.79 of a level finer. Where pixel shaders read their record's
+        // texels, which carry each texture's bias (the Switch's NVK).
+        if (const uint64_t lod = std::min<uint64_t>(env::Number("MW2_SCENE_TEXTURE_LOD"), 100))
+        {
+            if (vk::pipeline::PixelTexels())
+            {
+                g.sceneLodShare = float(lod) / 100.0f;
+                LOGI("renderer: the scene's textures are sampled %llu%% of the way to the whole scene's mip while it"
+                     " is drawn smaller (MW2_SCENE_TEXTURE_LOD): %.2f of a level finer at %.0f%% of its width",
+                     (unsigned long long)lod, -double(g.sceneLodShare) * std::log2(double(
+                                                   State::Scene::kShares[State::Scene::kLevels - 1])),
+                     double(State::Scene::kShares[State::Scene::kLevels - 1]) * 100.0);
+            }
+            else
+                LOGW("renderer: MW2_SCENE_TEXTURE_LOD does nothing here: the pixel shaders do not read their"
+                     " textures' bias from the draw's record (MW2_PIXEL_TEXELS)");
+        }
         return true;
     }
 
@@ -218,10 +280,12 @@ namespace vk::renderer::detail
         if (!scene.on) return;
         if (!world)
         {
-            // A menu or a loading screen says nothing of the scene.
+            // A menu or a loading screen says nothing of the scene, nor of
+            // play's pace.
             scene.frames = 0;
             scene.settle = kSettle;
             scene.ownNs = 0;
+            scene.pace.Clear();
             return;
         }
         if (scene.stepping) Sharpen(loadboost::SharpScene());
@@ -243,23 +307,49 @@ namespace vk::renderer::detail
             {
                 scene.busyAt = vk::gpu_time::Busy();
                 scene.ownAt = OwnSoFar();
+                scene.waitAt = report::SpentSoFar(report::kGpuWait);
+                scene.windowAt = std::chrono::steady_clock::now();
                 scene.frames = 0;
             }
             return;
         }
         if (++scene.frames < kWindow) return;
+        const auto now = std::chrono::steady_clock::now();
         const uint64_t busy = vk::gpu_time::Busy();
         const double taken = double(busy - scene.busyAt) / double(kWindow);
         const uint64_t own = OwnSoFar();
         const double ownTaken = own > scene.ownAt ? double(own - scene.ownAt) / double(kWindow) : 0.0;
+        const uint64_t wait = report::SpentSoFar(report::kGpuWait);
+        scene_pace::Window window;
+        window.periodNs = double(std::chrono::duration_cast<std::chrono::nanoseconds>(now - scene.windowAt).count()) /
+                          double(kWindow);
+        window.chipNs = taken;
+        window.chipWaitNs = wait > scene.waitAt ? double(wait - scene.waitAt) / double(kWindow) : 0.0;
         scene.busyAt = busy;
         scene.ownAt = own;
+        scene.waitAt = wait;
+        scene.windowAt = now;
         scene.frames = 0;
+        scene.windows++;
         // Over windows: one window of a texture's upload or a view's first
         // draws is not the thread's pace.
         scene.ownNs = scene.ownNs > 0 ? 0.75 * scene.ownNs + 0.25 * ownTaken : ownTaken;
+        window.ownNs = scene.ownNs;
+        scene.pace.Feed(window);
+        // Room on the chip for the scene's sharpening (renderer_postscene.cpp):
+        // the gap between nine tenths and ChipHeld's busy share keeps the
+        // sharpening's own half a millisecond from turning it off again.
+        if (scene_pace::ChipHeld(window)) scene.sharpenRoom = false;
+        else if (window.chipNs < 0.9 * window.periodNs) scene.sharpenRoom = true;
+        // A step up that has held kHeld windows was right: the next is tried
+        // after kCalm again.
+        if (scene.upAt && scene.windows - scene.upAt >= kHeld)
+        {
+            scene.upAt = 0;
+            scene.upFails = 0;
+        }
 
-        const double given = scene.sharp ? SharpNanoseconds() : PlayNanoseconds(scene.ownNs);
+        const double given = scene.sharp ? SharpNanoseconds() : PlayNanoseconds();
         // What the frame would take with the chip's clock at its fastest: the
         // governor holds the clock down while there is time in hand, and a
         // frame that only looks long for that is not a reason to draw less.
@@ -281,10 +371,16 @@ namespace vk::renderer::detail
                 return;
             }
             // Two steps where one would still leave it late.
+            const uint32_t was = scene.level;
             Draw(std::min(last, scene.level + (atFull > 1.12 * given ? 2u : 1u)));
             scene.settle = kSettle;
             scene.calm = 0;
             if (scene.sharp) scene.backedOff = true;
+            // Down again soon after a step up: that step did not hold.
+            else if (scene.upAt && scene.windows - scene.upAt < kHeld)
+                scene.upFails = std::min(scene.upFails + 1, kMostFails);
+            scene.upAt = 0;
+            Stepped(was, window, given);
             return;
         }
         if (!scene.level) return;
@@ -302,16 +398,16 @@ namespace vk::renderer::detail
             }
             return;
         }
-        // The step above, were everything the frame takes its pixels: at
-        // most half of it is (the rest is vertices and the frame's own
-        // passes), so this is on the careful side.
-        const double above = atFull * (0.5 + 0.5 * Pixels(scene.level - 1) / Pixels(scene.level));
-        scene.calm = above < 0.82 * given ? scene.calm + 1 : 0;
-        if (scene.calm >= kCalm)
+        // The step above, by what its pixels would add to the chip's time.
+        scene.calm = Above(atFull, scene.level) < scene.room * given ? scene.calm + 1 : 0;
+        if (scene.calm >= kCalm << scene.upFails)
         {
+            const uint32_t was = scene.level;
             Draw(scene.level - 1);
             scene.settle = kSettle;
             scene.calm = 0;
+            scene.upAt = scene.windows;
+            Stepped(was, window, given);
         }
     }
 

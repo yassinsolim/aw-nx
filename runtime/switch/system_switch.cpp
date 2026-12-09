@@ -905,6 +905,15 @@ void horizon::ApplyDefaults()
     setenv("MW2_TEXTURE_TRUST_WATCH", "1", 0);
     setenv("MW2_WATCH_WIDE", "1", 0);
     setenv("MW2_BALANCE", "1", 0);
+    // The scene's part sharpened at its own size before its stretch over the
+    // frame, where the chip has room for it (MW2_SCENE_SHARPEN,
+    // renderer_postscene.cpp): walls and the ground crisper at 58 to 84% of
+    // the scene's width. Measured on the console in the hand, December 2026:
+    // 0.45 ms of the chip a frame; Induction's street, where the title's
+    // threads set the pace, 35.8 frames a second in play against 35.6
+    // without, and where the chip sets it (Atlas's play, 48 frames a second)
+    // it waits for room the chip does not have. 0 in .env turns it off.
+    setenv("MW2_SCENE_SHARPEN", "40", 0);
 #endif
     LOGI("switch: pipeline cache %s, shader cache %s, async pipelines %s, post effects %s, no MSAA %s, no shadow %s,"
          " host-order vertices %s, adaptive %s, detail bias %s",

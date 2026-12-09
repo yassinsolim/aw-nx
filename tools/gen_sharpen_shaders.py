@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 """Writes the SPIR-V of the fixed shaders in runtime/gpu/vulkan/shaders as
 arrays of words: sharpen_shaders.inc, the two that sharpen the frame on its
-way to the window (runtime/gpu/vulkan/sharpen.cpp), and toast_shaders.inc, the
+way to the window (runtime/gpu/vulkan/sharpen.cpp), toast_shaders.inc, the
 two that lay the achievement popup over the window
-(runtime/gpu/vulkan/toast_draw.cpp).
+(runtime/gpu/vulkan/toast_draw.cpp), and scene_sharpen_shaders.inc, the
+compute shader that sharpens the scene's part before it is stretched over the
+frame (runtime/gpu/vulkan/renderer_postscene.cpp).
 
 The runtime writes its other SPIR-V itself (spirv.h), because those shaders
-are made while the title runs. These are fixed, and the fragment shader is a
-published filter kept as its authors wrote it, so they are GLSL compiled once
-and the result is committed: no build needs a GLSL compiler. Run it after
-changing a shader there:
+are made while the title runs. These are fixed, and the frame's fragment
+shader is a published filter kept as its authors wrote it, so they are GLSL
+compiled once and the result is committed: no build needs a GLSL compiler.
+Run it after changing a shader there:
 
-    python3 tools/gen_sharpen_shaders.py
+    python3 tools/gen_sharpen_shaders.py [file.inc ...]
+
+Named files alone are written (or checked); none named, all of them. Another
+glslc than the one a file was written with gives other words for the same
+shader, so only the file whose shader changed is named.
 
 It needs glslc: the one named by GLSLC, or on the PATH, or the Android NDK's
 (shader-tools/<host>/glslc under ANDROID_NDK_HOME or ANDROID_NDK_ROOT).
@@ -38,6 +44,11 @@ OUTPUTS = [
     ("toast_shaders.inc", [
         ("kToastVertex", "sharpen.vert"),
         ("kToastFragment", "toast.frag"),
+    ]),
+    # The scene's part before its stretch (MW2_SCENE_SHARPEN): a compute pass
+    # that reads the part texel for texel.
+    ("scene_sharpen_shaders.inc", [
+        ("kSceneSharpen", "scene_sharpen.comp"),
     ]),
 ]
 
@@ -82,8 +93,15 @@ def render(glslc, shaders):
 
 
 def main():
+    named = [arg for arg in sys.argv[1:] if not arg.startswith("--")]
+    known = [name for name, _ in OUTPUTS]
+    for name in named:
+        if name not in known:
+            sys.exit("%s is not one of %s" % (name, ", ".join(known)))
     glslc = find_glslc()
     for name, shaders in OUTPUTS:
+        if named and name not in named:
+            continue
         output = os.path.join(SOURCES, name)
         text = render(glslc, shaders)
         if "--check" in sys.argv[1:]:

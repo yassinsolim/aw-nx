@@ -46,6 +46,10 @@ namespace vk::renderer::detail
             // The image aside; a new one is cleared before its first draw.
             Target aside;
             bool asideNew = false;
+            // The image aside sharpened at its own size, which the stretch
+            // then takes over the frame (MW2_SCENE_SHARPEN); made at its
+            // first sharpening, and drawn over whole each time.
+            Target sharp;
             // The scene's part as a colour resolve of the whole scene found
             // it, beside the copy that resolve stretched it into: the copy's
             // address, and a part for each of the address's frame copies (a
@@ -87,6 +91,228 @@ namespace vk::renderer::detail
             std::map<uint64_t, uint64_t> byPixelShader;
         } p;
 
+#include "shaders/scene_sharpen_shaders.inc"
+
+        // MW2_SCENE_SHARPEN=<1 to 100>: the image aside sharpened at its own
+        // size before the stretch takes it over the frame (a clamped unsharp
+        // mask, shaders/scene_sharpen.comp): a third of the frame's pixels at
+        // 58% of the scene's width, where a filter over the stretched frame
+        // (MW2_SHARPEN) costs all of them and sharpens the interface with it.
+        // A compute pass: a graphics pipeline of its own would disturb the
+        // descriptor sets the renderer bound once for the command buffer, and
+        // the interface drawn after the stretch lost its textures (a PC run,
+        // December 2026). Where the frame's format cannot be a storage image
+        // the part is stretched as it is.
+        struct Sharpener
+        {
+            float strength = 0.0f;   // 0 to 1; 0, off
+            bool failed = false;
+            VkFormat format = VK_FORMAT_UNDEFINED;
+            VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+            VkPipelineLayout layout = VK_NULL_HANDLE;
+            VkPipeline pipeline = VK_NULL_HANDLE;
+            VkSampler sampler = VK_NULL_HANDLE;
+            VkDescriptorPool pool = VK_NULL_HANDLE;
+            // One for each place, naming its image aside and its sharpened
+            // image: written again only for new images in its place, which
+            // are made after the graphics chip is done with every command of
+            // the ones before.
+            VkDescriptorSet sets[kPlaces]{};
+            VkImageView named[kPlaces]{};
+            // Stretches that took the sharpened part, and those that went
+            // without it for want of room on the chip.
+            uint64_t sharpened = 0, roomless = 0;
+        } sh;
+
+        // shaders/scene_sharpen.comp's push constants and group.
+        struct SharpenPush
+        {
+            float params[4];
+        };
+        constexpr uint32_t kSharpenGroup = 8;
+
+        void DestroySharpener()
+        {
+            if (sh.pool) vkDestroyDescriptorPool(g.device, sh.pool, nullptr);
+            if (sh.sampler) vkDestroySampler(g.device, sh.sampler, nullptr);
+            if (sh.pipeline) vkDestroyPipeline(g.device, sh.pipeline, nullptr);
+            if (sh.layout) vkDestroyPipelineLayout(g.device, sh.layout, nullptr);
+            if (sh.setLayout) vkDestroyDescriptorSetLayout(g.device, sh.setLayout, nullptr);
+            const float strength = sh.strength;
+            const bool failed = sh.failed;
+            sh = Sharpener{};
+            sh.strength = strength;
+            sh.failed = failed;
+        }
+
+        // The pipeline and the rest of it, made at the first sharpening for
+        // the frame's format; false where the part is stretched as it is.
+        bool SharpenerFor(VkFormat format)
+        {
+            if (sh.strength <= 0.0f || sh.failed) return false;
+            if (sh.pipeline) return sh.format == format;
+            const auto fail = [](const char* why) {
+                LOGW("renderer: the scene's part is stretched over the frame unsharpened: %s (MW2_SCENE_SHARPEN)", why);
+                DestroySharpener();
+                sh.failed = true;
+                return false;
+            };
+            // The shader writes eight bits a channel, red first.
+            if (format != VK_FORMAT_R8G8B8A8_UNORM) return fail("the frame is not of eight bits a channel");
+            VkFormatProperties properties{};
+            vkGetPhysicalDeviceFormatProperties(g.physical, format, &properties);
+            if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
+                return fail("the frame's format cannot be a storage image");
+            sh.format = format;
+
+            VkDescriptorSetLayoutBinding bindings[2]{};
+            bindings[0].binding = 0;
+            bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            bindings[0].descriptorCount = 1;
+            bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            bindings[1].binding = 1;
+            bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            bindings[1].descriptorCount = 1;
+            bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            VkDescriptorSetLayoutCreateInfo setInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+            setInfo.bindingCount = 2;
+            setInfo.pBindings = bindings;
+            if (vkCreateDescriptorSetLayout(g.device, &setInfo, nullptr, &sh.setLayout) != VK_SUCCESS)
+                return fail("no set layout");
+            const VkPushConstantRange range{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SharpenPush) };
+            VkPipelineLayoutCreateInfo layoutInfo{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+            layoutInfo.setLayoutCount = 1;
+            layoutInfo.pSetLayouts = &sh.setLayout;
+            layoutInfo.pushConstantRangeCount = 1;
+            layoutInfo.pPushConstantRanges = &range;
+            if (vkCreatePipelineLayout(g.device, &layoutInfo, nullptr, &sh.layout) != VK_SUCCESS)
+                return fail("no pipeline layout");
+
+            VkShaderModuleCreateInfo moduleInfo{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+            moduleInfo.codeSize = sizeof kSceneSharpen;
+            moduleInfo.pCode = kSceneSharpen;
+            VkShaderModule module = VK_NULL_HANDLE;
+            if (vkCreateShaderModule(g.device, &moduleInfo, nullptr, &module) != VK_SUCCESS)
+                return fail("its shader was refused");
+            VkComputePipelineCreateInfo info{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+            info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            info.stage.module = module;
+            info.stage.pName = "main";
+            info.layout = sh.layout;
+            const bool made =
+                vkCreateComputePipelines(g.device, VK_NULL_HANDLE, 1, &info, nullptr, &sh.pipeline) == VK_SUCCESS;
+            vkDestroyShaderModule(g.device, module, nullptr);
+            if (!made)
+            {
+                sh.pipeline = VK_NULL_HANDLE;
+                return fail("its pipeline could not be made");
+            }
+
+            // Read texel for texel (texelFetch): the sampler's filter is not used.
+            VkSamplerCreateInfo sampler{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+            sampler.magFilter = sampler.minFilter = VK_FILTER_NEAREST;
+            sampler.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+            sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+            if (vkCreateSampler(g.device, &sampler, nullptr, &sh.sampler) != VK_SUCCESS) return fail("no sampler");
+            const VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kPlaces },
+                                                    { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kPlaces } };
+            VkDescriptorPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+            poolInfo.maxSets = kPlaces;
+            poolInfo.poolSizeCount = 2;
+            poolInfo.pPoolSizes = sizes;
+            if (vkCreateDescriptorPool(g.device, &poolInfo, nullptr, &sh.pool) != VK_SUCCESS)
+                return fail("no descriptor pool");
+            VkDescriptorSetLayout layouts[kPlaces];
+            for (VkDescriptorSetLayout& layout : layouts) layout = sh.setLayout;
+            VkDescriptorSetAllocateInfo allocate{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+            allocate.descriptorPool = sh.pool;
+            allocate.descriptorSetCount = kPlaces;
+            allocate.pSetLayouts = layouts;
+            if (vkAllocateDescriptorSets(g.device, &allocate, sh.sets) != VK_SUCCESS) return fail("no descriptor sets");
+            return true;
+        }
+
+        // The image the sharpened part is written into, the image aside's
+        // size and format; false where there is no memory for it.
+        bool SharpImage(Held& held)
+        {
+            Target& sharp = held.sharp;
+            if (sharp.image) return true;
+            sharp = Target{};
+            sharp.width = held.aside.width;
+            sharp.height = held.aside.height;
+            sharp.scale = 1;
+            sharp.format = held.aside.format;
+            sharp.guestFormat = held.aside.guestFormat;
+            sharp.samples = VK_SAMPLE_COUNT_1_BIT;
+            if (MakeImage(sharp, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                          VK_IMAGE_ASPECT_COLOR_BIT))
+                return true;
+            sharp = Target{};
+            return false;
+        }
+
+        // The image aside, sharpened, into `held.sharp`, which is left in the
+        // layout the stretch's blit reads; the image aside is an attachment
+        // again afterwards. Outside any pass.
+        void SharpenPart(Held& held, uint32_t index)
+        {
+            Target& aside = held.aside;
+            Target& sharp = held.sharp;
+            if (sh.named[index] != aside.view)
+            {
+                const VkDescriptorImageInfo images[2] = {
+                    { sh.sampler, aside.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+                    { VK_NULL_HANDLE, sharp.view, VK_IMAGE_LAYOUT_GENERAL },
+                };
+                VkWriteDescriptorSet writes[2]{};
+                for (uint32_t i = 0; i < 2; i++)
+                {
+                    writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                    writes[i].dstSet = sh.sets[index];
+                    writes[i].dstBinding = i;
+                    writes[i].descriptorCount = 1;
+                    writes[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+                                                 : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                    writes[i].pImageInfo = &images[i];
+                }
+                vkUpdateDescriptorSets(g.device, 2, writes, 0, nullptr);
+                sh.named[index] = aside.view;
+            }
+            RecordBarrier(aside.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                          VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                          VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                          kColourStages, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            // What it held is written over whole, once the last stretch has read it.
+            RecordBarrier(sharp.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                          VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                          0, VK_ACCESS_SHADER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            const SharpenPush push{ { sh.strength, 0.0f, 0.0f, 0.0f } };
+            const uint32_t groupsX = (sharp.width + kSharpenGroup - 1) / kSharpenGroup;
+            const uint32_t groupsY = (sharp.height + kSharpenGroup - 1) / kSharpenGroup;
+            const VkPipeline pipeline = sh.pipeline;
+            const VkPipelineLayout layout = sh.layout;
+            const VkDescriptorSet set = sh.sets[index];
+            Record([=](VkCommandBuffer command) {
+                vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+                vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
+                vkCmdPushConstants(command, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, &push);
+                vkCmdDispatch(command, groupsX, groupsY, 1);
+            });
+            RecordBarrier(sharp.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                          VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                          VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            RecordBarrier(aside.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                          VK_ACCESS_SHADER_READ_BIT, kColourAccess,
+                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, kColourStages);
+            PassTimesMark("the scene's part sharpened at its own size %ux%u", sharp.width, sharp.height);
+            sh.sharpened++;
+        }
+
         // An image of these is named by the command buffer being recorded.
         void Use(Held& held)
         {
@@ -117,11 +343,13 @@ namespace vk::renderer::detail
                 if (part.memory) vkFreeMemory(g.device, part.memory, nullptr);
             }
             if (held.aside.image) DestroyTarget(held.aside);
+            if (held.sharp.image) DestroyTarget(held.sharp);
             held = Held{};
         }
 
         // The part over the frame: one linear blit of the whole image aside
-        // over the frame's rectangle of its surface. Outside any pass.
+        // over the frame's rectangle of its surface, or of the image aside
+        // sharpened first (MW2_SCENE_SHARPEN). Outside any pass.
         void Stretch()
         {
             Target* const frame = FindTarget(p.frame);
@@ -133,7 +361,15 @@ namespace vk::renderer::detail
             const post_scene::Stretch over = post_scene::Over(
                 { aside.width, aside.height },
                 { std::min(p.run.frame.width, frame->width), std::min(p.run.frame.height, frame->height) });
-            const VkImage from = BeginReadingColour(aside, { 0, 0 }, aside.width, aside.height);
+            // Sharpened where the chip has room for it, by the scene's last
+            // windows (State::Scene::sharpenRoom), or where its share is fixed.
+            const bool room = !g.scene.stepping || g.scene.sharpenRoom;
+            const bool sharpened = room && aside.view && SharpenerFor(aside.format) && SharpImage(held);
+            if (!room && sh.strength > 0.0f && !sh.failed) sh.roomless++;
+            if (sharpened) SharpenPart(held, p.drawing);
+            // The sharpened part is left ready to be read by the blit (SharpenPart).
+            const VkImage from =
+                sharpened ? held.sharp.image : BeginReadingColour(aside, { 0, 0 }, aside.width, aside.height);
             RecordBarrier(frame->image, VK_IMAGE_ASPECT_COLOR_BIT,
                           VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                           VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -154,7 +390,7 @@ namespace vk::renderer::detail
                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                           VK_ACCESS_TRANSFER_WRITE_BIT, kColourAccess,
                           VK_PIPELINE_STAGE_TRANSFER_BIT, kColourStages);
-            EndReadingColour(aside);
+            if (!sharpened) EndReadingColour(aside);
             PassTimesMark("the frame's scene draws stretched over the frame %ux%u to %ux%u", over.from.width,
                           over.from.height, over.to.width, over.to.height);
             Use(held);
@@ -240,9 +476,11 @@ namespace vk::renderer::detail
             aside.guestFormat = frame.guestFormat;
             aside.samples = VK_SAMPLE_COUNT_1_BIT;
             aside.stretches = frame.stretches;
-            // TRANSFER_DST for the clear a new one is given.
+            // TRANSFER_DST for the clear a new one is given; SAMPLED where it
+            // is sharpened before the stretch.
             const VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                                            VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+                                            VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                            (sh.strength > 0.0f ? VK_IMAGE_USAGE_SAMPLED_BIT : VkImageUsageFlags(0));
             if (!MakeImage(aside, usage, VK_IMAGE_ASPECT_COLOR_BIT))
             {
                 aside = Target{};
@@ -345,13 +583,22 @@ namespace vk::renderer::detail
         p.on = p.run.on = true;
         p.turn = unsigned(env::Number("MW2_POST_SCENE_TURN"));
         if (env::Number("MW2_POST_SCENE_SIZES") == 1) p.kept = 1;
+        // MW2_SCENE_SHARPEN: the strength in percent, 100 the most; unset or 0 off.
+        const uint64_t strength = std::min<uint64_t>(env::Number("MW2_SCENE_SHARPEN"), 100);
+        sh.strength = float(strength) / 100.0f;
         LOGI("renderer: while the scene is drawn smaller, the title's scene draws into its frame are drawn at the"
-             " scene's size and stretched over the frame once (MW2_POST_SCENE)");
+             " scene's size and stretched over the frame once (MW2_POST_SCENE)%s",
+             strength ? ", sharpened at that size first (MW2_SCENE_SHARPEN)" : "");
+        if (strength)
+            LOGI("renderer: the scene's part is sharpened at %llu%% before its stretch where the graphics chip has"
+                 " room for it: a clamped unsharp mask over the part's own texels (MW2_SCENE_SHARPEN)",
+                 (unsigned long long)strength);
     }
 
     void StopPostScene()
     {
         for (Held& held : p.held) Destroy(held);
+        DestroySharpener();
         p.run = post_scene::Run{};
         p.on = p.frameKnown = p.sampling = false;
     }
@@ -366,6 +613,10 @@ namespace vk::renderer::detail
              (unsigned long long)p.frames, (unsigned long long)p.draws, (unsigned long long)p.stretches,
              (unsigned long long)p.partsKept, (unsigned long long)p.sizesMade, (unsigned long long)p.sizesLetGo,
              (unsigned long long)p.sizesWaitedFor, (unsigned long long)p.noPlace);
+        if (sh.sharpened || sh.roomless)
+            LOGI("renderer: %llu of those stretches took the part sharpened at its size, %llu went without it, the"
+                 " graphics chip having no room for it (MW2_SCENE_SHARPEN)",
+                 (unsigned long long)sh.sharpened, (unsigned long long)sh.roomless);
         if constexpr (diag::kOn)
             for (const auto& [shader, draws] : p.byPixelShader)
                 LOGI("renderer:   %llu of those draws with pixel shader %016llX", (unsigned long long)draws,

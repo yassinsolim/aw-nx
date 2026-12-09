@@ -296,8 +296,10 @@ namespace vk::renderer::detail
             texel[0] = vk::textures::Handle(ids[slot], kind, &perTexel);
             // The fetch constant's LOD bias, ten bits of 32nds, and its
             // exponent adjust, six bits, both signed, as the title has them
-            // whether or not it names a texture.
-            const int32_t bias = int32_t(r[gpu::kConstantBaseFetch + slot * 6 + 4] << 10) >> 22;
+            // whether or not it names a texture; in a scene surface drawn
+            // smaller, the bias moved towards the whole scene's mip
+            // (MW2_SCENE_TEXTURE_LOD, g.sceneLodBias).
+            const int32_t bias = (int32_t(r[gpu::kConstantBaseFetch + slot * 6 + 4] << 10) >> 22) + g.sceneLodBias;
             const int32_t exponent = int32_t(r[gpu::kConstantBaseFetch + slot * 6 + 3] << 13) >> 26;
             texel[1] = std::bit_cast<uint32_t>(float(bias) * (1.0f / 32.0f)) |
                        uint32_t(exponent + int32_t(bindings::kTexelExponentBias));

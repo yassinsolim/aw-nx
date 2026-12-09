@@ -839,6 +839,30 @@ size and the renderer draws into a part of them, from the first pixel:
   clock in `/sys/class/kgsl/kgsl-3d0/gpuclk`), two steps when they took 112%;
   a step up when for a second and a half the step above would have fitted
   in 82% of it, taking half of a frame's time for its pixels.
+- **What a frame of play is given on the Switch** (`runtime/scene_pace.h`,
+  December 2026) is the frames' own pace: over the last five windows (their
+  median, so one window of a stall does not move it), the period from one
+  frame to the next where the chip held none of them up, or that period less
+  the renderer's wait for the chip where it did (the renderer waited more
+  than a thirtieth of the period, or the chip was at work nineteen
+  twentieths of it); at least the display's period and at most 50 ms. It was
+  the renderer's own thread's time, which left the chip idle where the
+  title's threads set the pace: Induction's street at the garage's mouth
+  comes every 29.4 ms with the chip at 22.6 ms at 58%, and the scene stayed
+  at 58% on the renderer's 23 ms. The step above is judged with 30% of a
+  frame's time on the chip growing with the pixels (measured in the hand
+  at 58% against the whole scene: 17% in that view, 37% in Atlas's play;
+  between them a step's estimate is at most 3% off) and taken where it
+  would fit in 85% of what a frame is given; a step up that has to come
+  down within twelve windows doubles the calm the next one waits for, up to
+  sixteen times. On the console the garage view then spent half of play
+  above 58% (64 to 84% of the width, a quarter of it at 76%), at the dock's
+  clocks set in the hand it was drawn whole throughout (a frame every 27 ms,
+  the chip 15.0 ms of it), and the chip-bound views (Atlas's play in the
+  hand, the street's pit view) stay where they were. `renderer: the scene
+  58% -> 64%: a frame every 28.8 ms, the chip 23.0, the renderer's own 22.8,
+  its wait for the chip 0.0; given 30.1 ms` in a diagnostics build's log at
+  each step.
 - **What the picture loses** is what a smaller `MW2_SCENE` loses, for the
   seconds the chip is late and no others: at the whole size nothing is
   changed, the copies are copies. Two frames of one view of Modern Warfare

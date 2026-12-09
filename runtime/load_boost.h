@@ -609,9 +609,19 @@ namespace loadboost
         bool Held() const { return held_; }
         bool FilmHeld() const { return filmHeld_; }
         // The two clocks are held and an in-engine cutscene counts: what the
-        // sharper cutscene's scene follows (renderer_scene.cpp). It ends as the
-        // cutscene stops counting, before the clocks go back.
+        // sharper cutscene's scene follows in the hand (renderer_scene.cpp).
+        // It ends as the cutscene stops counting, before the clocks go back.
         bool SharpNow() const { return filmHeld_ && sharp_ && cutsceneNow_; }
+        // Whether the scene is given a cutscene's pace now (SharpScene): in
+        // the hand while the raise holds the graphics chip (`filmGpu`) for it;
+        // docked whenever an in-engine cutscene counts, with no clock raised.
+        // Docked the chip runs at the dock's own 768 MHz, and the 30 Hz pace
+        // is the room: NxDockMP's docked runs drew Induction's drop pod and
+        // Atlas's funeral at the play's 70 to 76% (December 2026).
+        bool SharpScene(bool filmGpu, bool handheld) const
+        {
+            return sharp_ && cutsceneNow_ && (handheld ? filmHeld_ && filmGpu : true);
+        }
 
     private:
         int64_t startAt_;
@@ -729,9 +739,10 @@ namespace loadboost
     // Whether a movie with a picture and a sound track is open now, from any
     // thread, whether or not a boost runs (MW2_FILM_PACE, film_pace.cpp).
     bool SoundMovieOpen();
-    // Whether the sharper cutscene holds the graphics chip raised for an
-    // in-engine cutscene now (Machine::SharpNow, and the raise took the GPU),
-    // from any thread: the renderer draws the scene larger while it does
+    // Whether the scene is given an in-engine cutscene's pace now
+    // (Machine::SharpScene: in the hand the sharper cutscene holding the
+    // graphics chip raised for it, docked the cutscene alone), from any
+    // thread: the renderer draws the scene larger while it is
     // (gpu/vulkan/renderer_scene.cpp).
     bool SharpScene();
     // Where there is no clock to set: with MW2_LOAD_BOOST_LOG=1, the rules on

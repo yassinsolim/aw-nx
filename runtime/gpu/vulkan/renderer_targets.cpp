@@ -5,6 +5,7 @@
 #include "../../report.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 
 #ifdef MW2_HAVE_VULKAN
@@ -852,6 +853,12 @@ namespace vk::renderer::detail
         g.currentShare = DrawnSmaller(colour)
             ? float(colour.drawnWidth) * float(colour.drawnHeight) / (float(g.scene.width) * float(g.scene.height))
             : PostSceneShare(colour);
+        // The scene's textures sampled nearer the mip the whole scene would
+        // take (MW2_SCENE_TEXTURE_LOD): the part is half the log of its
+        // share of the pixels finer, in 32nds of a level.
+        g.sceneLodBias = g.sceneLodShare > 0.0f && DrawnSmaller(colour) && g.currentShare < 1.0f
+            ? int32_t(std::lround(32.0 * double(g.sceneLodShare) * 0.5 * std::log2(double(g.currentShare))))
+            : 0;
         // A query has to end in the instance it began in, and a boundary
         // still unsettled could close this one under it: it is settled now.
         if (g.guestCounting) ReleaseGate();

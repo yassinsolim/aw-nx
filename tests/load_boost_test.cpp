@@ -209,7 +209,7 @@ namespace
                 filmTaken = 0;
                 filmChanges.push_back({ now, false, loadboost::GivenBackFor(d.filmEnded) });
             }
-            sharpScene = (filmTaken & loadboost::Bit(clocks::kGpu)) && machine.SharpNow();
+            sharpScene = machine.SharpScene((filmTaken & loadboost::Bit(clocks::kGpu)) != 0, !console.docked);
             if (d.change == Change::Raise)
             {
                 attempts++;
@@ -1998,7 +1998,8 @@ namespace
     void ASharperCutsceneDockedAndAway()
     {
         // Docked in the middle of it: given back in that pass, inside the
-        // minimum hold; never raised docked; raised again in the hand.
+        // minimum hold; never raised docked, while the scene keeps a
+        // cutscene's pace (no clock asked for it); raised again in the hand.
         {
             Run run(false, true);
             Clock clock(run, 16);
@@ -2008,11 +2009,12 @@ namespace
             Check(run.sharpScene && run.console.FilmRaised(), "docked mid-cutscene: raised in the hand");
             run.console.Dock(true);
             clock.To(60.52);
-            Check(!run.sharpScene && run.filmChanges.size() == 2 && run.filmChanges[1].why == "the console was docked" &&
+            Check(run.sharpScene && run.filmChanges.size() == 2 && run.filmChanges[1].why == "the console was docked" &&
                       run.console.FilmOwn() && run.console.raisedDocked == 0,
-                  "docked: given back in the next pass: " + FilmSaid(run));
+                  "docked: given back in the next pass, the scene keeps a cutscene's pace: " + FilmSaid(run));
             clock.To(70.0);
-            Check(run.filmRaises == 1 && run.held && !run.sharpScene, "not raised docked; the CPU held for the cutscene");
+            Check(run.filmRaises == 1 && run.held && run.sharpScene,
+                  "not raised docked; the CPU held for the cutscene, the scene at its pace");
             run.console.Dock(false);
             clock.To(70.02);
             Check(run.filmRaises == 2 && run.sharpScene, "in the hand again: raised: " + FilmSaid(run));
@@ -2025,8 +2027,11 @@ namespace
             ToPlay(run, clock);
             run.cutscene = true;
             clock.To(90.0);
-            Check(run.filmAttempts == 0 && run.console.sets[1] == 0 && run.console.sets[2] == 0 && !run.sharpScene,
-                  "docked from the start: nothing for the cutscene but the CPU");
+            Check(run.filmAttempts == 0 && run.console.sets[1] == 0 && run.console.sets[2] == 0 && run.sharpScene,
+                  "docked from the start: nothing for the cutscene but the CPU, and the scene its pace");
+            run.cutscene = false;
+            clock.To(91.0);
+            Check(!run.sharpScene && run.console.FilmOwn(), "docked: the cutscene over, play's pace again");
         }
         // The HOME menu in front: the world stops; given back, the game is not in front.
         {

@@ -29,6 +29,7 @@
 #include "../../stutters.h"
 #include "../../words_hash.h"
 #include "../../shadow_resolution.h"
+#include "../../scene_pace.h"
 
 #include <atomic>
 #include <chrono>
@@ -703,6 +704,12 @@ namespace vk::renderer::detail
         uint32_t currentWidth = 0, currentHeight = 0, currentSamples = 1;
         uint32_t currentScale = 1;
         float currentShare = 1.0f;
+        // MW2_SCENE_TEXTURE_LOD (renderer_draw.cpp): what the open pass's
+        // pixel shaders add to each texture's LOD bias, in 32nds of a level;
+        // 0 but in a scene surface drawn smaller. The key's share of the way
+        // from the drawn part's own mip to the whole scene's, 0 to 1.
+        int32_t sceneLodBias = 0;
+        float sceneLodShare = 0.0f;
 
         // MW2_SCENE_DYNAMIC (renderer_scene.cpp): the scene drawn in a part
         // of its surfaces while the graphics chip is late with a frame.
@@ -724,14 +731,32 @@ namespace vk::renderer::detail
             uint32_t width = 0, height = 0; // the title's scene
             // What this frame's scene is drawn as, and the step it is of.
             uint32_t drawnWidth = 0, drawnHeight = 0, level = 0;
-            // The window being measured: the chip's busy time and the
-            // renderer's own time (renderer_scene.cpp's OwnSoFar) at its
-            // start, its frames so far, the frames still to pass before one
-            // starts, and how many windows in a row had room for the step
-            // above; the renderer's own time a frame over the last windows.
-            uint64_t busyAt = 0, ownAt = 0;
+            // The window being measured: the chip's busy time, the renderer's
+            // own time (renderer_scene.cpp's OwnSoFar), its waits for the chip
+            // and the wall's clock at its start, its frames so far, the frames
+            // still to pass before one starts, and how many windows in a row
+            // had room for the step above; the renderer's own time a frame
+            // over the last windows.
+            uint64_t busyAt = 0, ownAt = 0, waitAt = 0;
+            std::chrono::steady_clock::time_point windowAt{};
             uint32_t frames = 0, settle = 0, calm = 0;
             double ownNs = 0;
+            // The frames' pace over the last windows of play (scene_pace.h);
+            // the windows measured so far, the one the last step up came at
+            // (0: none waiting to be seen to hold), and how many step ups in
+            // a row did not hold.
+            scene_pace::Pace pace;
+            uint32_t windows = 0, upAt = 0, upFails = 0;
+            // The share of the chip's time taken to grow with the pixels when
+            // the step above is judged, and the share of what a frame is given
+            // the step above has to fit in (StartScene; diagnostics builds
+            // take MW2_SCENE_PIXELS and MW2_SCENE_ROOM, in percent).
+            double pixels = 0.5, room = 0.82;
+            // The chip has room for the part's sharpening (MW2_SCENE_SHARPEN,
+            // renderer_postscene.cpp): on from a window whose frames it took
+            // under nine tenths of their period and held none of up, off from
+            // one it held up (scene_pace::ChipHeld).
+            bool sharpenRoom = false;
             uint64_t framesAt[kLevels]{};
             // The sharper cutscene (loadboost::SharpScene): on now; the step
             // the scene had when it began, which it goes back to at its end;

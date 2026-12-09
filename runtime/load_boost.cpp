@@ -251,8 +251,9 @@ void loadboost::Poll()
         g_filmGpu = false;
         FilmGiveBack(decision.filmEnded, decision.filmHeldMs);
     }
-    // The scene grows only with the graphics chip itself raised.
-    g_sharp.store(g_filmGpu && g_machine->SharpNow(), std::memory_order_relaxed);
+    // The scene grows in the hand only with the graphics chip itself raised,
+    // docked for any in-engine cutscene (Machine::SharpScene).
+    g_sharp.store(g_machine->SharpScene(g_filmGpu, signals.handheld), std::memory_order_relaxed);
 }
 
 bool loadboost::Raised() { return g_raised.load(std::memory_order_relaxed); }

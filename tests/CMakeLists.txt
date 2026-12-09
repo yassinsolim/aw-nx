@@ -345,6 +345,18 @@ add_executable(post-scene-test
 target_include_directories(post-scene-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME post-scene COMMAND post-scene-test)
 
+# ---- what a frame of play gives the chip on the Switch -------------------------
+# MW2_SCENE_DYNAMIC's pace (runtime/scene_pace.h): a window the chip held
+# nothing up of gives the chip its own period, one it held is its period less
+# the renderer's wait for it; the median of five windows, between the
+# display's period and a twentieth of a second; and the chip's time at another
+# share of the scene by the share measured to be its pixels. The console's
+# windows of December 2026 are fed to it. The stepper itself is a console's.
+add_executable(scene-pace-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/scene_pace_test.cpp")
+target_include_directories(scene-pace-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME scene-pace COMMAND scene-pace-test)
+
 # ---- a vertex shader made for the pixel shader it is drawn with ----------------
 # MW2_LEAN_VS's modules (shader::form, runtime/gpu/vulkan/shader_translator.h):
 # the form that names every part is the module that fits everything, word for

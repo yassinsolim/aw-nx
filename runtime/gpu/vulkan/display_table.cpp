@@ -80,7 +80,11 @@ namespace
 
     // c = imageLoad(frame, id.xy); each channel indexes the table; store back.
     // `fromSource`: c is the texel of a third image at id.xy instead, the
-    // frame as the title left it, and `frame` is only written.
+    // frame as the title left it, and `frame` is only written; the table is
+    // read as a sampled image, through the texture cache, where a storage
+    // image's three reads a pixel went past it (on the Switch's GM20B the
+    // copy took 1.5 ms of the chip a frame at Induction's street and 2.2 at
+    // Atlas's funeral).
     std::vector<uint32_t> BuildShader(bool fromSource)
     {
         spirv::Module m;
@@ -96,27 +100,29 @@ namespace
 
         Id imageType = m.StorageImage(f32, 1, kImageFormatRgba8);   // Dim 1 = 2D
         Id imagePointer = m.Pointer(StorageClass::UniformConstant, imageType);
+        // Only where it is read: the in-place shader stays word for word what it was.
+        const Id sampledType = fromSource ? m.Image(f32, 1) : 0;
+        const Id tableType = fromSource ? sampledType : imageType;
 
         Id frame = m.Allocate();
         Id table = m.Allocate();
         for (auto [variable, binding] : { std::pair<Id, uint32_t>{ frame, 0 },
                                           std::pair<Id, uint32_t>{ table, 1 } })
         {
+            const Id pointer = variable == table ? m.Pointer(StorageClass::UniformConstant, tableType) : imagePointer;
             spirv::Module::Emit(m.Declarations(), Op::Variable,
-                                { imagePointer, variable, uint32_t(StorageClass::UniformConstant) });
+                                { pointer, variable, uint32_t(StorageClass::UniformConstant) });
             spirv::Module::Emit(m.Decorations(), Op::Decorate,
                                 { variable, uint32_t(Decoration::DescriptorSet), 0 });
             spirv::Module::Emit(m.Decorations(), Op::Decorate,
                                 { variable, uint32_t(Decoration::Binding), binding });
         }
-        // Only where it is read: the in-place shader stays word for word what it was.
         Id source = 0;
-        const Id sourceType = fromSource ? m.Image(f32, 1) : 0;
         if (fromSource)
         {
             source = m.Allocate();
             spirv::Module::Emit(m.Declarations(), Op::Variable,
-                                { m.Pointer(StorageClass::UniformConstant, sourceType), source,
+                                { m.Pointer(StorageClass::UniformConstant, sampledType), source,
                                   uint32_t(StorageClass::UniformConstant) });
             spirv::Module::Emit(m.Decorations(), Op::Decorate,
                                 { source, uint32_t(Decoration::DescriptorSet), 0 });
@@ -161,10 +167,10 @@ namespace
                      { emit(Op::Bitcast, i32, { x }), emit(Op::Bitcast, i32, { y }) });
 
         Id frameImage = emit(Op::Load, imageType, { frame });
-        Id tableImage = emit(Op::Load, imageType, { table });
+        Id tableImage = emit(Op::Load, tableType, { table });
         constexpr uint32_t kLod = 2;   // the image operand that follows is a level
         Id colour = fromSource
-            ? emit(Op::ImageFetch, f4, { emit(Op::Load, sourceType, { source }), at, kLod, m.ConstantS(0) })
+            ? emit(Op::ImageFetch, f4, { emit(Op::Load, sampledType, { source }), at, kLod, m.ConstantS(0) })
             : emit(Op::ImageRead, f4, { frameImage, at });
 
         // Round rather than truncate: the value came from an eight-bit image, so
@@ -179,8 +185,9 @@ namespace
             Id index = emit(Op::ConvertFToS, i32,
                             { emit(Op::FAdd, f32,
                                    { emit(Op::FMul, f32, { value, scale }), half }) });
-            Id texel = emit(Op::ImageRead, f4, { tableImage,
-                            emit(Op::CompositeConstruct, i2, { index, zero }) });
+            Id entry = emit(Op::CompositeConstruct, i2, { index, zero });
+            Id texel = fromSource ? emit(Op::ImageFetch, f4, { tableImage, entry, kLod, zero })
+                                  : emit(Op::ImageRead, f4, { tableImage, entry });
             components[c] = emit(Op::CompositeExtract, f32, { texel, c });
         }
         components[3] = emit(Op::CompositeExtract, f32, { colour, 3 });
@@ -206,7 +213,8 @@ namespace
         info.arrayLayers = 1;
         info.samples = VK_SAMPLE_COUNT_1_BIT;
         info.tiling = VK_IMAGE_TILING_OPTIMAL;
-        info.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        // STORAGE for the table in place (Apply), SAMPLED for the copy through it (Copy).
+        info.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vkCreateImage(g.device, &info, nullptr, &g.table) != VK_SUCCESS) return false;
 
@@ -288,9 +296,10 @@ bool vk::display::Initialise()
     if (r != VK_SUCCESS) { LOGW("display: no colour table pipeline"); g.failed = true; return false; }
 
     // A set a presented image for the table in place and one for the copy
-    // through it (Copy), which reads the frame's own image as well.
+    // through it (Copy), which reads the table and the frame's own image as
+    // sampled images.
     const VkDescriptorPoolSize sizes[2]{ { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 32 },
-                                         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 8 } };
+                                         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 16 } };
     VkDescriptorPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     poolInfo.maxSets = 16;
     poolInfo.poolSizeCount = 2;
@@ -415,7 +424,7 @@ namespace
         for (uint32_t i = 0; i < 3; i++)
         {
             bindings[i].binding = i;
-            bindings[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            bindings[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
             bindings[i].descriptorCount = 1;
             bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         }
@@ -533,7 +542,7 @@ bool vk::display::Copy(void* frameViewHandle, void* imageHandle, uint32_t width,
         writes[i].dstSet = g.copySets[slot];
         writes[i].dstBinding = i;
         writes[i].descriptorCount = 1;
-        writes[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        writes[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
         writes[i].pImageInfo = &images[i];
     }
     if (fresh) vkUpdateDescriptorSets(g.device, 3, writes, 0, nullptr);

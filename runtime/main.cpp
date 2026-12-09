@@ -29,6 +29,7 @@
 #include "report.h"
 #include "settings.h"
 #include "load_boost.h"
+#include "signin.h"
 #if MW2_SPLIT_GAME
 #include "android/game_library.h"
 #endif
@@ -377,6 +378,13 @@ int mw2::Run(int argc, char** argv)
     }
     kernel::Initialise(launch.gameRoot, launch.xexHeader);
     launch.xexHeader.clear();
+    // The profile book (saves/profiles.txt) is read now, before any thread of
+    // the title's exists, so its first read -- an SD read under the sign-in's
+    // lock -- no longer falls on the XAM notification thread while XAudio2's
+    // thread asks for that lock as the sound starts. The one audout underrun
+    // as the sound starts was not that alone: on the console it still came in
+    // four launches of six with this, four of four without (December 2026).
+    signin::First();
 #ifdef MW2_SWITCH
     // The disc's files are in the folder's game/; the achievements are kept
     // beside it, where PortZone looks for a port's (sdmc:/aw-nx/achievements).

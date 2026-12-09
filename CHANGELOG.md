@@ -156,6 +156,35 @@ have it there, or put `MW2_PERFORMANCE=1` in `sdmc:/aw-nx/.env` yourself.
   36.4 frames a second. At the console's own clocks, where the graphics chip
   holds the frames back, nothing changes: Atlas's funeral (48 frames a
   second), the street and Induction's opening drew as before.
+- **A larger picture in the street at the same speed.** At the console's own
+  clocks the 3D scene is drawn smaller when the graphics chip runs late, and
+  its size was chosen for how long the game's renderer took a frame, not for
+  how often frames really came. At Induction's street, where a frame comes
+  about every 30 ms because the game's own threads are busy and the chip
+  needs about 23 of them, the scene stayed at 58% of its width. Now the size
+  follows the real pace: in the same view it was drawn at 64 to 84% of its
+  width for half of the play (a quarter of it at 76%), and the game ran at
+  35.6 frames a second against 35.1 to 35.4 before. Where the chip itself
+  holds the frames back, as at Atlas's funeral in the hand (48 frames a
+  second), nothing changes. With the dock's clocks (set in the hand) the
+  street was drawn at its whole size for all of the play, at 36 frames a
+  second.
+- **A crisper picture where the chip has time to spare.** While the 3D scene
+  is drawn smaller it is now sharpened before it is stretched to the
+  screen, only where the graphics chip has time left over, so it costs no
+  frames: walls and the ground look crisper in Induction's street (35.8
+  frames a second against 35.6 without). Where the chip is the limit, as at
+  Atlas's funeral, it stays off; sharpened there anyway it cost 3.5%. The
+  interface is never sharpened. `MW2_SCENE_SHARPEN=0` in `sdmc:/aw-nx/.env`
+  turns it off (40 is the default, up to 100 for more).
+- **A little faster where the graphics chip is the limit.** The game's own
+  colour correction, applied to every frame on its way to the screen, now
+  takes 1.3 ms of the chip instead of 2.2 at Atlas's funeral: play there ran
+  at 48.7 frames a second against 48.1, with the same picture.
+- **Cutscenes on a television get the same time as in the hand.** Docked,
+  a cutscene the game draws itself now has a thirtieth of a second a frame
+  for its picture, as it has in the hand, so it can be drawn larger at the
+  dock's own clocks. Not tried in a dock yet.
 - **Anisotropic filtering works in Advanced Warfare.** `MW2_ANISOTROPY=16`
   (2, 4 or 8 too) in `sdmc:/aw-nx/.env`, the PC launcher's ANISOTROPY, did
   nothing in this game: it was set where Modern Warfare 2 and 3 make the
@@ -167,6 +196,60 @@ have it there, or put `MW2_PERFORMANCE=1` in `sdmc:/aw-nx/.env` yourself.
   (two matches with bots, one each). Without the line nothing changes.
 
 The entries below are the detail behind these, newest first.
+
+- **The scene's size follows the frames' own pace on the Switch (December
+  2026).** `MW2_SCENE_DYNAMIC` gave a frame of play the display's period, or
+  the renderer's own thread's time where that was longer (NxDockMP: docked,
+  the street's chip took 18.9 ms of a 25 ms frame and the scene stayed at
+  58%). `runtime/scene_pace.h` gives it the frames' own period, the median of
+  the last five windows: the period from frame to frame where the chip held
+  none of them up, or that period less the renderer's wait for the chip
+  where it did (a wait over a thirtieth of the period, or the chip at work
+  nineteen twentieths of it), at least the display's period and at most
+  50 ms. The step above is judged with 30% of a frame's chip time growing
+  with the pixels, from the console with the scene at 58% and 100% in turn
+  (`MW2_SCENE_SHARE=58,240`): 22.6 and 30.1 ms at the street's garage mouth
+  (17%), 20.8 and 36.0 ms in Atlas's play after the funeral (37%); the step
+  is taken where it fits in 85% of what a frame is given, and one that comes
+  down again within twelve windows doubles the calm the next waits for, up
+  to sixteen times (`renderer_scene.cpp`; `MW2_SCENE_PIXELS`,
+  `MW2_SCENE_ROOM` try others in a diagnostics build, which also logs each
+  step with its window). `tests/scene_pace_test.cpp` feeds the console's
+  windows to the rule. On the console in the hand at its own clocks: the
+  street's garage mouth at 58% for 50% of 144 s of play, 64% 11%, 70% 7%,
+  76% 26%, 84% 6%, 35.6 frames a second in play (one launch, `p4_s1`);
+  Atlas's play at 58% throughout, 48.1 frames a second, as before.
+
+  Docked, an in-engine cutscene that counts for the load boost is a sharper
+  cutscene without any clock raised (`loadboost::SharpScene`): a frame is
+  given two refreshes at the dock's own clocks (`tests/load_boost_test.cpp`,
+  `ASharperCutsceneDockedAndAway`).
+
+  The copy through the display's colour table (`MW2_CHIP_CUTS=table`) reads
+  the table as a sampled image, through the texture cache, where its three
+  reads a pixel went to a storage image (`display_table.cpp`): at Atlas's
+  funeral 1.33 ms of the chip a frame against 2.19, Atlas's play 48.7 frames
+  a second against 48.1, the picture the same. Tried and left out: the same
+  copy as a compute pass with the table in the group's shared memory took
+  6.54 ms a frame at the street against 1.50 (NVK on the GM20B).
+
+  The scene's part is sharpened before its stretch (`MW2_SCENE_SHARPEN`, 40
+  in the Switch's campaign; `shaders/scene_sharpen.comp`, a clamped unsharp
+  mask, a compute pass so the renderer's bound descriptor sets stay as they
+  are: a graphics pass of its own lost the interface's textures on the PC)
+  only where the chip has room (`State::Scene::sharpenRoom`, from the
+  scene's windows): 0.45 ms a frame at 594x348; the street 35.8 frames a
+  second with it against 35.6; Atlas's play, chip-bound, went without it in
+  7,315 of 8,911 stretches. `MW2_SCENE_TEXTURE_LOD=<percent>` samples the
+  scene's textures nearer the whole scene's mip while it is drawn smaller
+  (off by default: 0.12 ms at 50, 0.25 at 100).
+
+  The profile book (`profiles.txt`) is read at start-up before the title's
+  threads (`main.cpp`, NxDockMP's finding: its first read held the sign-in's
+  lock while XAudio2's thread asked for it). The audout underrun as the
+  sound starts still came in four launches of six in the hand, 105 to 121 ms
+  after audout opened, against four of four and 163 to 306 ms before: not
+  fixed. It comes about 20 s before the first film plays.
 
 - **A film's close no longer holds up the sound (December 2026).**
   `kernel::CloseHandle` (`runtime/kernel/objects.cpp`) let the closed object
