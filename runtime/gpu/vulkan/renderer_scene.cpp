@@ -32,10 +32,11 @@
 // On the Switch a frame of play is given what the renderer's own thread takes
 // a frame instead, where that is longer than the display's period (up to a
 // cutscene's pace): a frame that waits for the thread anyway leaves the chip
-// that time, and the scene is drawn larger in it at no frame's cost. At
-// Nintendo's highest clocks, or in performance mode, Induction's street took
-// 16.3 ms of the chip and 29.6 of the thread a frame, and the scene stayed at
-// 58% of its width for a period of 16.7 ms it never kept (30 frames a second).
+// that time, and the scene is drawn larger in it at no frame's cost. In
+// performance mode (the processor at the console's own 1020 MHz), Induction's
+// street took 16.3 ms of the chip and 29.6 of the thread a frame, and the
+// scene stayed at 58% of its width for a period of 16.7 ms it never kept (30
+// frames a second).
 #include "renderer_state.h"
 #include "gpu_time.h"
 #include "../../adaptive.h"
