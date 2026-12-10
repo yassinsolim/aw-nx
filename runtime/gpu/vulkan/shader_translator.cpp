@@ -1813,36 +1813,25 @@ namespace
                                             : double((uint64_t(1) << width) - 1);
             return m_module.ConstantF(float(1.0 / maximum));
         };
-        // SPIR-V has no arithmetic right shift guaranteed on an unsigned type, so a
-        // signed field is extracted unsigned and folded down by 2^width when its top
-        // bit is set -- which is what sign extension is.
+        // Extract signed fields with sign extension, rather than masking,
+        // testing the sign and selecting a subtraction for every component.
         auto unpack = [&](Id word, uint32_t offset, uint32_t width) {
-            Id shifted = offset ? Emit(Op::ShiftRightLogical, m_uint,
-                                       { word, m_module.ConstantU(offset) })
-                                : word;
-            Id field = width == 32
-                     ? shifted
-                     : Emit(Op::BitwiseAnd, m_uint,
-                            { shifted, m_module.ConstantU((1u << width) - 1u) });
-
             Id value;
             if (isSigned)
             {
-                Id asInt = Emit(Op::Bitcast, m_int, { field });
-                if (width < 32)
-                {
-                    Id signBit = Emit(Op::BitwiseAnd, m_uint,
-                                      { field, m_module.ConstantU(1u << (width - 1)) });
-                    Id negative = Emit(Op::INotEqual, m_module.Bool(),
-                                       { signBit, m_module.ConstantU(0) });
-                    Id folded = Emit(Op::ISub, m_int,
-                                     { asInt, m_module.ConstantS(int32_t(1u << width)) });
-                    asInt = Emit(Op::Select, m_int, { negative, folded, asInt });
-                }
-                value = Emit(Op::ConvertSToF, m_float, { asInt });
+                value = width == 32
+                      ? Emit(Op::ConvertSToF, m_float, { Emit(Op::Bitcast, m_int, { word }) })
+                      : SignedField(word, offset, width);
             }
             else
             {
+                Id shifted = offset ? Emit(Op::ShiftRightLogical, m_uint,
+                                           { word, m_module.ConstantU(offset) })
+                                    : word;
+                Id field = width == 32
+                         ? shifted
+                         : Emit(Op::BitwiseAnd, m_uint,
+                                { shifted, m_module.ConstantU((1u << width) - 1u) });
                 value = Emit(Op::ConvertUToF, m_float, { field });
             }
             if (!isInteger) value = Emit(Op::FMul, m_float, { value, scaleOf(width) });

@@ -375,6 +375,15 @@ target_compile_definitions(shader-forms-test PRIVATE
     VIEW_CULL_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/data/view_cull.vectors")
 add_test(NAME shader-forms COMMAND shader-forms-test)
 
+# The signed fields of packed vertex formats are extracted directly, with
+# the same exact conversion and normalisation for every field value.
+add_executable(shader-vertex-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/shader_vertex_test.cpp"
+    "${MW2_RUNTIME}/gpu/vulkan/shader_translator.cpp"
+    "${MW2_RUNTIME}/gpu/vulkan/spirv.cpp")
+target_include_directories(shader-vertex-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME shader-vertex COMMAND shader-vertex-test)
+
 # ---- the order the shader workers and the optimiser take their jobs in -------
 # runtime/gpu/vulkan/job_order.h: a shader a draw waits for, newest first, then
 # a vertex shader's form (MW2_LEAN_VS), then the load's; a fast link's
@@ -414,5 +423,6 @@ if(WIN32)
     target_link_options(log-queue-test PRIVATE -static)
     target_link_options(view-cull-test PRIVATE -static)
     target_link_options(shader-forms-test PRIVATE -static)
+    target_link_options(shader-vertex-test PRIVATE -static)
     target_link_options(job-order-test PRIVATE -static)
 endif()

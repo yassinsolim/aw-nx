@@ -656,6 +656,15 @@ otherwise):
 Format 0 is undefined; a fetch naming it or any other unlisted format fails
 translation.
 
+A signed packed field is one signed bit-field extract (`OpBitFieldSExtract`)
+and a conversion; the module used to mask the field, test its sign bit and
+select a subtraction of 2^width for each component. The values are the same
+for every field value of every width (`tests/shader_vertex_test.cpp`), the
+vertex shaders of the title's rigid and skinned meshes (signed 16-bit
+positions, 2_10_10_10 normals) are a few instructions shorter, and the
+modules are another build's to the shader cache: the first start after the
+change makes them again.
+
 ### Texture fetch
 
 `tfetch` names a slot; everything about the texture comes from the fetch

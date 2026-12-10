@@ -5,6 +5,37 @@ port's changes, which this fork shares its runtime with, are in
 [docs/CHANGELOG-android.md](docs/CHANGELOG-android.md) and in
 [aw-recomp](https://github.com/yassinsolim/aw-recomp/blob/main/CHANGELOG.md).
 
+## Unreleased
+
+Faster play at the console's own clocks in the campaign: Induction's street
+from 21.7 to 23.6 frames a second at the same load (the scene's whole size),
+the same picture.
+
+- **The game's script interpreter runs about five times faster.** The
+  bytecode interpreter of the game's scripts (what moves the squad, the
+  enemies and the objectives) was 38% of the Server thread's time in the
+  street, and a compiler fault made it slow: the function is one loop of
+  14,000 instructions whose every opcode jumps back to one place, and the
+  compiler moved all of the guest's registers from one stack slot to another
+  at each jump, 300 of the 330 instructions run before every bytecode. A
+  compile-time hint at the two places it comes back to (`switch/tune_ppc.sh`,
+  run by `switch/build.sh` and `switch/recomp.sh`) takes the function to
+  11,000 instructions with 29 slot moves, the arithmetic of every opcode
+  unchanged. On the console its share of the Server thread went from 23%
+  to 4% (sampling, `MW2_PROFILE`), which leaves the processor to the rest of
+  the game (every core is at 99% in the street). Needs the campaign's
+  recompiled code built again (`switch/build_ppc.sh` compiles one of its
+  files).
+- **Signed vertex fields cost fewer instructions on the chip.** A model's
+  signed 16-bit positions and 2_10_10_10 normals were taken apart with a
+  mask, a sign test and a select for every component; one signed bit-field
+  extract does the same for every value (`tests/shader_vertex_test.cpp`
+  checks all of them). The graphics chip's time a frame at the street went
+  from 28.8 to 25.2 ms and at Atlas's funeral from 19.3 to 18.3, with the
+  same picture. The first start after the update makes the changed shaders
+  again, about ten seconds longer, and the pipelines of the first minutes of
+  play are made as they were on a first visit.
+
 ## 0.3.2
 
 The sound of the loading films and of the campaign's cutscenes no longer

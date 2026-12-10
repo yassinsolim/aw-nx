@@ -34,6 +34,8 @@ if [ ! -f "$NVK_SDK/lib/libvulkan.a" ] || { [ "$FORCE" = 1 ] && [ -d "$MESA_DIR/
     MESA_DIR="$MESA_DIR" JOBS="$JOBS" bash "$ROOT/switch/build_mesa.sh"
     NVK_SDK="$MESA_DIR/mesa-unified-install/opt/devkitpro/portlibs/switch"
 fi
+# Compile-time hints for the campaign's hot functions (the tree made before this step existed gets them too).
+bash "$ROOT/switch/tune_ppc.sh" "$PPC_DIR"
 TITLE="$TITLE" JOBS="$JOBS" bash "$ROOT/switch/build_ppc.sh"
 
 BUILD="$ROOT/out/switch-$TITLE"

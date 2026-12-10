@@ -104,6 +104,7 @@ for t in $TITLES; do
     rm -rf "$PPC" && mkdir "$PPC"
     (cd config && "$XENON_EXE" "$TOML" ../XenonRecomp/XenonUtils/ppc_context.h) > "$LOGS/${t}_recomp.log" 2>&1
     bash switch/mark_stores.sh "$PPC"
+    bash switch/tune_ppc.sh "$PPC"
     files=$(find "$PPC" -maxdepth 1 -type f | wc -l)
     tables=$(grep -cF '[[switch]]' "config/$TABLES" || true)
     bad=$(grep -cE 'Unrecognized instruction|trying to jump outside function' "$LOGS/${t}_recomp.log" || true)
