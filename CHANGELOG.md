@@ -8,8 +8,8 @@ port's changes, which this fork shares its runtime with, are in
 ## Unreleased
 
 Faster play at the console's own clocks in the campaign: Induction's street
-from 21.7 to 23.6 frames a second at the same load (the scene's whole size),
-the same picture.
+about one to three frames a second faster (it varies between runs; Performance
+mode 37 to 40), the same picture.
 
 - **The game's script interpreter runs about five times faster.** The
   bytecode interpreter of the game's scripts (what moves the squad, the
