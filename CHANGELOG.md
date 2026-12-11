@@ -5,7 +5,7 @@ port's changes, which this fork shares its runtime with, are in
 [docs/CHANGELOG-android.md](docs/CHANGELOG-android.md) and in
 [aw-recomp](https://github.com/yassinsolim/aw-recomp/blob/main/CHANGELOG.md).
 
-## Unreleased
+## 0.3.3
 
 Faster play at the console's own clocks in the campaign: Induction's street
 about one to three frames a second faster (it varies between runs; Performance
