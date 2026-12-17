@@ -541,6 +541,48 @@ void vk::renderer::detail::MakeGatheredDraws()
 
 const vk::renderer::detail::GatheredCounts& vk::renderer::detail::Gathered() { return gathering.counts; }
 
+int vk::renderer::detail::DrawSkipMode()
+{
+    static const int mode = [] {
+        const char* text = env::Text("MW2_DRAW_SKIP");
+        if (!text) return 0;
+        if (std::strcmp(text, "check") == 0) return 2;
+        return env::Flag("MW2_DRAW_SKIP") ? 1 : 0;
+    }();
+    return mode;
+}
+
+void vk::renderer::detail::SayDrawSkip()
+{
+    const int mode = DrawSkipMode();
+    if (!mode) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (g.skipReport == std::chrono::steady_clock::time_point{}) g.skipReport = now;
+    if (now - g.skipReport < std::chrono::seconds(1)) return;
+    g.skipReport = now;
+    const uint64_t cur[7] = { g.skipDraws, g.skipTexturesReused, g.skipTexturesChecked, g.skipBlocksReused,
+                              g.skipBlocksChecked, g.skipMismatches, g.skipUnverified };
+    LOGI("renderer: MW2_DRAW_SKIP=%s: last second %llu draws, %llu reused their texture words (%llu checked), %llu"
+         " their fetch block (%llu checked); mismatches %llu, unverified %llu (totals)",
+         mode == 2 ? "check" : "1", (unsigned long long)(cur[0] - g.skipLast[0]),
+         (unsigned long long)(cur[1] - g.skipLast[1]), (unsigned long long)(cur[2] - g.skipLast[2]),
+         (unsigned long long)(cur[3] - g.skipLast[3]), (unsigned long long)(cur[4] - g.skipLast[4]),
+         (unsigned long long)cur[5], (unsigned long long)cur[6]);
+    std::memcpy(g.skipLast, cur, sizeof cur);
+}
+
+void vk::renderer::detail::ReportDrawSkip()
+{
+    const int mode = DrawSkipMode();
+    if (!mode) return;
+    LOGI("renderer: MW2_DRAW_SKIP=%s: %llu draws, %llu reused their texture words (%llu checked), %llu their"
+         " fetch block (%llu checked); mismatches %llu, unverified %llu",
+         mode == 2 ? "check" : "1", (unsigned long long)g.skipDraws, (unsigned long long)g.skipTexturesReused,
+         (unsigned long long)g.skipTexturesChecked, (unsigned long long)g.skipBlocksReused,
+         (unsigned long long)g.skipBlocksChecked, (unsigned long long)g.skipMismatches,
+         (unsigned long long)g.skipUnverified);
+}
+
 using namespace vk::renderer::detail;
 
 namespace vk::renderer::detail
@@ -1198,7 +1240,51 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
     std::memset(values, 0, recordWords * 4);
     uint32_t scaledSlots[2]{};
     gpu::detail::SetCurrentDrawStage("Draw_TexturesFor");
-    TexturesFor(r, vertex->translation, pixel->translation, values, scaledSlots);
+    // MW2_DRAW_SKIP: the draw before had the same shaders and fetch dwords, in
+    // the same moment of the texture cache (texture_answer.h, SameDraw): its
+    // texture words are this draw's.
+    const int skipMode = g.drawRecord || diag::kOn ? 0 : DrawSkipMode();
+    if (skipMode)
+    {
+        static_assert(bindings::kRecordMostWords <= answer::kDrawWords);
+        g.skipDraws++;
+        const uint32_t slots = vertexTextures | pixelTextures;
+        uint32_t regs[answer::kDrawFetchSlots * 6];
+        for (uint32_t bits = slots; bits; bits &= bits - 1)
+        {
+            const uint32_t at = uint32_t(std::countr_zero(bits)) * 6;
+            for (uint32_t i = 0; i < 6; i++) regs[at + i] = r[gpu::kConstantBaseFetch + at + i];
+        }
+        const uint32_t variant[4] = { pixelTexels, uint32_t(g.sceneLodBias), g.scale, g.shadowScale };
+        const answer::Moment moment{ vk::textures::Epoch(), g.resolveEpoch, vk::textures::Segment() };
+        const uint32_t first = bindings::kRecordTextures, count = recordWords - bindings::kRecordTextures;
+        const bool same = answer::SameDraw(g.drawAnswer, &vertex->translation, &pixel->translation, slots, variant,
+                                           moment, first, count, regs);
+        if (same && skipMode == 1)
+        {
+            std::memcpy(values + first, g.drawAnswer.words, count * 4);
+            scaledSlots[0] = g.drawAnswer.scaled[0];
+            scaledSlots[1] = g.drawAnswer.scaled[1];
+            g.skipTexturesReused++;
+        }
+        else
+        {
+            TexturesFor(r, vertex->translation, pixel->translation, values, scaledSlots);
+            if (same)
+            {
+                g.skipTexturesChecked++;
+                if (std::memcmp(values + first, g.drawAnswer.words, count * 4) != 0 ||
+                    scaledSlots[0] != g.drawAnswer.scaled[0] || scaledSlots[1] != g.drawAnswer.scaled[1])
+                    g.skipMismatches++;
+                else
+                    g.skipTexturesReused++;
+            }
+            answer::RememberDraw(g.drawAnswer, &vertex->translation, &pixel->translation, slots, variant, moment,
+                                 first, count, regs, values, scaledSlots);
+        }
+    }
+    else
+        TexturesFor(r, vertex->translation, pixel->translation, values, scaledSlots);
 
     VkViewport viewport{};
     ViewportOf(r, scissor, viewport);

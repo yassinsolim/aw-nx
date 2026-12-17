@@ -1128,6 +1128,7 @@ void vk::renderer::Report()
     ReportPrimitives();
     ReportViewCull();
     ReportIndexCache();
+    ReportDrawSkip();
     ReportBalance();
     if constexpr (!diag::kOn) return;
     vk::capture::Report();

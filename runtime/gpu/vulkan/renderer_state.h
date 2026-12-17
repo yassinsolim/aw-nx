@@ -813,6 +813,32 @@ namespace vk::renderer::detail
         uint64_t textureSlotsKept = 0, textureSlotsLookedUp = 0;
         // Of those kept, the ones answered from an earlier segment's.
         uint64_t textureSlotsAcrossSegments = 0;
+
+        // MW2_DRAW_SKIP (renderer_draw.cpp, renderer_arena.cpp): what the draw
+        // before left that this one may reuse -- its texture words
+        // (texture_answer.h, DrawAnswer) and its fetch block with the vertex
+        // windows it points at. 0 off, 1 on, 2 "check": the full work is done
+        // and compared with what the reuse would have given.
+        vk::textures::answer::DrawAnswer drawAnswer{};
+        struct FetchWindow
+        {
+            uint32_t slot, physical, first, dwords, endian, at, kind;   // kind: 0 shadow, 1 kept, 2 copy, 3 alias
+            uint64_t stamp;
+        };
+        struct FetchMemo
+        {
+            bool valid = false, exact = false;
+            uint32_t at = 0, count = 0;
+            uint64_t range = 0;
+            uint32_t pairs[3]{}, subs[3]{}, texels[3]{};
+            uint32_t pairWords[96 * 2]{}, entry[96]{};
+            FetchWindow window[96]{};
+        };
+        FetchMemo fetchMemo, fetchBuild;
+        uint64_t skipTexturesReused = 0, skipTexturesChecked = 0, skipBlocksReused = 0, skipBlocksChecked = 0,
+                 skipMismatches = 0, skipUnverified = 0, skipDraws = 0;
+        uint64_t skipLast[7]{};
+        std::chrono::steady_clock::time_point skipReport{};
         // The title's clears of a depth target (ClearAliasedDepth): made, with
         // their bytes; not needed because no pass had been opened on the
         // target since its last clear; and not needed, with their bytes,
@@ -945,6 +971,12 @@ namespace vk::renderer::detail
     // The slot beginning a frame: its region emptied when it had filled.
     void BeginIndexCache();
     void ReportIndexCache();
+    // MW2_DRAW_SKIP: 0 off (the default), 1 reuse, 2 "check" (do it all and
+    // count the draws where the reuse would have been wrong). SayDrawSkip, at
+    // the start of a frame, says the counts once a second; ReportDrawSkip at the end.
+    int DrawSkipMode();
+    void SayDrawSkip();
+    void ReportDrawSkip();
     // MW2_PLAY_TURN: on or off, as an arm of a turn has it.
     void IndexCacheSet(bool on);
 
