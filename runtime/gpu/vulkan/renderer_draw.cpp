@@ -1243,7 +1243,7 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
     // MW2_DRAW_SKIP: the draw before had the same shaders and fetch dwords, in
     // the same moment of the texture cache (texture_answer.h, SameDraw): its
     // texture words are this draw's.
-    const int skipMode = g.drawRecord || diag::kOn ? 0 : DrawSkipMode();
+    const int skipMode = g.drawRecord ? 0 : DrawSkipMode();
     if (skipMode)
     {
         static_assert(bindings::kRecordMostWords <= answer::kDrawWords);
