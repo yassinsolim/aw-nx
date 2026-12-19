@@ -106,6 +106,55 @@ int main()
     moving.segment = next.segment;
     Check(answer::Judge(moving, kFetch, next, true) == Verdict::Keep, "the second draw of the segment only keeps");
 
+    // MW2_DRAW_SKIP: a whole draw's texture words kept for the draw after it.
+    {
+        static answer::DrawAnswer memo;
+        int vertexShader = 0, pixelShader = 0, otherShader = 0;
+        uint32_t regs[32 * 6] = {};
+        for (uint32_t i = 0; i < 6; i++) regs[2 * 6 + i] = kFetch[i];
+        for (uint32_t i = 0; i < 6; i++) regs[5 * 6 + i] = kFetch[i] + 1;
+        const uint32_t slots = (1u << 2) | (1u << 5);
+        const uint32_t variant[4] = { 1, 0, 2, 1 };
+        uint32_t words[40] = {};
+        for (uint32_t i = 0; i < 40; i++) words[i] = 100 + i;
+        const uint32_t scaled[2] = { 4, 0 };
+        const answer::Moment moment{ 10, 3, 5 };
+        Check(!answer::SameDraw(memo, &vertexShader, &pixelShader, slots, variant, moment, 20, 20, regs),
+              "nothing remembered: not the same draw");
+        answer::RememberDraw(memo, &vertexShader, &pixelShader, slots, variant, moment, 20, 20, regs, words - 0,
+                             scaled);
+        Check(memo.words[0] == words[20] && memo.words[19] == words[39], "the words are kept from `first`");
+        Check(answer::SameDraw(memo, &vertexShader, &pixelShader, slots, variant, moment, 20, 20, regs),
+              "the same shaders, dwords, moment: the same draw");
+        Check(!answer::SameDraw(memo, &otherShader, &pixelShader, slots, variant, moment, 20, 20, regs), "other vertex shader");
+        Check(!answer::SameDraw(memo, &vertexShader, &otherShader, slots, variant, moment, 20, 20, regs), "other pixel shader");
+        Check(!answer::SameDraw(memo, &vertexShader, &pixelShader, slots | 1u, variant, moment, 20, 20, regs), "other slots");
+        Check(!answer::SameDraw(memo, &vertexShader, &pixelShader, slots, variant, moment, 20, 24, regs), "other word count");
+        const uint32_t other[4] = { 1, 0, 2, 2 };
+        Check(!answer::SameDraw(memo, &vertexShader, &pixelShader, slots, other, moment, 20, 20, regs), "other shadow scale");
+        Check(!answer::SameDraw(memo, &vertexShader, &pixelShader, slots, variant, { 11, 3, 5 }, 20, 20, regs),
+              "the epoch moved: an upload, an eviction or memory written");
+        Check(!answer::SameDraw(memo, &vertexShader, &pixelShader, slots, variant, { 10, 4, 5 }, 20, 20, regs),
+              "a resolve");
+        Check(!answer::SameDraw(memo, &vertexShader, &pixelShader, slots, variant, { 10, 3, 6 }, 20, 20, regs),
+              "the segment moved: a pass or a frame");
+        regs[5 * 6 + 3] ^= 1;   // a sampler change is in the dwords
+        Check(!answer::SameDraw(memo, &vertexShader, &pixelShader, slots, variant, moment, 20, 20, regs),
+              "a dword of a slot it reads differs");
+        regs[5 * 6 + 3] ^= 1;
+        regs[7 * 6] = 99;       // a slot neither shader reads
+        Check(answer::SameDraw(memo, &vertexShader, &pixelShader, slots, variant, moment, 20, 20, regs),
+              "a slot neither shader reads does not matter");
+        memo.valid = false;
+        Check(!answer::SameDraw(memo, &vertexShader, &pixelShader, slots, variant, moment, 20, 20, regs), "invalidated");
+
+        // The vertex windows a fetch block was made for.
+        Check(answer::Covers(100, 50, 100, 150), "a window inside, to the end");
+        Check(answer::Covers(100, 50, 120, 130), "a window inside");
+        Check(!answer::Covers(100, 50, 99, 130), "starts before");
+        Check(!answer::Covers(100, 50, 120, 151), "ends after");
+    }
+
     std::printf("texture-answer: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }
