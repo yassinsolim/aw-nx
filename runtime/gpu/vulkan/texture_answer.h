@@ -61,4 +61,78 @@ namespace vk::textures::answer
         if (acrossSegments && !held.copyScale && held.id) return Verdict::KeepAndRebind;
         return Verdict::Lookup;
     }
+
+    // MW2_DRAW_SKIP: the whole of a draw's texture words, kept for the draw
+    // after it. Judge, slot by slot, would keep every answer of such a draw
+    // (same fetch dwords, same epochs, same segment), so what TexturesFor
+    // wrote for the first is what it would write for the second: the same
+    // two shaders, the same dwords in every slot either reads, the same
+    // moment, and the same few numbers the words are shaped by. A texture
+    // uploaded or let go, memory the watch reports written, a resolve (each
+    // of them moves the epoch or the resolve epoch), a segment's end and a
+    // new frame all change the moment; a sampler is in the fetch dwords.
+    constexpr uint32_t kDrawFetchSlots = 32;
+    constexpr uint32_t kDrawWords = 320;     // at least bindings::kRecordMostWords
+
+    struct DrawAnswer
+    {
+        bool valid;
+        const void* vertex;
+        const void* pixel;
+        uint32_t slots;           // the fetch slots either shader reads
+        uint32_t variant[4];      // what else shapes the words
+        Moment moment;
+        uint32_t first, count;    // the words kept: values[first, first + count)
+        uint32_t scaled[2];
+        uint32_t fetch[kDrawFetchSlots][6];
+        uint32_t words[kDrawWords];
+    };
+
+    // `regs` is the fetch window of the register file, six dwords a slot.
+    inline bool SameDraw(const DrawAnswer& held, const void* vertex, const void* pixel, uint32_t slots,
+                         const uint32_t (&variant)[4], const Moment& now, uint32_t first, uint32_t count,
+                         const uint32_t* regs)
+    {
+        if (!held.valid || held.vertex != vertex || held.pixel != pixel || held.slots != slots ||
+            held.first != first || held.count != count ||
+            std::memcmp(held.variant, variant, sizeof held.variant) != 0 ||
+            held.moment.epoch != now.epoch || held.moment.resolveEpoch != now.resolveEpoch ||
+            held.moment.segment != now.segment)
+            return false;
+        for (uint32_t bits = slots; bits; bits &= bits - 1)
+        {
+            const uint32_t slot = uint32_t(__builtin_ctz(bits));
+            if (std::memcmp(held.fetch[slot], regs + slot * 6, sizeof held.fetch[slot]) != 0) return false;
+        }
+        return true;
+    }
+
+    inline void RememberDraw(DrawAnswer& held, const void* vertex, const void* pixel, uint32_t slots,
+                             const uint32_t (&variant)[4], const Moment& now, uint32_t first, uint32_t count,
+                             const uint32_t* regs, const uint32_t* values, const uint32_t (&scaled)[2])
+    {
+        held.vertex = vertex;
+        held.pixel = pixel;
+        held.slots = slots;
+        std::memcpy(held.variant, variant, sizeof held.variant);
+        held.moment = now;
+        held.first = first;
+        held.count = count;
+        held.scaled[0] = scaled[0];
+        held.scaled[1] = scaled[1];
+        for (uint32_t bits = slots; bits; bits &= bits - 1)
+        {
+            const uint32_t slot = uint32_t(__builtin_ctz(bits));
+            std::memcpy(held.fetch[slot], regs + slot * 6, sizeof held.fetch[slot]);
+        }
+        std::memcpy(held.words, values + first, count * 4);
+        held.valid = true;
+    }
+
+    // Whether a vertex fetch block made for the windows held covers a draw
+    // whose window in the same buffer is [first, last) dwords.
+    inline bool Covers(uint32_t heldFirst, uint32_t heldDwords, uint32_t first, uint32_t last)
+    {
+        return first >= heldFirst && uint64_t(last) <= uint64_t(heldFirst) + heldDwords;
+    }
 }

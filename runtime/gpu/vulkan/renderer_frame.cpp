@@ -266,6 +266,7 @@ namespace vk::renderer::detail
         g.arenaUsed = 0;
         BeginKeptVertices();
         BeginIndexCache();
+        SayDrawSkip();
         g.indexStream = g.tableStream = {};
         g.drawTableOpen = false;
         g.pixelWindow.valid = false;
@@ -276,6 +277,7 @@ namespace vk::renderer::detail
         g.vertexWindowUsed = 0;
         g.frameCopies.clear();
         g.fetchBlock.valid = g.booleans.valid = g.loops.valid = false;
+        g.drawAnswer.valid = g.fetchMemo.valid = false;
         g.recording = true;
         return true;
     }
@@ -439,6 +441,7 @@ namespace vk::renderer::detail
 
     void EndPass()
     {
+        g.drawAnswer.valid = g.fetchMemo.valid = false;   // MW2_DRAW_SKIP: nothing carries over a pass
         CloseGuestQuery();
         if (g.currentColour || g.currentDepth)
             Record([](VkCommandBuffer command) { EndRecordedPass(command); });

@@ -727,6 +727,86 @@ namespace vk::renderer::detail
             return out;
         }
         Stopwatch vertices(g.vertexNanoseconds);
+
+        // MW2_DRAW_SKIP: a draw whose fetch dwords the last block was made for
+        // (the title rewrote them, so the stamp moved, but to the same values)
+        // and whose vertex windows lie inside the ones that block points at,
+        // with every copy it points at checked against the watch as the full
+        // path would, is given that block. Nothing is reused where a window
+        // was copied without a stamp to check it by.
+        const int skipMode = rectangles || g.drawRecord ? 0 : DrawSkipMode();
+        const auto memoFits = [&]() -> bool
+        {
+            const State::FetchMemo& m = g.fetchMemo;
+            if (!m.valid || !std::equal(subs, subs + 3, m.subs) || !std::equal(pairs, pairs + 3, m.pairs) ||
+                !std::equal(program.vertexFetchTexels, program.vertexFetchTexels + 3, m.texels) ||
+                (m.exact && m.range != VertexRange(lowestVertex, highestVertex)))
+                return false;
+            for (uint32_t i = 0; i < 3; i++)
+                for (uint32_t bits = pairs[i]; bits; bits &= bits - 1)
+                {
+                    const uint32_t pair = i * 32 + uint32_t(std::countr_zero(bits));
+                    const uint32_t* source = &r.values[gpu::kConstantBaseFetch + pair * 2];
+                    if (source[0] != m.pairWords[pair * 2] || source[1] != m.pairWords[pair * 2 + 1]) return false;
+                }
+            for (uint32_t k = 0; k < m.count; k++)
+            {
+                const State::FetchWindow& w = m.window[k];
+                const uint32_t declared = (r.values[gpu::kConstantBaseFetch + w.slot * 2 + 1] >> 2) & 0xFFFFFF;
+                const uint64_t from = uint64_t(lowestVertex) * program.vertexFetchStride[w.slot];
+                const uint64_t to = uint64_t(highestVertex) * program.vertexFetchStride[w.slot] +
+                                    program.vertexFetchTail[w.slot];
+                if (from >= declared) return false;
+                const uint32_t first = uint32_t(from);
+                const uint32_t last = uint32_t(std::min<uint64_t>(to, declared));
+                if (last <= first || !vk::textures::answer::Covers(w.first, w.dwords, first, last)) return false;
+                switch (w.kind)
+                {
+                case 0:
+                    if (!g.shadowBase || !gpu::watch::Serve(w.physical + w.first * 4, w.dwords * 4,
+                                                            g.submissionSerial + 1, CompletedSerial, g.frames))
+                        return false;
+                    break;
+                case 1:
+                    if (!KeepingVertices() ||
+                        KeptWindow(w.physical + w.first * 4, w.dwords * 4, w.endian) != w.at + w.first * 4)
+                        return false;
+                    break;
+                case 2:
+                    if (!gpu::watch::Unwritten(w.physical + w.first * 4, w.dwords * 4, w.stamp)) return false;
+                    break;
+                default: break;     // inside a window of another slot of the block, which that one checks
+                }
+            }
+            return true;
+        };
+        const bool fits = skipMode && memoFits();
+        const bool takeMemo = fits && skipMode == 1;
+        const bool building = skipMode && !takeMemo;
+        bool buildOk = building, buildExact = false;
+        g.fetchBuild.count = 0;
+        const auto note = [&](uint32_t slot, uint32_t kind, uint32_t physical, uint32_t first, uint32_t dwords,
+                              uint32_t endian, uint32_t base, uint64_t stamp)
+        {
+            if (!building) return;
+            if (g.fetchBuild.count >= 96) { buildOk = false; return; }
+            g.fetchBuild.window[g.fetchBuild.count++] = { slot, physical, first, dwords, endian, base, kind, stamp };
+        };
+        uint32_t written = 0;
+        if (takeMemo)
+        {
+            g.skipBlocksReused++;
+            g.arenaReused[kArenaConstants] += 96 * 16;
+            out.fetch = g.fetchMemo.at;
+            for (uint32_t i = 0; i < 3; i++)
+                for (uint32_t bits = pairs[i]; bits; bits &= bits - 1)
+                {
+                    const uint32_t pair = i * 32 + uint32_t(std::countr_zero(bits));
+                    g.fetchFirst[pair] = g.fetchMemo.entry[pair];
+                }
+        }
+        else
+        {   // the block is made (indented as before the switch)
         out.fetch = Allocate(96 * 16, kArenaConstants);
         if (out.fetch == UINT32_MAX) return out;
 
@@ -791,10 +871,10 @@ namespace vk::renderer::detail
                                 program.vertexFetchTail[slot];
             // The copy stops at the end of the buffer the fetch constant
             // declares; a window that starts past it has nothing to copy.
-            if (from >= declared) { entry[0] = 0; return true; }
+            if (from >= declared) { entry[0] = 0; buildExact = true; return true; }
             const uint32_t first = uint32_t(from);
             const uint32_t last = uint32_t(std::min<uint64_t>(to, declared));
-            if (last <= first) { entry[0] = 0; return true; }
+            if (last <= first) { entry[0] = 0; buildExact = true; return true; }
             const uint32_t words = last - first;
             if (g.drawRecord) NoteVertexWindow(guest::Base() + guest::Fold(va) + first * 4, words * 4);
 
@@ -806,6 +886,7 @@ namespace vk::renderer::detail
                                   CompletedSerial, g.frames))
             {
                 g.arenaReused[kArenaVertices] += words * 4;
+                note(slot, 0, physical, first, words, endian, 0, 0);
                 entry[0] = (g.shadowBase - g.arenaBase + physical) | type;
                 return true;
             }
@@ -825,6 +906,7 @@ namespace vk::renderer::detail
                 const uint32_t at = KeptWindow(physical + first * 4, words * 4, endian);
                 if (at != UINT32_MAX && !(texels && ((at - first * 4) & 15)))
                 {
+                    note(slot, 1, physical, first, words, endian, at - first * 4, 0);
                     entry[0] = (at - first * 4) | type;
                     return true;
                 }
@@ -860,13 +942,18 @@ namespace vk::renderer::detail
                 {
                     if (!found) found = &made[madeCount++];
                     *found = { physical, held->second.base, held->second.first, held->second.dwords, endian };
+                    note(slot, 2, physical, held->second.first, held->second.dwords, endian, held->second.base,
+                         held->second.stamp);
                     g.arenaReused[kArenaVertices] += words * 4;
                     entry[0] = found->base | type;
                     return true;
                 }
             }
             if (covered)
+            {
                 g.arenaReused[kArenaVertices] += words * 4;
+                note(slot, 3, physical, found->first, found->dwords, endian, 0, 0);
+            }
             else
             {
                 // Never the union with what was cached: draws reaching into a
@@ -883,6 +970,8 @@ namespace vk::renderer::detail
                 if (!found) found = &made[madeCount++];
                 *found = { physical, at - first * 4, first, words, endian };
                 if (stamp) g.frameCopies[key] = { at - first * 4, first, words, stamp };
+                if (stamp) note(slot, 2, physical, first, words, endian, at - first * 4, stamp);
+                else buildOk = false;
             }
             entry[0] = found->base | type;
             return true;
@@ -895,7 +984,6 @@ namespace vk::renderer::detail
         // once: the arena is write-combined memory, so nothing is read back
         // from it, and a block put together on the stack first was every
         // pair written and read a second time.
-        uint32_t written = 0;
         for (uint32_t i = 0; i < 3; i++)
             for (uint32_t bits = pairs[i]; bits; bits &= bits - 1)
             {
@@ -915,6 +1003,7 @@ namespace vk::renderer::detail
                 std::memcpy(ArenaAt(out.fetch + pair * 16), entry, sizeof entry);
                 written += 16;
             }
+        }   // not taken from the memo
 
         const uint64_t boolStamp = r.StampOf(gpu::kConstantBaseBool, 8);
         if (g.booleans.valid && g.booleans.stamp == boolStamp)
@@ -943,11 +1032,61 @@ namespace vk::renderer::detail
         }
 
         // Allocate counted the whole block.
-        g.arenaWritten[kArenaConstants] -= 96 * 16 - written;
+        if (!takeMemo) g.arenaWritten[kArenaConstants] -= 96 * 16 - written;
         g.fetchBlock = { fetchStamp, VertexRange(lowestVertex, highestVertex), out.fetch, true };
         std::copy(subs, subs + 3, g.fetchSubs);
         std::copy(pairs, pairs + 3, g.fetchPairs);
         std::copy(program.vertexFetchTexels, program.vertexFetchTexels + 3, g.fetchTexels);
+        if (building)
+        {
+            State::FetchMemo& m = g.fetchMemo;
+            if (fits)
+            {
+                // Check: the block the reuse would have used against the one just made.
+                g.skipBlocksChecked++;
+                for (uint32_t i = 0; i < 3; i++)
+                    for (uint32_t bits = program.vertexFetchPairs[i]; bits; bits &= bits - 1)
+                    {
+                        const uint32_t pair = i * 32 + uint32_t(std::countr_zero(bits));
+                        if (m.entry[pair] == g.fetchFirst[pair]) continue;
+                        const State::FetchWindow *o = nullptr, *n = nullptr;
+                        for (uint32_t k = 0; k < m.count; k++)
+                            if (m.window[k].slot == pair) o = &m.window[k];
+                        for (uint32_t k = 0; k < g.fetchBuild.count; k++)
+                            if (g.fetchBuild.window[k].slot == pair) n = &g.fetchBuild.window[k];
+                        if (!o || !n) { g.skipMismatches++; continue; }
+                        if (o->kind < 2 || n->kind < 2) { g.skipUnverified++; continue; }
+                        const uint32_t lo = std::max(o->first, n->first);
+                        const uint32_t hi = std::min(o->first + o->dwords, n->first + n->dwords);
+                        if (lo < hi && std::memcmp(ArenaAt((m.entry[pair] & ~3u) + lo * 4),
+                                                   ArenaAt((g.fetchFirst[pair] & ~3u) + lo * 4), (hi - lo) * 4) != 0)
+                            g.skipMismatches++;
+                    }
+            }
+            if (buildOk)
+            {
+                m.at = out.fetch;
+                m.exact = buildExact;
+                m.range = VertexRange(lowestVertex, highestVertex);
+                m.count = g.fetchBuild.count;
+                std::memcpy(m.window, g.fetchBuild.window, m.count * sizeof(State::FetchWindow));
+                std::copy(subs, subs + 3, m.subs);
+                std::copy(pairs, pairs + 3, m.pairs);
+                std::copy(program.vertexFetchTexels, program.vertexFetchTexels + 3, m.texels);
+                for (uint32_t i = 0; i < 3; i++)
+                    for (uint32_t bits = pairs[i]; bits; bits &= bits - 1)
+                    {
+                        const uint32_t pair = i * 32 + uint32_t(std::countr_zero(bits));
+                        const uint32_t* source = &r.values[gpu::kConstantBaseFetch + pair * 2];
+                        m.pairWords[pair * 2] = source[0];
+                        m.pairWords[pair * 2 + 1] = source[1];
+                        m.entry[pair] = g.fetchFirst[pair];
+                    }
+                m.valid = true;
+            }
+            else
+                m.valid = false;
+        }
         out.ok = true;
         return out;
     }
