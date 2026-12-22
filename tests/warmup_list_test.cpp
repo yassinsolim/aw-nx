@@ -272,7 +272,7 @@ void report::PipelineBuilt(int) {}
 bool stutters::On() { return false; }
 void stutters::Add(stutters::Cost, uint64_t) {}
 void platform::SetThreadName(const char*) {}
-void platform::SetThreadAffinity(platform::ThreadAffinityRole, uint32_t) {}
+void platform::SetThreadAffinity(platform::ThreadAffinityRole, uint32_t, int) {}
 void platform::LowerThreadPriority() {}
 // Four cores for the draws' threads: three of them, as on the console.
 uint32_t platform::CoreCount(platform::ThreadAffinityRole) { return kThreads; }
