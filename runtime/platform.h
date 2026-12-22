@@ -52,8 +52,10 @@ namespace platform
     };
 
     // Pins a thread (ThreadId's number; 0 is the calling thread) to the SoC
-    // core cluster appropriate for its role.
-    void SetThreadAffinity(ThreadAffinityRole role, uint32_t thread = 0);
+    // core cluster appropriate for its role. `processor` is the console's
+    // processor the title has the thread on, -1 for a thread that is not the
+    // title's; only the Switch reads it, and only under MW2_FRAME_IDEAL.
+    void SetThreadAffinity(ThreadAffinityRole role, uint32_t thread = 0, int processor = -1);
     // How many cores that cluster has; 0 where threads are not pinned (the
     // desktop), so a caller sizing a pool falls back to its own number.
     uint32_t CoreCount(ThreadAffinityRole role);

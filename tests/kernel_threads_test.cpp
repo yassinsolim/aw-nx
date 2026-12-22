@@ -89,7 +89,7 @@ namespace platform
         std::thread(body, argument).detach();
         return true;
     }
-    void SetThreadAffinity(ThreadAffinityRole, uint32_t) {}
+    void SetThreadAffinity(ThreadAffinityRole, uint32_t, int) {}
     uint32_t ThreadId() { return 1; }
     void GuestThreadPriority() {}
     void GuestThreadPriority(int, uintptr_t) {}

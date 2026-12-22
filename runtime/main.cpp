@@ -359,7 +359,7 @@ int mw2::Run(int argc, char** argv)
     // With the title's other threads, and not on the fastest core: that one
     // is the ring consumer's alone (gpu.cpp), and the threads started from
     // here take this thread's cores with them.
-    platform::SetThreadAffinity(platform::ThreadAffinityRole::PerformanceCore);
+    platform::SetThreadAffinity(platform::ThreadAffinityRole::PerformanceCore, 0, 0);   // the console's processor 0
     platform::GuestThreadPriority();
     player::Record();
     crash::Step("kernel", "the console's kernel and the game's files");

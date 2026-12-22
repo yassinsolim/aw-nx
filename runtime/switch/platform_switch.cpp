@@ -4,6 +4,7 @@
 #include "../log.h"
 #include "../heap_owner.h"
 #include "../mixer_timing.h"
+#include "../diagnostics.h"
 #include "horizon.h"
 #include <switch.h>
 #include <pthread.h>
@@ -84,6 +85,22 @@ namespace
     {
         const s32 mixer = MixerCore();
         return mixer >= 0 ? PerformanceCores() & ~(1u << mixer) : PerformanceCores();
+    }
+
+    // MW2_FRAME_IDEAL=1 (diagnostic): the main thread, the server and the
+    // renderer's backend, which make a frame in turn (title.h), each start from
+    // a core of their own: the console's processor 0 from core 0, 5 from core 1
+    // and 3 from core 3. Unset, all of them have core 0 for their ideal core.
+    bool FrameIdeal()
+    {
+        static const bool on = [] {
+            if (!diag::Flag("MW2_FRAME_IDEAL")) return false;
+            LOGI("switch: MW2_FRAME_IDEAL=1: ideal cores of the title's threads: processor 0 (main) core 0, "
+                 "processor 5 (server) core 1, processor 3 (backend) core %s; core masks as without it",
+                 PerformanceCores() & 0b1000 ? "3" : "0 as before (no core 3)");
+            return true;
+        }();
+        return on;
     }
 
     // The ideal core has to be in the mask at every step (SetThreadAffinity):
@@ -253,7 +270,7 @@ void platform::FilmThreadPriority(uintptr_t handle)
 // the one stage every frame passes through, has core 2 to itself as far as the
 // others let it: they may still run there when it waits, which a mask that
 // kept them off would waste. The title's frame threads are kept to the rest.
-void platform::SetThreadAffinity(ThreadAffinityRole role, uint32_t thread)
+void platform::SetThreadAffinity(ThreadAffinityRole role, uint32_t thread, int processor)
 {
     // Only the calling thread: Horizon names threads by handle, and a thread
     // id does not lead back to one.
@@ -268,10 +285,26 @@ void platform::SetThreadAffinity(ThreadAffinityRole role, uint32_t thread)
     case ThreadAffinityRole::SpareCore:
     case ThreadAffinityRole::Default:         break;
     }
+    // MW2_FRAME_IDEAL: the threads that make a frame get a core each.
+    bool move = false;
+    if (role == ThreadAffinityRole::PerformanceCore && processor >= 0 && FrameIdeal())
+    {
+        const s32 own = processor == 0 ? 0 : processor == 5 ? 1 : processor == 3 ? 3 : -1;
+        if (own >= 0 && (mask >> own & 1))
+        {
+            ideal = own;
+            move = true;
+        }
+    }
     if (ideal >= 0)
     {
         // The ideal core has to be in the mask at every step, the current one too.
         svcSetThreadCoreMask(CUR_THREAD_HANDLE, -1, AllCores());
+        // The kernel does not move a thread for a new ideal core, only for a
+        // mask that leaves out the core it is on. The other cores stay in the
+        // mask: an idle one takes the thread if its ideal core is busy.
+        if (const u32 at = svcGetCurrentProcessorNumber(); move && at != u32(ideal))
+            svcSetThreadCoreMask(CUR_THREAD_HANDLE, ideal, mask & ~(1u << at));
         svcSetThreadCoreMask(CUR_THREAD_HANDLE, ideal, mask);
     }
     else svcSetThreadCoreMask(CUR_THREAD_HANDLE, -1, mask);

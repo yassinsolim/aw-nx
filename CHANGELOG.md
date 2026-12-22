@@ -7,6 +7,13 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **An experiment for the Switch's cores: `MW2_FRAME_IDEAL=1`
+  (diagnostics), off unless set.** The main thread, the server and the
+  renderer's backend make a frame in turn, and each is given core 0 as its
+  ideal core. With the switch the server starts from core 1 and the backend
+  from core 3, where the process has it; core masks are as before. Not yet
+  run on a console: nothing is known of its effect on the frame rate.
+
 - **The last campaign mission, Terminus, is no longer drawn nearly black.**
   Within seconds of the start of play the mission's picture went almost
   black on the Switch: the HUD and bright effects could be read and little

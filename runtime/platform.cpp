@@ -81,7 +81,7 @@ uintptr_t platform::ThreadHandle() { return 0; }
 
 // Only Android pins threads (below): a desktop scheduler places them better
 // than a guess at the machine's cores would.
-void platform::SetThreadAffinity(ThreadAffinityRole, uint32_t) {}
+void platform::SetThreadAffinity(ThreadAffinityRole, uint32_t, int) {}
 uint32_t platform::CoreCount(ThreadAffinityRole) { return 0; }
 
 // No symbols without a PDB: each frame as its offset in the executable, which
@@ -387,7 +387,7 @@ namespace
 
 // Pins the thread to the SoC's core cluster for its role. Android
 // only: a desktop scheduler places threads better than this would.
-void platform::SetThreadAffinity(ThreadAffinityRole role, uint32_t thread)
+void platform::SetThreadAffinity(ThreadAffinityRole role, uint32_t thread, int)
 {
     const CpuTopology& topology = Topology();
     if (!topology.discovered) return;
@@ -410,7 +410,7 @@ uint32_t platform::CoreCount(ThreadAffinityRole role)
     return topology.discovered ? uint32_t(__builtin_popcount(MaskOf(topology, role))) : 0;
 }
 #else
-void platform::SetThreadAffinity(ThreadAffinityRole, uint32_t) {}
+void platform::SetThreadAffinity(ThreadAffinityRole, uint32_t, int) {}
 uint32_t platform::CoreCount(ThreadAffinityRole) { return 0; }
 #endif
 
