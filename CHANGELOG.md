@@ -7,6 +7,8 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+## 0.3.6
+
 - **The last campaign mission, Terminus, is no longer drawn nearly black.**
   Within seconds of the start of play the mission's picture went almost
   black on the Switch: the HUD and bright effects could be read and little
@@ -19,7 +21,7 @@ port's changes, which this fork shares its runtime with, are in
   drew play dark with the rule switched off and lit with it on, the four runs
   of builds without the rule were dark, and the three runs with it, one of
   them this code as it is here, were lit for all of play. Not traced: what
-  the game uses that surface for.
+  the game uses that surface for. 0.3.5 listed the dark picture as known.
 
 ## 0.3.5
 
