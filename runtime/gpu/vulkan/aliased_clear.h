@@ -46,4 +46,46 @@ namespace vk::aliased
     {
         return extent.width == width && extent.height == height;
     }
+
+    // How far a rectangle reaches from the surface's first sample: so many
+    // samples across and so many down. None when either is 0.
+    struct Reach
+    {
+        uint32_t across = 0, down = 0;
+    };
+
+    // The reach of the rectangle the title's vertices give: `left`, `top`,
+    // `right` and `bottom` in the pixels of a surface `pitch` pixels a row at
+    // `samples`. One that does not start at the surface's first sample, or is
+    // empty, or is taller than 8192 rows, reaches nothing and is not acted on.
+    //
+    // An edge need not be a whole pixel. A pixel is two columns of samples at
+    // 4x and two rows at 2x and 4x, so the samples are counted from the edge
+    // itself: 639.5 pixels across at 4x are 1279 columns. (Cut down to whole
+    // pixels first, as it was before, they were 1278: a column the rectangle
+    // covers was left out.) Part of a sample is none, so no more is counted
+    // than the rectangle covers, and across it is not past the pitch.
+    //
+    // This is the least such an edge can mean. Where the title has its pixels'
+    // centres on whole numbers, an edge at 639.5 is the end of the 640th pixel
+    // and means 1280 columns; the register that says so is not read by this
+    // renderer and the edges the title sends have not been logged, so that
+    // half pixel is not added here.
+    constexpr Reach Reached(float left, float top, float right, float bottom, uint32_t pitch, uint32_t samples)
+    {
+        if (!(left <= 0.0f && top <= 0.0f && right > 0.0f && bottom > 0.0f && bottom <= 8192.0f)) return {};
+        return { uint32_t(std::min(right, float(pitch)) * float(1u << Wide(samples))),
+                 uint32_t(bottom * float(1u << Tall(samples))) };
+    }
+
+    // Whether a part of an image can be cleared at all. It is cleared by a
+    // rendering instance of its own (ClearColourPart), and a run in legacy
+    // mode draws with render passes and records none, whatever commands the
+    // device has (DepthClearsInPass, the same rule); nor is one recorded
+    // without both commands. A part that cannot be cleared is left, as all
+    // parts were before they were cleared.
+    constexpr bool PartClearable(bool legacyMode, bool beginRendering, bool endRendering)
+    {
+        return !legacyMode && beginRendering && endRendering;
+    }
 }

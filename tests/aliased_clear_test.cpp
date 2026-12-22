@@ -8,6 +8,13 @@
 //     made at all, and the image kept what the frames before left in it.
 //   * A surface of another width in tiles is not this image's, and a rectangle
 //     with no samples clears nothing.
+//   * The rectangle's edges come from the title in pixels that need not be
+//     whole. Half a pixel is a column or a row of samples where a pixel is
+//     two of them, and is counted; before, it was cut off first. Whole pixels
+//     give what they gave, and a rectangle that does not start at the
+//     surface's first sample reaches nothing.
+//   * A part is cleared by a rendering instance, so not in legacy mode and
+//     not without the device's two commands for one.
 #include "gpu/vulkan/aliased_clear.h"
 
 #include <cstdint>
@@ -88,6 +95,63 @@ int main()
         Check(Is(Cleared(1280, 0, 1280, 720, 16, 1280, 0), 0, 0), "no rows clear nothing");
         Check(Is(Cleared(1280, 0, 1280, 720, 16, 0, 720), 0, 0), "no columns clear nothing");
         Check(Is(Cleared(640, 2, 640, 360, 16, 1, 720), 0, 0), "4x: one sample across is no pixel");
+    }
+    // The rectangle as the title's vertices give it, in the surface's pixels.
+    const auto reaches = [](const Reach& reach, uint32_t across, uint32_t down) {
+        return reach.across == across && reach.down == down;
+    };
+    // Whole pixels: as many samples as before.
+    {
+        Check(reaches(Reached(0.0f, 0.0f, 1280.0f, 720.0f, 1280, 0), 1280, 720), "1x: a pixel is a sample");
+        Check(reaches(Reached(0.0f, 0.0f, 640.0f, 360.0f, 640, 1), 640, 720), "2x: a pixel is two rows of samples");
+        Check(reaches(Reached(0.0f, 0.0f, 640.0f, 360.0f, 640, 2), 1280, 720),
+              "4x: a pixel is two rows and two columns");
+        Check(reaches(Reached(0.0f, 0.0f, 960.0f, 256.0f, 1040, 0), 960, 256), "the strip of the tall surface");
+        Check(reaches(Reached(-0.5f, -0.5f, 640.0f, 360.0f, 640, 2), 1280, 720),
+              "one that starts before the first sample starts at it");
+    }
+    // Half a pixel, where a pixel is two samples that way, is one of them.
+    {
+        const Reach half = Reached(0.0f, 0.0f, 639.5f, 359.5f, 640, 2);
+        Check(reaches(half, 1279, 719), "4x: half a pixel short is one sample short each way, not two");
+        // Over the 1280 by 720 image at 1x that lives in the same tiles.
+        const Extent part = Cleared(1280, 0, 1280, 720, TilesPerRow(640, 2), half.across, half.down);
+        Check(Is(part, 1279, 719) && !Whole(part, 1280, 720), "which is a part one pixel short of that image");
+        Check(reaches(Reached(0.0f, 0.0f, 640.0f, 359.5f, 640, 1), 640, 719), "2x: half a pixel down is a row");
+    }
+    // Part of a sample is none: no more is counted than the rectangle covers.
+    {
+        Check(reaches(Reached(0.0f, 0.0f, 959.25f, 255.25f, 1040, 0), 959, 255), "1x: a quarter pixel is no sample");
+        Check(reaches(Reached(0.0f, 0.0f, 639.25f, 360.0f, 640, 1), 639, 720),
+              "2x: a quarter pixel across is no sample");
+        Check(reaches(Reached(0.0f, 0.0f, 639.625f, 359.625f, 640, 2), 1279, 719),
+              "4x: an eighth past the half is no sample more");
+        // Nor is most of one: the count is cut, not rounded to the nearest sample.
+        Check(reaches(Reached(0.0f, 0.0f, 959.75f, 255.75f, 1040, 0), 959, 255),
+              "1x: three quarters of a pixel are no sample either");
+        Check(reaches(Reached(0.0f, 0.0f, 639.875f, 359.875f, 640, 2), 1279, 719),
+              "4x: seven eighths of a pixel are one sample, not the pixel");
+    }
+    // Across, no further than the surface's pitch.
+    {
+        Check(reaches(Reached(0.0f, 0.0f, 2000.0f, 720.0f, 1280, 0), 1280, 720), "1x: past the pitch is the pitch");
+        Check(reaches(Reached(0.0f, 0.0f, 700.0f, 360.0f, 640, 2), 1280, 720), "4x: past the pitch is the pitch");
+    }
+    // Not a clear from the surface's first sample: nothing is reached.
+    {
+        Check(reaches(Reached(80.0f, 0.0f, 640.0f, 360.0f, 640, 2), 0, 0), "one that starts a tile in");
+        Check(reaches(Reached(0.0f, 16.0f, 640.0f, 360.0f, 640, 2), 0, 0), "one that starts a tile down");
+        Check(reaches(Reached(0.0f, 0.0f, 0.0f, 360.0f, 640, 2), 0, 0), "one with no width");
+        Check(reaches(Reached(0.0f, 0.0f, 640.0f, 0.0f, 640, 2), 0, 0), "one with no height");
+        Check(reaches(Reached(0.0f, 0.0f, 640.0f, 8192.0f, 640, 0), 640, 8192), "8192 rows are the most");
+        Check(reaches(Reached(0.0f, 0.0f, 640.0f, 8193.0f, 640, 0), 0, 0), "one taller than that");
+    }
+    // A part is cleared by a rendering instance.
+    {
+        Check(PartClearable(false, true, true), "with both commands, out of legacy mode, a part is cleared");
+        Check(!PartClearable(true, true, true), "in legacy mode it is not, whatever commands the device has");
+        Check(!PartClearable(false, false, true), "nor without the command that begins an instance");
+        Check(!PartClearable(false, true, false), "nor without the one that ends it");
     }
     std::printf("aliased clear: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

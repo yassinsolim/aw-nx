@@ -23,6 +23,37 @@ port's changes, which this fork shares its runtime with, are in
   them this code as it is here, were lit for all of play. Not traced: what
   the game uses that surface for. 0.3.5 listed the dark picture as known.
 
+- **A clear of part of a colour surface counts half pixels, and is not made in
+  legacy mode.** Two points from the review of the rule above. The far edges
+  of the game's clear rectangle were cut down to whole pixels before they
+  were turned into samples, so an edge half a pixel in, on a surface with two
+  samples to a pixel that way, lost a sample the rectangle covers: 639.5 by
+  359.5 pixels at 4x were 1278 by 718 samples and are now 1279 by 719. Edges
+  on whole pixels give what they gave, and a clear of a whole image is made
+  as it was. Whether such an edge means the next whole pixel, which would
+  make 1280 by 720 and a whole clear, depends on where the game puts a
+  pixel's centre; this renderer does not read that, so it is open (the runs
+  below logged whole edges only). And a part is cleared by a
+  rendering instance, which a run in legacy mode (render passes:
+  `MW2_FORCE_LEGACY_RENDERING`, or a device without dynamic rendering) does
+  not use: there the part is now left as it was before the rule above,
+  instead of an instance being recorded because the device has the commands.
+  Not changed: with the scene drawn smaller than its surface, a part clear
+  still covers the game's rectangle and more, as on Android; the code does
+  not show which part such a clear should have, and a run has to log it.
+  For that run, a diagnostic build logs one more line at each such
+  rectangle (`clear rectangle:`) in the frames `MW2_TRACE_PASSES` traces,
+  which start at the frame `MW2_TRACE_RENDER_AFTER` names: its edges as the
+  game sends them, the register with the pixel centre, and the size the
+  scene is drawn at; the normal log has nothing new. Run on a Switch OLED
+  (21 December 2026, one run each): Terminus is lit at the defaults, with
+  the scene held at 58% and with the dynamic scene off; its clear has the
+  same edges in all three, 480 by 128 pixels of a surface with four samples
+  (960 by 256 samples); the main menu's clear is 640 by 360 pixels (1280 by
+  720 samples); no edge on a half pixel was logged, so the half-pixel count
+  changed nothing in these runs; a run without the trace switches logged
+  none of the new lines. Legacy mode was not run.
+
 ## 0.3.5
 
 - **Setup on a fresh clone gets past the recompiler's build again.** Since

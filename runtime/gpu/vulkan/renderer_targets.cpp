@@ -420,8 +420,10 @@ namespace vk::renderer::detail
             if (!part.width || !part.height) continue;
             const bool whole = vk::aliased::Whole(part, target.width, target.height);
             // A part is cleared by a rendering instance's load op over it;
-            // without one it is left, as it was before.
-            if (!whole && (!dispatch.beginRendering || !dispatch.endRendering)) continue;
+            // where the run records none it is left, as it was before.
+            if (!whole && !vk::aliased::PartClearable(vk::pipeline::LegacyMode(), dispatch.beginRendering != nullptr,
+                                                      dispatch.endRendering != nullptr))
+                continue;
             if (!ended) { EndPass(); ended = true; }
             if (whole) ClearColour(target, packed);
             else ClearColourPart(target, packed, part.width, part.height);

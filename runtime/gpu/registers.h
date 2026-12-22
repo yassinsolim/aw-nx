@@ -63,6 +63,9 @@ namespace gpu
         RB_COLORCONTROL         = 0x2202,
         PA_SU_SC_MODE_CNTL      = 0x2205,
         PA_CL_VTE_CNTL          = 0x2206,
+        // Bit 0 is where a pixel's centre is: on whole numbers, as Direct3D 9
+        // has it (0), or on halves (1). Logged only; no drawing reads it.
+        PA_SU_VTX_CNTL          = 0x2302,
         RB_MODECONTROL          = 0x2208,
         RB_BLENDCONTROL1        = 0x2209,
         RB_BLENDCONTROL2        = 0x220A,
