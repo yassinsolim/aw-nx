@@ -112,7 +112,8 @@ namespace
             Dispatcher* gate = &resumeGate;
             Wait(&gate, 1, false, nullptr);
             hostThread = platform::ThreadId();
-            platform::SetThreadAffinity(RoleOn(processor));
+            const uint8_t on = processor;
+            platform::SetThreadAffinity(RoleOn(on), 0, on);
             platform::GuestThreadPriority();
             // The title may have set its priority while it was suspended.
             hostHandle = platform::ThreadHandle();
@@ -315,7 +316,7 @@ PPC_FUNC(__imp__KeSetAffinityThread)
         t->processor = processor;
         *GuestPtr<uint8_t>(t->pcr + kProcessorOffset) = processor;
         // Before it runs it takes its cores itself, by the processor it then has.
-        if (const uint32_t thread = t->hostThread) platform::SetThreadAffinity(RoleOn(processor), thread);
+        if (const uint32_t thread = t->hostThread) platform::SetThreadAffinity(RoleOn(processor), thread, processor);
     }
     else if (affinity)
         LOGW("KeSetAffinityThread: %08X is not a guest thread", ctx.r3.u32);
