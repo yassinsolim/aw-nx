@@ -7,6 +7,19 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **A Compatibility Pack or title update only partly on the SD card is no
+  longer counted as installed.** A copy from a PC that stopped part-way, or
+  the `.part` that Install from disc leaves when the console loses power, has
+  its header and file table but not all its blocks. The launcher counted it,
+  so it showed the pack as present and "auto" started the updated
+  multiplayer, which then refused the package ("is incomplete") and stopped
+  at its menu. The launcher's scan now applies the game's own rule: the last
+  of the blocks the header names (`0x395`) must be in the file
+  (`switch/launcher/content.cpp`, `tests/launcher_content_test.cpp`). Whole
+  packages are unaffected: the rule was checked against fifteen real ones
+  (map packs, Compatibility Packs, two title updates), each of which ends
+  exactly at its last block.
+
 - **The write watch asks sixteen pages at a time in multiplayer and Exo
   Zombies too, and a range's last pages with them.** In a run of Exo
   Zombies at the highest clocks (22 December 2026) the renderer's thread
@@ -37,6 +50,17 @@ port's changes, which this fork shares its runtime with, are in
   change with `MW2_WATCH_WIDE=0` took 15.3 ms. The screenshots showed no
   picture fault. Exo Zombies and the highest clocks were not run with the
   change. `MW2_WATCH_WIDE=0` in `.env` turns it off.
+
+- **Online player files (stats, rank, loadouts) survive losing power in the
+  middle of a save.** On the Switch a save moves the old file to
+  `<name>.bak` and then the new one into place; a power loss between the two
+  left only the `.bak`, the title was told "no such file" and its next upload
+  wrote over the backup. The backup is now put back under its name before
+  the player's files are read, as the profile and achievements already did,
+  and removing a file removes its backup first
+  (`runtime/online/demonware.cpp`, `tests/demonware_test.cpp`). One thing to
+  know: a file removed by an earlier build keeps the `.bak` that build left,
+  and comes back as it was one save before its removal.
 
 - **A GPU experiment can begin some way into the run**
   (`MW2_GPU_EXPERIMENT_AFTER=<seconds>`, an internal switch, off by default;
