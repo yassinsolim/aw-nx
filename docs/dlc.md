@@ -433,7 +433,7 @@ file and not by the game:
 | another kind of content (an avatar item, a theme) | the content type | Add DLC, the game's start | "… is not a map pack or title update of this game." |
 | a damaged header | the package's SHA-1 of its header (`0x32C`, over everything from the content type on) | Add DLC, setup, the game's start | "… is damaged: copy it again from your console." |
 | a damaged block | the SHA-1 of every 4 KB block, kept in the hash table before each group of 170 | Add DLC as it copies, setup as it lists (18 s for the owner's 10 GB) | the same; the copy is not kept |
-| a copy that stopped part-way | the block count in the header (`0x395`) against the file's length | Add DLC, setup, the game's start | "… is incomplete: copy it again from your console." |
+| a copy that stopped part-way | the block count in the header (`0x395`) against the file's length | Add DLC, setup, the game's start, the Switch launcher (not counted as installed) | "… is incomplete: copy it again from your console." |
 | the same pack twice | two packages with one marker | Add DLC's list, the game's start | "… is here twice; the newer copy is used." |
 | no title update | no package of type `000B0000` | Add DLC, setup | the map packs are listed and the multiplayer stays the disc's; Add DLC and setup say which folder to copy |
 | a title update that does not fit the disc | the executable it makes, by its SHA-256 | the game's start, the build on the phone | the next update is tried; with none that fits, "No title update in the dlc folder fits this disc …" |

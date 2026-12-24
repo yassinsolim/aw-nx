@@ -7,6 +7,19 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **A Compatibility Pack or title update only partly on the SD card is no
+  longer counted as installed.** A copy from a PC that stopped part-way, or
+  the `.part` that Install from disc leaves when the console loses power, has
+  its header and file table but not all its blocks. The launcher counted it,
+  so it showed the pack as present and "auto" started the updated
+  multiplayer, which then refused the package ("is incomplete") and stopped
+  at its menu. The launcher's scan now applies the game's own rule: the last
+  of the blocks the header names (`0x395`) must be in the file
+  (`switch/launcher/content.cpp`, `tests/launcher_content_test.cpp`). Whole
+  packages are unaffected: the rule was checked against fifteen real ones
+  (map packs, Compatibility Packs, two title updates), each of which ends
+  exactly at its last block.
+
 - **The write watch asks sixteen pages at a time in multiplayer and Exo
   Zombies too, and a range's last pages with them.** In a run of Exo
   Zombies at the highest clocks (22 December 2026) the renderer's thread
