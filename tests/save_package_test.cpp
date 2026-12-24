@@ -172,6 +172,55 @@ namespace
         Check(Load(package) == "PART", "a backup that is not a package is not moved over the save");
         Check(Get(sp::Backup(package)) == "not a package", "a backup that is not a package is left alone");
     }
+
+    // The cut-off save is kept aside, not deleted, so a recovery that should
+    // not have happened can be undone; the next recovery replaces it.
+    void PartialKept(const fs::path& root)
+    {
+        const fs::path package = Fresh(root, "partial");
+        BeginSave(package);
+        Put(package / "savegame.svg", "WHOLE");
+        EndSave(package);
+        BeginSave(package);
+        Put(package / "savegame.svg", "CUT");
+
+        Check(Load(package) == "WHOLE", "the previous save is back");
+        Check(Get(sp::Partial(package) / "savegame.svg") == "CUT", "the cut-off save is kept as .partial");
+    }
+
+    // A recovery itself cut off after the partial package moved aside: the
+    // mark is still there, and the next run finishes the job.
+    void RecoveryCutOff(const fs::path& root)
+    {
+        const fs::path package = Fresh(root, "again");
+        BeginSave(package);
+        Put(package / "savegame.svg", "WHOLE");
+        EndSave(package);
+        BeginSave(package);
+        Put(package / "savegame.svg", "CUT");
+        fs::rename(package, sp::Partial(package));     // ... and the process ends
+
+        Check(Load(package) == "WHOLE", "an interrupted recovery is finished by the next run");
+        Check(!fs::exists(Marker(package)), "and its marker is gone");
+    }
+
+    // Closing clears the mark and says so.
+    void MarkCleared(const fs::path& root)
+    {
+        const fs::path package = Fresh(root, "cleared");
+        fs::create_directories(package);
+        Check(sp::MarkWriting(package) && fs::exists(Marker(package)), "a mark is made");
+        Check(sp::MarkWritten(package) && !fs::exists(Marker(package)), "a mark is cleared and reported so");
+        Check(sp::MarkWritten(package), "clearing a mark that is not there is not a failure");
+    }
+
+    // FAT, exFAT and Android's shared storage fold case: one package, two spellings.
+    void CaseFolded()
+    {
+        Check(sp::SamePackage("saves/SaveGame", "saves/savegame"), "packages differing only in case are one");
+        Check(sp::SamePackage("saves/./a/../save", "saves/save"), "packages are compared normalised");
+        Check(!sp::SamePackage("saves/save1", "saves/save2"), "different packages are different");
+    }
 }
 
 int main()
@@ -185,6 +234,10 @@ int main()
     FirstSaveCutOff(root);
     OldBackupNotReused(root);
     BackupNotAPackage(root);
+    PartialKept(root);
+    RecoveryCutOff(root);
+    MarkCleared(root);
+    CaseFolded();
 
     std::error_code ec;
     fs::remove_all(root, ec);

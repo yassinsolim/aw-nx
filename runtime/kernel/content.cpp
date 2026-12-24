@@ -122,29 +122,36 @@ namespace
     }
 
     // Packages this process has mounted emptied and the title has not closed
-    // yet, by drive: their marks are this run's, not a dead one's.
+    // yet, by drive: their marks are this run's, not a dead one's. The lock is
+    // held across a recovery and across registering a new write, so a mount
+    // on another thread can never take this run's fresh mark for a dead one.
     std::mutex g_writingLock;
     std::map<std::string, fs::path> g_writing;
 
-    bool BeingWritten(const fs::path& package)
+    bool BeingWrittenLocked(const fs::path& package)
     {
-        std::lock_guard<std::mutex> lock(g_writingLock);
         for (const auto& [drive, writing] : g_writing)
-            if (writing == package) return true;
+            if (savepackage::SamePackage(writing, package)) return true;
         return false;
     }
 
     // What an earlier run left half written goes back to the save before it.
     void RecoverPackage(const fs::path& package)
     {
-        if (BeingWritten(package)) return;
         std::error_code ec;
-        switch (savepackage::Recover(package, ec))
+        savepackage::Recovered recovered = savepackage::Recovered::Nothing;
+        {
+            std::lock_guard<std::mutex> lock(g_writingLock);
+            if (BeingWrittenLocked(package)) return;
+            recovered = savepackage::Recover(package, ec);
+        }
+        switch (recovered)
         {
         case savepackage::Recovered::Nothing: break;
         case savepackage::Recovered::Restored:
-            LOGW("content: the last save of %s was cut off before it was closed; the previous one is back",
-                 package.filename().string().c_str());
+            LOGW("content: the last save of %s was cut off before it was closed; the previous one is back "
+                 "(the cut-off one is kept as %s)",
+                 package.filename().string().c_str(), savepackage::Partial(package).filename().string().c_str());
             break;
         case savepackage::Recovered::Dropped:
             LOGW("content: the last save of %s was cut off before it was closed, and there is no earlier one",
@@ -883,11 +890,22 @@ PPC_FUNC(__imp__XamContentCreateEx)
 
     if (!result && clear)
     {
+        // This run's before the mark exists, so no other mount mistakes it.
+        fs::path unclosed;
+        {
+            std::lock_guard<std::mutex> lock(g_writingLock);
+            auto [it, added] = g_writing.try_emplace(drive, package);
+            if (!added && !savepackage::SamePackage(it->second, package)) unclosed = it->second;
+            it->second = package;
+        }
+        // Mounted again without a close: the earlier package's mark stays, and
+        // the next run will treat that save as cut off.
+        if (!unclosed.empty())
+            LOGW("content: %s: is mounted again before %s was closed; that save will be treated as cut off",
+                 drive.c_str(), unclosed.filename().string().c_str());
         if (!savepackage::MarkWriting(package))
             LOGW("content: cannot mark %s as being written; a save cut off now would not be noticed",
                  package.filename().string().c_str());
-        std::lock_guard<std::mutex> lock(g_writingLock);
-        g_writing[drive] = package;
     }
 
     if (!result)
@@ -932,7 +950,9 @@ PPC_FUNC(__imp__XamContentClose)
                 g_writing.erase(it);
             }
         }
-        if (!written.empty()) savepackage::MarkWritten(written);
+        if (!written.empty() && !savepackage::MarkWritten(written))
+            LOGW("content: cannot clear the mark of %s; the next run will put the previous save back over it",
+                 written.filename().string().c_str());
         LOGK("content: closed %s:", drive.c_str());
     }
     CompleteOverlapped(ctx.r4.u32, X_ERROR_SUCCESS);
@@ -958,9 +978,9 @@ PPC_FUNC(__imp__XamContentDelete)
             if (!result)
             {
                 std::error_code also;
-                fs::path backup = package;
-                backup += ".bak";
-                fs::remove_all(backup, also);
+                fs::remove_all(savepackage::Backup(package), also);
+                fs::remove_all(savepackage::Partial(package), also);
+                fs::remove(savepackage::Marker(package), also);
                 LOGK("content: deleted %s", package.string().c_str());
             }
         }

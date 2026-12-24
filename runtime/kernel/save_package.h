@@ -21,8 +21,10 @@
 // against it on its own; content.cpp says in the log what was done.
 #include "durable.h"
 
+#include <cctype>
 #include <cstdio>
 #include <filesystem>
+#include <string>
 #include <system_error>
 
 namespace kernel::savepackage
@@ -41,6 +43,30 @@ namespace kernel::savepackage
         return marker;
     }
 
+    // The previous package's contents, moved aside when a cut-off save was
+    // replaced by the backup: kept, one generation deep, so that a recovery
+    // that should not have happened can still be undone by hand.
+    inline std::filesystem::path Partial(const std::filesystem::path& package)
+    {
+        std::filesystem::path partial = package;
+        partial += ".partial";
+        return partial;
+    }
+
+    // Whether two mounts name one package. Case is ignored: the SD card's FAT
+    // or exFAT and Android's shared storage treat "SAVE" and "save" as one
+    // directory, so a run's own mark must be recognised under either.
+    inline bool SamePackage(const std::filesystem::path& a, const std::filesystem::path& b)
+    {
+        const std::string x = a.lexically_normal().generic_string();
+        const std::string y = b.lexically_normal().generic_string();
+        if (x.size() != y.size()) return false;
+        for (size_t i = 0; i < x.size(); i++)
+            if (std::tolower(static_cast<unsigned char>(x[i])) != std::tolower(static_cast<unsigned char>(y[i])))
+                return false;
+        return true;
+    }
+
     enum class Rotated
     {
         Kept,       // the previous package is now "<name>.bak"
@@ -56,7 +82,14 @@ namespace kernel::savepackage
         fs::remove_all(backup, ec);
         ec.clear();
         fs::rename(package, backup, ec);
-        if (!ec) return Rotated::Kept;
+        if (!ec)
+        {
+            // On storage before the mark is: a mark that outlives a power cut
+            // while the rename does not would put the generation before this
+            // one over the newest whole save.
+            SyncDirectory(package.parent_path());
+            return Rotated::Kept;
+        }
 
         // Could not move it aside, and the title still needs the name empty.
         std::error_code ignored;
@@ -78,14 +111,22 @@ namespace kernel::savepackage
         std::FILE* f = std::fopen(Marker(package).string().c_str(), "wb");
         if (!f) return false;
         const bool ok = std::fputc('1', f) != EOF && SyncStream(f);
-        return std::fclose(f) == 0 && ok;
+        const bool closed = std::fclose(f) == 0;
+        SyncDirectory(package.parent_path());
+        return closed && ok;
     }
 
-    // The title has closed the package: the save in it is whole.
-    inline void MarkWritten(const std::filesystem::path& package)
+    // The title has closed the package: the save in it is whole. Its entries
+    // reach storage before the mark goes, and the mark's removal is itself
+    // synced: a removal lost to a power cut would make the next run put the
+    // backup over this finished save.
+    inline bool MarkWritten(const std::filesystem::path& package)
     {
         std::error_code ec;
-        std::filesystem::remove(Marker(package), ec);
+        SyncDirectory(package);
+        const bool removed = std::filesystem::remove(Marker(package), ec) || !ec;
+        SyncDirectory(package.parent_path());
+        return removed && !std::filesystem::exists(Marker(package), ec);
     }
 
     enum class Recovered
@@ -114,8 +155,7 @@ namespace kernel::savepackage
 
         // Move the partial save out of the way first, so that ending here too
         // still leaves the backup under its own name for the next try.
-        fs::path partial = package;
-        partial += ".partial";
+        const fs::path partial = Partial(package);
         fs::remove_all(partial, ec);
         ec.clear();
         if (fs::exists(package)) fs::rename(package, partial, ec);
@@ -129,9 +169,12 @@ namespace kernel::savepackage
             return Recovered::Failed;
         }
 
+        // The renames are on storage before the mark goes. The cut-off package
+        // stays as "<name>.partial" until the next recovery or a delete.
+        SyncDirectory(package.parent_path());
         std::error_code ignored;
         fs::remove(marker, ignored);
-        fs::remove_all(partial, ignored);
+        SyncDirectory(package.parent_path());
         return Recovered::Restored;
     }
 

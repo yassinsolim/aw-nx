@@ -8,6 +8,7 @@
 #include <ppc_recomp_shared.h>
 #include "kernel.h"
 #include "objects.h"
+#include "save_package.h"
 #include "voice.h"
 #include "../guest.h"
 #include "../achievements.h"
@@ -1382,20 +1383,29 @@ void kernel::MovePlayerData(uint64_t from, uint64_t to)
     const fs::path& saves = SaveRoot();
     std::error_code ec;
     const std::string was = "mpdata_" + XuidText(0xE000000000000000ull | from), is = "mpdata_" + XuidText(0xE000000000000000ull | to);
-    if (fs::exists(saves / was / was, ec) && !fs::exists(saves / is, ec))
+    // A rank save the last run was cut off writing is put right under its own
+    // name first (content.cpp, RecoverPackage): its mark does not move with it.
+    // Nothing has mounted either number yet this run, so the mark is a dead one.
+    savepackage::Recover(saves / was);
+    // Only into a number with no rank of its own: its backup belongs to it.
+    const bool vacant = !fs::exists(saves / is, ec);
+    if (fs::exists(saves / was / was, ec) && vacant)
     {
         fs::rename(saves / was, saves / is, ec);
         if (!ec) fs::rename(saves / is / was, saves / is / is, ec);
         LOGI("xam: the rank kept as %s is now %s%s", was.c_str(), is.c_str(), ec ? " -- not moved" : "");
     }
     // The package a replaced save was rotated aside into (content.cpp,
-    // RotatePackage) follows its own number, for the reason given below.
+    // RotatePackage) follows its own number, for the reason given below, and
+    // its file is renamed as the package's is: put back by a recovery under
+    // the new number, it must be found there.
     std::error_code rankEc;
     const fs::path rankWas = saves / (was + ".bak"), rankIs = saves / (is + ".bak");
-    if (fs::exists(rankWas, rankEc))
+    if (vacant && fs::exists(rankWas, rankEc))
     {
         fs::remove_all(rankIs, rankEc);
         fs::rename(rankWas, rankIs, rankEc);
+        if (!rankEc && fs::exists(rankIs / was, rankEc)) fs::rename(rankIs / was, rankIs / is, rankEc);
     }
     const fs::path users = saves / "online" / "user";
     const fs::path liveWas = users / XuidText(OnlineXuid(from)), liveIs = users / XuidText(OnlineXuid(to));
