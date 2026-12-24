@@ -250,7 +250,15 @@ if ($CopyGame) {
     if ($LASTEXITCODE -ge 8) { throw 'copying the Game Disc''s files failed' }
     if ($Dlc) {
         Get-ChildItem -Recurse -File $Dlc | Where-Object { $_.Directory.Name -in '00000002', '000B0000' } |
-            ForEach-Object { if (-not (Test-Path "$Sd\aw-nx2\dlc\$($_.Name)")) { Copy-Item $_.FullName "$Sd\aw-nx2\dlc\" } }
+            ForEach-Object {
+                # Kept only when whole: one of another size is a copy a run left
+                # short (a full card, an unplugged reader), written again, as
+                # switch/sd_copy.sh does on Linux.
+                $to = "$Sd\aw-nx2\dlc\$($_.Name)"
+                if (-not (Test-Path -LiteralPath $to -PathType Leaf) -or (Get-Item -LiteralPath $to).Length -ne $_.Length) {
+                    Copy-Item -Force -LiteralPath $_.FullName $to
+                }
+            }
     }
 }
 Get-ChildItem "$Sd\switch\aw-nx2\*.nro", "$Sd\aw-nx2\bin\*.nro" | Select-Object FullName, Length | Format-Table -AutoSize

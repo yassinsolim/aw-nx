@@ -73,3 +73,6 @@ jobs:
 
       - name: Test the release's 'fixed in' replies
         run: python3 -B tests/release_discord_test.py
+
+      - name: Test the SD card's copy of your packages
+        run: python3 -B tests/sd_copy_test.py
