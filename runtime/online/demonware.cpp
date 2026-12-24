@@ -273,6 +273,37 @@ namespace
         return hash | 1;
     }
 
+    // A save the console lost power in the middle of: the atomic write
+    // (kernel/durable.cpp) moves the previous contents aside to "<name>.bak"
+    // before the new file takes the name, and on the Switch nothing makes the
+    // two renames one. Left like that the name is missing, "no such file"
+    // would have the title start a new rank, and its next upload would then
+    // write over the backup. So a backup without its file is put back under
+    // the name before the folder is read, as profile.cpp falls back to its own.
+    void Recover(const fs::path& folder)
+    {
+        std::error_code ec;
+        std::vector<fs::path> lost;
+        for (const auto& entry : fs::directory_iterator(folder, ec))
+        {
+            const std::string name = entry.path().filename().string();
+            if (!name.ends_with(".bak")) continue;
+            const fs::path kept = folder / name.substr(0, name.size() - 4);
+            std::error_code check;
+            if (FileName(kept.filename().string()) && entry.is_regular_file(check) && !fs::exists(kept, check))
+                lost.push_back(kept);
+        }
+        for (const fs::path& kept : lost)
+        {
+            fs::path backup = kept;
+            backup += ".bak";
+            fs::rename(backup, kept, ec);
+            if (ec) LOGW("dw: %s could not be put back from its backup", kept.filename().string().c_str());
+            else LOGW("dw: %s was missing, put back from its backup", kept.filename().string().c_str());
+            ec.clear();
+        }
+    }
+
     bool ReadFile(const fs::path& path, Bytes& out)
     {
         std::ifstream in(path, std::ios::binary);
@@ -325,6 +356,7 @@ namespace
     // The file of the player's that has this number.
     bool NameOfFile(const Player& player, uint64_t id, std::string& name)
     {
+        Recover(player.Folder(player.xuid));
         std::error_code ec;
         for (const auto& entry : fs::directory_iterator(player.Folder(player.xuid), ec))
         {
@@ -355,8 +387,16 @@ namespace
         answer.note = name;
         if (!in.Ok() || !FileName(name)) { answer.error = kParamParseError; return; }
         if (owner != player.xuid) { answer.error = kPermissionDenied; return; }
+        // Its backup goes too, or Recover would bring the file back; and goes
+        // first, so that losing power between the two leaves the file as it
+        // was rather than its previous contents to be put back in its place.
+        const fs::path path = player.Folder(owner) / name;
+        fs::path backup = path;
+        backup += ".bak";
         std::error_code ec;
-        if (!fs::remove(player.Folder(owner) / name, ec)) answer.error = kNoFile;
+        const bool backedUp = fs::remove(backup, ec);
+        const bool removed = fs::remove(path, ec);
+        if (!removed && !backedUp) answer.error = kNoFile;
     }
 
     // The rest of what a listing is asked with: (since, most, from, filter).
@@ -391,6 +431,7 @@ namespace
         answer.note = listing.filter;
         if (!in.Ok()) { answer.error = kParamParseError; return; }
         std::vector<std::pair<std::string, size_t>> files;
+        Recover(player.Folder(owner));
         std::error_code ec;
         for (const auto& entry : fs::directory_iterator(player.Folder(owner), ec))
         {
@@ -417,6 +458,7 @@ namespace
         const uint64_t owner = player.Owner(in.UInt64());
         answer.note = name;
         if (!in.Ok() || !FileName(name)) { answer.error = kParamParseError; return; }
+        Recover(player.Folder(owner));
         const fs::path path = player.Folder(owner) / name;
         std::error_code ec;
         const auto size = fs::file_size(path, ec);

@@ -38,6 +38,17 @@ port's changes, which this fork shares its runtime with, are in
   picture fault. Exo Zombies and the highest clocks were not run with the
   change. `MW2_WATCH_WIDE=0` in `.env` turns it off.
 
+- **Online player files (stats, rank, loadouts) survive losing power in the
+  middle of a save.** On the Switch a save moves the old file to
+  `<name>.bak` and then the new one into place; a power loss between the two
+  left only the `.bak`, the title was told "no such file" and its next upload
+  wrote over the backup. The backup is now put back under its name before
+  the player's files are read, as the profile and achievements already did,
+  and removing a file removes its backup first
+  (`runtime/online/demonware.cpp`, `tests/demonware_test.cpp`). One thing to
+  know: a file removed by an earlier build keeps the `.bak` that build left,
+  and comes back as it was one save before its removal.
+
 - **A GPU experiment can begin some way into the run**
   (`MW2_GPU_EXPERIMENT_AFTER=<seconds>`, an internal switch, off by default;
   without it the drawing is the same). `MW2_GPU_EXPERIMENT` then begins that

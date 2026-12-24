@@ -289,10 +289,42 @@ namespace
         for (const auto& entry : fs::recursive_directory_iterator(files)) kept += entry.is_regular_file();
         Check(kept == 1 && !fs::exists(files.parent_path() / "mpdata"), "and none of those wrote anything");
 
+        // A save the console lost power in the middle of: the atomic write
+        // (kernel/durable.cpp) had moved the previous mpdata aside to
+        // mpdata.bak and not yet put the new one in place. The rank is in the
+        // backup, and "no such file" would have the title start a new one --
+        // which its next upload then writes over the backup with.
+        const fs::path folder = files / "0009000012345678";
+        Bytes newer(0x3000);
+        for (size_t i = 0; i < newer.size(); i++) newer[i] = uint8_t(i * 13 + 5);
+        Bytes second;
+        String(second, "mpdata");
+        second.insert(second.end(), { 1, 1 });
+        Blob(second, newer);
+        reply = Ask(*lobby, 10, 1, second);
+        Check(reply.whole && reply.error == 0 && fs::exists(folder / "mpdata.bak"), "a second upload keeps a backup");
+        // A third save, stopped between its two renames.
+        fs::remove(folder / "mpdata.bak");
+        fs::rename(folder / "mpdata", folder / "mpdata.bak");
+        {
+            std::ofstream partial(folder / "mpdata.tmp", std::ios::binary);
+            partial << "cut";
+        }
+        reply = Ask(*LoggedOn(files), 10, 3, get);
+        Bytes kept2;
+        Blob(kept2, newer);
+        Check(reply.whole && reply.error == 0 && reply.results == 1 && reply.objects == kept2,
+              "a save cut short by losing power is read back from its backup");
+        reply = Ask(*LoggedOn(files), 10, 5, list);
+        Check(reply.whole && reply.error == 0 && reply.results == 1, "and is listed under its own name");
+        Check(fs::exists(folder / "mpdata"), "and is back under its own name");
+
         Bytes remove;
         String(remove, "mpdata");
         reply = Ask(*lobby, 10, 2, remove);
         Check(reply.whole && reply.error == 0 && !fs::exists(files / "0009000012345678" / "mpdata"), "a file is removed");
+        reply = Ask(*LoggedOn(files), 10, 3, get);
+        Check(reply.whole && reply.error == 1000, "and does not come back from its backup");
     }
 
     // A zlib stream of stored blocks, inflated by the format.
