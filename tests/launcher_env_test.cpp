@@ -1,0 +1,93 @@
+// The Switch launcher's .env (switch/launcher/env_file.h), which it writes at
+// every start of the game and at every change of a setting: the player's
+// name, the relay's password and every choice are in it. A write that does
+// not finish -- the console losing power, or the SD card full -- must leave
+// the settings as they were, and a write stopped between its renames must be
+// found again. A file the size limit (RLIMIT_FSIZE) stops part-way stands in
+// for both: the launcher's write gets the same short write either way.
+#include "env_file.h"
+
+#include <sys/resource.h>
+#include <unistd.h>
+
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+namespace
+{
+    int failures = 0;
+    int checks = 0;
+
+    void Check(bool ok, const char* what)
+    {
+        checks++;
+        if (!ok) { std::printf("FAIL: %s\n", what); failures++; }
+    }
+
+    bool Exists(const std::string& path)
+    {
+        struct stat st{};
+        return stat(path.c_str(), &st) == 0;
+    }
+
+    void Limit(rlim_t bytes)
+    {
+        rlimit limit{};
+        getrlimit(RLIMIT_FSIZE, &limit);
+        limit.rlim_cur = bytes;
+        setrlimit(RLIMIT_FSIZE, &limit);
+    }
+}
+
+int main()
+{
+    char base[] = "/tmp/launcher-env-XXXXXX";
+    if (!mkdtemp(base)) { std::printf("no temporary folder\n"); return 1; }
+    const std::string folder = std::string(base) + "/aw-nx";
+    const std::string path = folder + "/.env";
+    // Past the size limit a write fails with EFBIG instead of the process
+    // being stopped.
+    std::signal(SIGXFSZ, SIG_IGN);
+
+    launcher::Env env;
+    env.Set("MW2_NAME", "Player");
+    env.Set("MW2_SERVER_PASSWORD", "secret");
+    env.Set("AWNX_MULTIPLAYER", "auto");
+    Check(env.Save(folder.c_str(), path.c_str()), "a save into a new folder");
+    launcher::Env back;
+    back.Load(path.c_str());
+    Check(back.lines == env.lines, "and it is read back");
+    Check(!Exists(path + ".tmp"), "and leaves no temporary");
+
+    // A save that cannot finish: the SD card full, or the power gone part-way.
+    launcher::Env longer = env;
+    longer.Set("MW2_LOG_FILE", std::string(400, 'x'));
+    Limit(32);
+    const bool saved = longer.Save(folder.c_str(), path.c_str());
+    Limit(RLIM_INFINITY);
+    Check(!saved, "a save cut short says so");
+    back.Load(path.c_str());
+    Check(back.lines == env.lines, "and the settings are as they were");
+    Check(back.Get("MW2_NAME", "") == "Player", "the name among them");
+
+    // Stopped between the renames: the settings only in the backup, as the
+    // atomic write leaves them for that moment.
+    std::remove((path + ".bak").c_str());
+    if (std::rename(path.c_str(), (path + ".bak").c_str()) == 0)
+    {
+        back.Load(path.c_str());
+        Check(back.lines == env.lines, "a save stopped between its renames is read from the backup");
+        env.Set("AWNX_FOV", "90");
+        Check(env.Save(folder.c_str(), path.c_str()), "and the next save is made");
+        back.Load(path.c_str());
+        Check(back.Get("AWNX_FOV", "") == "90" && back.Get("MW2_NAME", "") == "Player", "and holds all of it");
+    }
+    else Check(false, "the backup could be made for the test");
+
+    if (std::system((std::string("rm -rf '") + base + "'").c_str()) != 0) std::printf("the temporary folder %s stays\n", base);
+    std::printf("%d of %d checks passed\n", checks - failures, checks);
+    return failures ? 1 : 0;
+}
