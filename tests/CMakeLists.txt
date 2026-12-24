@@ -561,3 +561,15 @@ add_test(NAME sp-stores-switch-1 COMMAND sp-stores-switch-1-test)
 add_test(NAME sp-stores-switch2-0 COMMAND sp-stores-switch2-0-test)
 add_test(NAME sp-stores-switch2-1 COMMAND sp-stores-switch2-1-test)
 endif()
+
+# ---- the Switch launcher's package scan ---------------------------------------
+# switch/launcher/content.cpp on packages made in the test: whole ones are
+# counted, ones cut short (a stopped copy, a `.part` left by losing power) are
+# not, as the runtime will not open them. It reads folders with <dirent.h>.
+if(NOT WIN32)
+add_executable(launcher-content-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/launcher_content_test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../switch/launcher/content.cpp")
+target_include_directories(launcher-content-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../switch/launcher")
+add_test(NAME launcher-content COMMAND launcher-content-test)
+endif()
