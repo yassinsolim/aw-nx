@@ -46,12 +46,17 @@ a fresh one made, so the previous save still exists whole while the title is
 part-way through writing the new one — a kill between the two used to leave the
 player with neither (see [Surviving an interrupted
 write](#surviving-an-interrupted-write)). Only one generation is kept: the next
-save replaces it. Nothing reads it back automatically, because the file inside
-is MW2's own format and this runtime cannot tell a good one from a truncated
-one; recovering it means renaming the directory by hand. `XamContentDelete`
-removes it too, so deleting a save does not leave the old one behind, and
-`kernel::MovePlayerData` carries it along when a package is renamed to another
-player's number.
+save replaces it. The file inside is MW2's own format and this runtime cannot
+tell a good one from a truncated one, so instead the emptied package is marked
+`<name>.writing` (beside it, where the title never looks) from the mount until
+`XamContentClose`. A later run that finds the mark before mounting the package
+knows the process ended inside the write -- the HOME menu's close, a flat
+battery, a crash -- and renames `<name>.bak` back over `<name>`
+(`kernel/save_package.h`, checked by `tests/save_package_test.cpp`). With no
+backup, a first save cut off, the package is left for the title to judge.
+`XamContentDelete` removes the backup and the mark too, so deleting a save does
+not leave the old one behind, and `kernel::MovePlayerData` carries the backup
+along when a package is renamed to another player's number.
 
 Package names are sanitised to letters, digits, `_`, `-` and `.`, since they
 become host paths.

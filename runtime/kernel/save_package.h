@@ -10,9 +10,20 @@
 // the HOME menu's close, a flat battery, Android's low memory killer. So the
 // old package moves aside, one generation deep, as "<name>.bak".
 //
+// Keeping it is half the job; the other half is knowing when to use it. The
+// save is the title's own format and there is no way from here to tell a
+// truncated one from a short one, but there is no need to: an emptied package
+// is marked "<name>.writing" (beside it, where the title never looks) until
+// the title closes it. A marker found by a later run means the process ended
+// inside the write, and the backup goes back over what it left.
+//
 // Free of the guest and of the log, so tests/save_package_test.cpp can build
 // against it on its own; content.cpp says in the log what was done.
+#include "durable.h"
+
+#include <cstdio>
 #include <filesystem>
+#include <system_error>
 
 namespace kernel::savepackage
 {
@@ -23,6 +34,13 @@ namespace kernel::savepackage
         return backup;
     }
 
+    inline std::filesystem::path Marker(const std::filesystem::path& package)
+    {
+        std::filesystem::path marker = package;
+        marker += ".writing";
+        return marker;
+    }
+
     enum class Rotated
     {
         Kept,       // the previous package is now "<name>.bak"
@@ -30,10 +48,10 @@ namespace kernel::savepackage
     };
 
     // Clears the name for the new save, keeping what was there as the backup.
-    inline Rotated Rotate(const std::filesystem::path& package)
+    // `ec` says why it could not be kept, when it could not.
+    inline Rotated Rotate(const std::filesystem::path& package, std::error_code& ec)
     {
         namespace fs = std::filesystem;
-        std::error_code ec;
         const fs::path backup = Backup(package);
         fs::remove_all(backup, ec);
         ec.clear();
@@ -41,25 +59,85 @@ namespace kernel::savepackage
         if (!ec) return Rotated::Kept;
 
         // Could not move it aside, and the title still needs the name empty.
-        ec.clear();
-        fs::remove_all(package, ec);
+        std::error_code ignored;
+        fs::remove_all(package, ignored);
         return Rotated::Emptied;
     }
 
-    // The package is mounted empty for a new save.
-    inline void MarkWriting(const std::filesystem::path&) {}
+    inline Rotated Rotate(const std::filesystem::path& package)
+    {
+        std::error_code ec;
+        return Rotate(package, ec);
+    }
+
+    // The package is mounted empty for a new save. The marker is on storage
+    // before the title writes a byte, so no ending of the process can leave a
+    // partial save without one.
+    inline bool MarkWriting(const std::filesystem::path& package)
+    {
+        std::FILE* f = std::fopen(Marker(package).string().c_str(), "wb");
+        if (!f) return false;
+        const bool ok = std::fputc('1', f) != EOF && SyncStream(f);
+        return std::fclose(f) == 0 && ok;
+    }
 
     // The title has closed the package: the save in it is whole.
-    inline void MarkWritten(const std::filesystem::path&) {}
+    inline void MarkWritten(const std::filesystem::path& package)
+    {
+        std::error_code ec;
+        std::filesystem::remove(Marker(package), ec);
+    }
 
     enum class Recovered
     {
         Nothing,    // the last save of this package was finished
+        Restored,   // it was cut off; the backup is the package again
+        Dropped,    // it was cut off with no backup to go back to; left as is
+        Failed,     // it was cut off and the backup could not be moved back
     };
 
-    // Before a package is mounted: what the last run left of it. Nothing reads
-    // the backup automatically: the save is the title's own format and there is
-    // no way from here to tell a truncated one from a short one. Recovery is
-    // renaming "<name>.bak" back over "<name>".
-    inline Recovered Recover(const std::filesystem::path&) { return Recovered::Nothing; }
+    // Before a package is mounted: puts the previous save back if the last one
+    // written was never closed. Not for a package this process is writing now.
+    inline Recovered Recover(const std::filesystem::path& package, std::error_code& ec)
+    {
+        namespace fs = std::filesystem;
+        ec.clear();
+        const fs::path marker = Marker(package);
+        if (!fs::exists(marker, ec)) return Recovered::Nothing;
+
+        const fs::path backup = Backup(package);
+        if (!fs::is_directory(backup, ec))
+        {
+            fs::remove(marker, ec);
+            return Recovered::Dropped;
+        }
+
+        // Move the partial save out of the way first, so that ending here too
+        // still leaves the backup under its own name for the next try.
+        fs::path partial = package;
+        partial += ".partial";
+        fs::remove_all(partial, ec);
+        ec.clear();
+        if (fs::exists(package)) fs::rename(package, partial, ec);
+        if (ec) return Recovered::Failed;
+        fs::rename(backup, package, ec);
+        if (ec)
+        {
+            // Leave things as they were found, for the next run to try again.
+            std::error_code ignored;
+            if (fs::exists(partial, ignored)) fs::rename(partial, package, ignored);
+            return Recovered::Failed;
+        }
+
+        std::error_code ignored;
+        fs::remove(marker, ignored);
+        fs::remove_all(partial, ignored);
+        return Recovered::Restored;
+    }
+
+    inline Recovered Recover(const std::filesystem::path& package)
+    {
+        std::error_code ec;
+        return Recover(package, ec);
+    }
 }

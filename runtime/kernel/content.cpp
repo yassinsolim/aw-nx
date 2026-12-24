@@ -26,6 +26,7 @@
 #include "objects.h"
 #include "volume.h"
 #include "content_route.h"
+#include "save_package.h"
 #include "../guest.h"
 #include "../log.h"
 #include "../env.h"
@@ -39,6 +40,8 @@
 #include <cctype>
 #include <cstring>
 #include <filesystem>
+#include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -102,35 +105,57 @@ namespace
     // A clearing disposition means the title wants the package empty to write a
     // new save into. Deleting the old one outright is what the console does,
     // but it opens a window as long as the title's own write in which the
-    // player has no save at all -- and on Android the low memory killer can
-    // take the process away inside it, which costs a campaign. The old package
-    // moves aside instead, one generation deep, so some whole save is always on
-    // disk under one name or the other.
-    //
-    // Nothing reads the backup automatically: the save is the title's own
-    // format and there is no way from here to tell a truncated one from a
-    // short one. Recovery is renaming "<name>.bak" back over "<name>".
+    // player has no save at all -- and the process can end inside it: the HOME
+    // menu's close, a flat battery, Android's low memory killer. The old
+    // package moves aside instead, one generation deep, and the new one is
+    // marked as being written until the title closes it; a later run that
+    // finds the mark puts the old one back (save_package.h).
     void RotatePackage(const fs::path& package)
     {
         std::error_code ec;
-        fs::path backup = package;
-        backup += ".bak";
-
-        fs::remove_all(backup, ec);
-        ec.clear();
-        fs::rename(package, backup, ec);
-        if (!ec)
-        {
+        if (savepackage::Rotate(package, ec) == savepackage::Rotated::Kept)
             LOGK("content: kept the previous %s as %s", package.filename().string().c_str(),
-                 backup.filename().string().c_str());
-            return;
-        }
+                 savepackage::Backup(package).filename().string().c_str());
+        else
+            LOGW("content: cannot keep a backup of %s (%s); emptying it in place",
+                 package.string().c_str(), ec.message().c_str());
+    }
 
-        // Could not move it aside, and the title still needs the name empty.
-        LOGW("content: cannot keep a backup of %s (%s); emptying it in place",
-             package.string().c_str(), ec.message().c_str());
-        ec.clear();
-        fs::remove_all(package, ec);
+    // Packages this process has mounted emptied and the title has not closed
+    // yet, by drive: their marks are this run's, not a dead one's.
+    std::mutex g_writingLock;
+    std::map<std::string, fs::path> g_writing;
+
+    bool BeingWritten(const fs::path& package)
+    {
+        std::lock_guard<std::mutex> lock(g_writingLock);
+        for (const auto& [drive, writing] : g_writing)
+            if (writing == package) return true;
+        return false;
+    }
+
+    // What an earlier run left half written goes back to the save before it.
+    void RecoverPackage(const fs::path& package)
+    {
+        if (BeingWritten(package)) return;
+        std::error_code ec;
+        switch (savepackage::Recover(package, ec))
+        {
+        case savepackage::Recovered::Nothing: break;
+        case savepackage::Recovered::Restored:
+            LOGW("content: the last save of %s was cut off before it was closed; the previous one is back",
+                 package.filename().string().c_str());
+            break;
+        case savepackage::Recovered::Dropped:
+            LOGW("content: the last save of %s was cut off before it was closed, and there is no earlier one",
+                 package.filename().string().c_str());
+            break;
+        case savepackage::Recovered::Failed:
+            LOGW("content: the last save of %s was cut off before it was closed; cannot put %s back (%s)",
+                 package.filename().string().c_str(),
+                 savepackage::Backup(package).filename().string().c_str(), ec.message().c_str());
+            break;
+        }
     }
 
     // XCONTENTTYPE_MARKETPLACE: what a downloaded map pack is.
@@ -831,6 +856,7 @@ PPC_FUNC(__imp__XamContentCreateEx)
         return;
     }
     const fs::path package = SaveRoot() / file;
+    RecoverPackage(package);
     std::error_code ec;
     const bool existed = fs::is_directory(package, ec);
 
@@ -854,6 +880,15 @@ PPC_FUNC(__imp__XamContentCreateEx)
     if (!result && clear && existed) RotatePackage(package);
     if (!result && !fs::create_directories(package, ec) && !fs::is_directory(package, ec))
         result = X_ERROR_PATH_NOT_FOUND;
+
+    if (!result && clear)
+    {
+        if (!savepackage::MarkWriting(package))
+            LOGW("content: cannot mark %s as being written; a save cut off now would not be noticed",
+                 package.filename().string().c_str());
+        std::lock_guard<std::mutex> lock(g_writingLock);
+        g_writing[drive] = package;
+    }
 
     if (!result)
     {
@@ -886,6 +921,18 @@ PPC_FUNC(__imp__XamContentClose)
     if (!drive.empty())
     {
         UnmountDevice(drive);
+        // The title is done writing the package: what is in it now is the
+        // whole save, and the mark comes off.
+        fs::path written;
+        {
+            std::lock_guard<std::mutex> lock(g_writingLock);
+            if (auto it = g_writing.find(drive); it != g_writing.end())
+            {
+                written = it->second;
+                g_writing.erase(it);
+            }
+        }
+        if (!written.empty()) savepackage::MarkWritten(written);
         LOGK("content: closed %s:", drive.c_str());
     }
     CompleteOverlapped(ctx.r4.u32, X_ERROR_SUCCESS);
