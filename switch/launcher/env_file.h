@@ -91,8 +91,16 @@ namespace launcher
                 std::remove(temporary.c_str());
                 return false;
             }
-            std::remove(backup.c_str());
-            const bool moved = std::rename(path, backup.c_str()) == 0;
+            // The backup goes only when there is a file to take its place: after
+            // a save stopped between its renames it is the only copy, and
+            // removing it first would leave nothing if this save stopped too.
+            struct stat st{};
+            bool moved = false;
+            if (stat(path, &st) == 0)
+            {
+                std::remove(backup.c_str());
+                moved = std::rename(path, backup.c_str()) == 0;
+            }
             if (std::rename(temporary.c_str(), path) == 0) return true;
             if (moved) std::rename(backup.c_str(), path);
             std::remove(temporary.c_str());

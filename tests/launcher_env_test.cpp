@@ -82,6 +82,12 @@ int main()
         Check(back.lines == env.lines, "a save stopped between its renames is read from the backup");
         env.Set("AWNX_FOV", "90");
         Check(env.Save(folder.c_str(), path.c_str()), "and the next save is made");
+        // The backup was the only copy: that save must not have removed it
+        // before its own file was in place, or losing power then too would
+        // leave no settings at all. It is still there afterwards.
+        launcher::Env kept;
+        kept.Load((path + ".bak").c_str());
+        Check(kept.Get("MW2_NAME", "") == "Player", "and the backup, the only copy until then, was not removed first");
         back.Load(path.c_str());
         Check(back.Get("AWNX_FOV", "") == "90" && back.Get("MW2_NAME", "") == "Player", "and holds all of it");
     }
