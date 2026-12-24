@@ -7,6 +7,15 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **A title update or pack the setup left short on the SD card is copied
+  again.** `switch/setup.sh` and `switch/windows/build.ps1 -CopyGame` passed
+  over any package whose name was already in the card's `dlc` folder, so one
+  a run left short -- the card filled up, the reader was unplugged, the run
+  was stopped -- stayed short however often the setup was run again: the
+  launcher does not count it and the game refuses it ("is incomplete").
+  A package is now kept only when the card's copy has the same size, and
+  copied again otherwise (`switch/sd_copy.sh`, `tests/sd_copy_test.py`).
+
 - **A Compatibility Pack or title update only partly on the SD card is no
   longer counted as installed.** A copy from a PC that stopped part-way, or
   the `.part` that Install from disc leaves when the console loses power, has
