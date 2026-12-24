@@ -387,13 +387,15 @@ namespace
         answer.note = name;
         if (!in.Ok() || !FileName(name)) { answer.error = kParamParseError; return; }
         if (owner != player.xuid) { answer.error = kPermissionDenied; return; }
-        // Its backup goes too, or Recover would bring the file back.
+        // Its backup goes too, or Recover would bring the file back; and goes
+        // first, so that losing power between the two leaves the file as it
+        // was rather than its previous contents to be put back in its place.
         const fs::path path = player.Folder(owner) / name;
         fs::path backup = path;
         backup += ".bak";
         std::error_code ec;
-        const bool removed = fs::remove(path, ec);
         const bool backedUp = fs::remove(backup, ec);
+        const bool removed = fs::remove(path, ec);
         if (!removed && !backedUp) answer.error = kNoFile;
     }
 
