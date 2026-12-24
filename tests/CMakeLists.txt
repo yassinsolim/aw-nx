@@ -562,6 +562,17 @@ add_test(NAME sp-stores-switch2-0 COMMAND sp-stores-switch2-0-test)
 add_test(NAME sp-stores-switch2-1 COMMAND sp-stores-switch2-1-test)
 endif()
 
+# ---- the Switch launcher's .env -----------------------------------------------
+# switch/launcher/env_file.h: the player's settings survive a save that does not
+# finish (a full SD card, or the power going part-way), and a save stopped
+# between its renames is found again. POSIX only: the test stops writes with
+# RLIMIT_FSIZE.
+if(NOT WIN32)
+add_executable(launcher-env-test "${CMAKE_CURRENT_SOURCE_DIR}/launcher_env_test.cpp")
+target_include_directories(launcher-env-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../switch/launcher")
+add_test(NAME launcher-env COMMAND launcher-env-test)
+endif()
+
 # ---- the Switch launcher's package scan ---------------------------------------
 # switch/launcher/content.cpp on packages made in the test: whole ones are
 # counted, ones cut short (a stopped copy, a `.part` left by losing power) are

@@ -111,6 +111,15 @@ port's changes, which this fork shares its runtime with, are in
   frame rate and the mixer's late frames did not change beyond the spread of the
   runs. Not listened to. `MW2_XMA_STATS=1` logs the time spent in FFmpeg's
   decode.
+- **The launcher's settings (`sdmc:/aw-nx/.env`) are saved whole or not at
+  all.** The launcher rewrote the file in place at every start of the game
+  and every change of a setting; losing power or a full SD card part-way left
+  it empty or cut short, and the player name, the relay password and every
+  choice were gone. It now writes `.env.tmp`, syncs it, moves the old file to
+  `.env.bak` and renames the new one into place, and reads `.env.bak` when
+  `.env` is missing; the backup is kept while it is the only copy
+  (`switch/launcher/env_file.h`, `tests/launcher_env_test.cpp`).
+
 - **The last campaign mission, Terminus, is no longer drawn nearly black.**
   Within seconds of the start of play the mission's picture went almost
   black on the Switch: the HUD and bright effects could be read and little

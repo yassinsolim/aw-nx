@@ -8,6 +8,7 @@
 // libnx console.
 #include "content.h"
 #include "disc.h"
+#include "env_file.h"
 #include "report.h"
 #include "../../runtime/switch/home.h"
 #include "../../runtime/install/launch_data.h"
@@ -126,68 +127,6 @@ namespace
         return data;
     }
 
-    // .env: one NAME=value a line. Lines the launcher does not manage stay as
-    // they are, in their order; an empty value is no line at all, which is
-    // how the runtime reads one (env::Text).
-    struct Env
-    {
-        std::vector<std::string> lines;
-
-        void Load()
-        {
-            lines.clear();
-            FILE* file = std::fopen(EnvFile(), "r");
-            if (!file) return;
-            char buffer[1024];
-            while (std::fgets(buffer, sizeof buffer, file))
-            {
-                std::string line = buffer;
-                while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
-                lines.push_back(line);
-            }
-            std::fclose(file);
-        }
-
-        int Find(const char* key) const
-        {
-            const size_t length = std::strlen(key);
-            for (size_t i = 0; i < lines.size(); i++)
-                if (lines[i].size() > length && lines[i].compare(0, length, key) == 0 && lines[i][length] == '=')
-                    return int(i);
-            return -1;
-        }
-
-        bool Has(const char* key) const { return Find(key) >= 0; }
-
-        std::string Get(const char* key, const std::string& fallback) const
-        {
-            const int at = Find(key);
-            return at < 0 ? fallback : lines[size_t(at)].substr(std::strlen(key) + 1);
-        }
-
-        void Set(const char* key, const std::string& value)
-        {
-            const int at = Find(key);
-            if (value.empty())
-            {
-                if (at >= 0) lines.erase(lines.begin() + at);
-                return;
-            }
-            const std::string line = std::string(key) + "=" + value;
-            if (at >= 0) lines[size_t(at)] = line;
-            else lines.push_back(line);
-        }
-
-        bool Save() const
-        {
-            mkdir(Folder(), 0777);
-            FILE* file = std::fopen(EnvFile(), "w");
-            if (!file) return false;
-            for (const std::string& line : lines) std::fprintf(file, "%s\n", line.c_str());
-            return std::fclose(file) == 0;
-        }
-    };
-
     struct Choice
     {
         std::string value, label;
@@ -304,7 +243,7 @@ namespace
 
         void Load()
         {
-            env.Load();
+            env.Load(EnvFile());
             found = content::Scan(GameFolder(), DlcFolder());
             console = report::Read();
             nickname = Nickname();
@@ -357,7 +296,7 @@ namespace
         };
 
         PadState& pad;
-        Env env;
+        launcher::Env env;
         content::Found found;
         report::Console console;
         std::string nickname;
@@ -542,7 +481,7 @@ namespace
                 if (chosen.empty()) env.Set(s.key, "");
                 else env.Set(s.key, chosen);
             }
-            if (!env.Save()) Say(kBad, "sdmc:/aw-nx/.env could not be written.");
+            if (!env.Save(Folder(), EnvFile())) Say(kBad, "sdmc:/aw-nx/.env could not be written.");
             dirty = true;
         }
 
@@ -612,7 +551,7 @@ namespace
                 env.Set("MW2_LOG_APPEND", "");
                 env.Set("MW2_REPORT", "");
             }
-            env.Save();
+            env.Save(Folder(), EnvFile());
             if (launchData)
             {
                 if (FILE* file = std::fopen(LaunchDataFile(), "wb"))
