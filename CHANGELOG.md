@@ -29,6 +29,16 @@ port's changes, which this fork shares its runtime with, are in
   (map packs, Compatibility Packs, two title updates), each of which ends
   exactly at its last block.
 
+- **Multiplayer and Exo Zombies keep draws' indices from frame to frame by
+  default** (`MW2_INDEX_CACHE`), in place of `MW2_BALANCE`, which left them
+  converted at every draw while the renderer's thread and the graphics chip
+  were about level. Standing in Exo Zombies' first round at the console's own
+  clocks, four alternated pairs of launches (23 December 2026): 34.6 to 35.4
+  frames a second, the renderer's thread 28.0 to 26.9 ms a frame, the chip
+  unchanged, no picture difference seen in the screenshots, no fault.
+  Multiplayer was run once with it (no fault) and not compared in pairs.
+  `MW2_INDEX_CACHE=0` in `.env` turns it off; the campaign is unchanged.
+
 - **The write watch asks sixteen pages at a time in multiplayer and Exo
   Zombies too, and a range's last pages with them.** In a run of Exo
   Zombies at the highest clocks (22 December 2026) the renderer's thread
