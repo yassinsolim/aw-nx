@@ -49,6 +49,16 @@ add_executable(durable-test
 target_include_directories(durable-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME durable COMMAND durable-test)
 
+# ---- save packages ---------------------------------------------------------
+# A save cut off between the title emptying its package and closing it (HOME
+# close, power loss, a crash) is replaced by the previous one on the next run;
+# a closed save, a first save and a backup that is not a package are left alone.
+add_executable(save-package-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/save_package_test.cpp"
+    "${MW2_RUNTIME}/kernel/durable.cpp")
+target_include_directories(save-package-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME save_package COMMAND save-package-test)
+
 # ---- achievements ----------------------------------------------------------
 # The SPA's reader on an XDBF made in the test and on damaged ones, the XEX
 # resource the SPA is found by, the unlock file (once only, on disk before the
