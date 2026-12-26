@@ -7,11 +7,33 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **A title update or pack the setup left short on the SD card is copied
+  again.** `switch/setup.sh` and `switch/windows/build.ps1 -CopyGame` passed
+  over any package whose name was already in the card's `dlc` folder, so one
+  a run left short -- the card filled up, the reader was unplugged, the run
+  was stopped -- stayed short however often the setup was run again: the
+  launcher does not count it and the game refuses it ("is incomplete").
+  A package is now kept only when the card's copy has the same size, and
+  copied again otherwise (`switch/sd_copy.sh`, `tests/sd_copy_test.py`).
+
+- **A Compatibility Pack or title update only partly on the SD card is no
+  longer counted as installed.** A copy from a PC that stopped part-way, or
+  the `.part` that Install from disc leaves when the console loses power, has
+  its header and file table but not all its blocks. The launcher counted it,
+  so it showed the pack as present and "auto" started the updated
+  multiplayer, which then refused the package ("is incomplete") and stopped
+  at its menu. The launcher's scan now applies the game's own rule: the last
+  of the blocks the header names (`0x395`) must be in the file
+  (`switch/launcher/content.cpp`, `tests/launcher_content_test.cpp`). Whole
+  packages are unaffected: the rule was checked against fifteen real ones
+  (map packs, Compatibility Packs, two title updates), each of which ends
+  exactly at its last block.
+
 - **Multiplayer and Exo Zombies keep draws' indices from frame to frame by
   default** (`MW2_INDEX_CACHE`), in place of `MW2_BALANCE`, which left them
   converted at every draw while the renderer's thread and the graphics chip
   were about level. Standing in Exo Zombies' first round at the console's own
-  clocks, four alternated pairs of launches (30 December 2026): 34.6 to 35.4
+  clocks, four alternated pairs of launches (23 December 2026): 34.6 to 35.4
   frames a second, the renderer's thread 28.0 to 26.9 ms a frame, the chip
   unchanged, no picture difference seen in the screenshots, no fault.
   Multiplayer was run once with it (no fault) and not compared in pairs.
@@ -47,6 +69,17 @@ port's changes, which this fork shares its runtime with, are in
   change with `MW2_WATCH_WIDE=0` took 15.3 ms. The screenshots showed no
   picture fault. Exo Zombies and the highest clocks were not run with the
   change. `MW2_WATCH_WIDE=0` in `.env` turns it off.
+
+- **Online player files (stats, rank, loadouts) survive losing power in the
+  middle of a save.** On the Switch a save moves the old file to
+  `<name>.bak` and then the new one into place; a power loss between the two
+  left only the `.bak`, the title was told "no such file" and its next upload
+  wrote over the backup. The backup is now put back under its name before
+  the player's files are read, as the profile and achievements already did,
+  and removing a file removes its backup first
+  (`runtime/online/demonware.cpp`, `tests/demonware_test.cpp`). One thing to
+  know: a file removed by an earlier build keeps the `.bak` that build left,
+  and comes back as it was one save before its removal.
 
 - **A GPU experiment can begin some way into the run**
   (`MW2_GPU_EXPERIMENT_AFTER=<seconds>`, an internal switch, off by default;
@@ -97,6 +130,15 @@ port's changes, which this fork shares its runtime with, are in
   frame rate and the mixer's late frames did not change beyond the spread of the
   runs. Not listened to. `MW2_XMA_STATS=1` logs the time spent in FFmpeg's
   decode.
+- **The launcher's settings (`sdmc:/aw-nx/.env`) are saved whole or not at
+  all.** The launcher rewrote the file in place at every start of the game
+  and every change of a setting; losing power or a full SD card part-way left
+  it empty or cut short, and the player name, the relay password and every
+  choice were gone. It now writes `.env.tmp`, syncs it, moves the old file to
+  `.env.bak` and renames the new one into place, and reads `.env.bak` when
+  `.env` is missing; the backup is kept while it is the only copy
+  (`switch/launcher/env_file.h`, `tests/launcher_env_test.cpp`).
+
 - **The last campaign mission, Terminus, is no longer drawn nearly black.**
   Within seconds of the start of play the mission's picture went almost
   black on the Switch: the HUD and bright effects could be read and little

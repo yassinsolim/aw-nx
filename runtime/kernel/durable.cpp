@@ -49,24 +49,24 @@ namespace
         return std::fopen(path.c_str(), mode);
 #endif
     }
+}
 
-    // A rename is only as durable as the directory entry it made, and that
-    // entry is itself in the page cache until the directory is synced. Without
-    // this a crash can leave the old name in place with nothing under it.
-    // POSIX only: Windows offers no directory handle to sync, and its rename
-    // is already ordered against the file's own data.
-    void SyncDirectory(const fs::path& directory)
-    {
+// A rename is only as durable as the directory entry it made, and that
+// entry is itself in the page cache until the directory is synced. Without
+// this a crash can leave the old name in place with nothing under it.
+// POSIX only: Windows offers no directory handle to sync, and its rename
+// is already ordered against the file's own data.
+void kernel::SyncDirectory(const fs::path& directory)
+{
 #ifndef _WIN32
-        const fs::path where = directory.empty() ? fs::path(".") : directory;
-        const int fd = ::open(where.c_str(), O_RDONLY);
-        if (fd < 0) return;
-        ::fsync(fd);
-        ::close(fd);
+    const fs::path where = directory.empty() ? fs::path(".") : directory;
+    const int fd = ::open(where.c_str(), O_RDONLY);
+    if (fd < 0) return;
+    ::fsync(fd);
+    ::close(fd);
 #else
-        (void)directory;
+    (void)directory;
 #endif
-    }
 }
 
 bool kernel::SyncStream(std::FILE* f)
