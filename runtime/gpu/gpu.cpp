@@ -19,6 +19,9 @@
 #ifdef MW2_ANDROID
 #include "../android/android.h"
 #endif
+#ifdef AW_NX_PGO_TRAINING
+#include "../pgo/training.h"
+#endif
 #include "../kernel/kernel.h"
 #include "../kernel/guest_stack.h"
 #include "vulkan/pipeline.h"
@@ -387,6 +390,9 @@ void gpu::Initialise()
     g.vblankPcr = kernel::CreateThreadBlock(0xF001);
     g.worker = std::thread(Worker);
     g.vblank = std::thread(VBlankWorker);
+#ifdef AW_NX_PGO_TRAINING
+    pgo::StartTraining();
+#endif
 }
 
 void gpu::Shutdown()

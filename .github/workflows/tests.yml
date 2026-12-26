@@ -68,6 +68,9 @@ jobs:
       - name: Test the recompiled-code stamp
         run: python3 -B tests/ppc_stamp_test.py
 
+      - name: Test the runtime's recorded profile
+        run: python3 -B tests/switch_pgo_test.py
+
       - name: Test the script interpreter's compile-time hint
         run: python3 -B tests/tune_ppc_test.py
 

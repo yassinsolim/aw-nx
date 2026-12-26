@@ -207,6 +207,62 @@ target_compile_options(aw_nx PRIVATE -fwrapv
     -fno-omit-frame-pointer
     $<$<COMPILE_LANGUAGE:CXX>:-Wno-psabi -Wno-attributes>)
 
+# ---- the recorded profile ----------------------------------------------------
+# GCC's profile-guided optimisation of the runtime (docs/building.md, "The
+# runtime's profile"). The recompiled code, NVK and the XMA decoder are not in it.
+#   use        built with the counts in switch/pgo, recorded on a console
+#   generate   the training program: counters in every runtime source, written
+#              to sdmc:/aw-nx/pgo (runtime/pgo/training_switch.cpp)
+#   off        neither; the Switch 2's default, where it was never measured
+set(PGO_DEFAULT "use")
+if(NINTENDO_SWITCH2)
+    set(PGO_DEFAULT "off")
+endif()
+set(AW_NX_PGO "${PGO_DEFAULT}" CACHE STRING "The runtime's recorded profile: use, generate or off")
+set(PGO_PROFILE "${CMAKE_CURRENT_SOURCE_DIR}/pgo/mp.json.xz")
+if(AW_NX_TITLE STREQUAL "aw")
+    set(PGO_PROFILE "${CMAKE_CURRENT_SOURCE_DIR}/pgo/sp.json.xz")
+endif()
+if(AW_NX_PGO STREQUAL "generate")
+    # No value profiling: libgcov's indirect-call profiler keeps its state in
+    # tpidr_el0, which Horizon's threads do not set. Counters are plain adds,
+    # so threads lose some of each other's: -fprofile-correction below. The
+    # .gcno files name the functions for tools/switch_pgo.py.
+    set(PGO_FLAGS -fprofile-generate=sdmc:/aw-nx/pgo -ftest-coverage -fno-profile-values
+        -fprofile-update=single)
+    target_sources(aw_nx PRIVATE "${ROOT}/runtime/pgo/training_switch.cpp")
+    target_compile_definitions(aw_nx PRIVATE AW_NX_PGO_TRAINING=1)
+    target_link_libraries(aw_nx PRIVATE gcov)
+elseif(AW_NX_PGO STREQUAL "use")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(PGO_DIR "${CMAKE_BINARY_DIR}/pgo")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${ROOT}/tools/switch_pgo.py" unpack
+        "${PGO_PROFILE}" "${PGO_DIR}" --gcc "${CMAKE_CXX_COMPILER_VERSION}" COMMAND_ERROR_IS_FATAL ANY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PGO_PROFILE}" "${ROOT}/tools/switch_pgo.py")
+    # Partial training: code the recording never reached is optimised as
+    # without a profile, not for size. A function changed since the recording
+    # no longer fits its counts and is built without them, silently.
+    set(PGO_FLAGS "-fprofile-use=${PGO_DIR}" -fprofile-partial-training -fprofile-correction
+        -Wno-missing-profile -Wno-coverage-mismatch)
+elseif(NOT AW_NX_PGO STREQUAL "off")
+    message(FATAL_ERROR "AW_NX_PGO must be use, generate or off, not '${AW_NX_PGO}'")
+endif()
+if(PGO_FLAGS)
+    list(APPEND PGO_FLAGS "-fprofile-prefix-path=${CMAKE_BINARY_DIR}")
+    set(PGO_SOURCES ${RUNTIME_SOURCES})
+    # The crash report runs where little may be touched; the stubs are generated.
+    list(REMOVE_ITEM PGO_SOURCES "${ROOT}/runtime/switch/crash_switch.cpp" "${PPC_DIR}/stubs_generated.cpp")
+    list(FILTER PGO_SOURCES EXCLUDE REGEX "\\.S$")
+    set_property(SOURCE ${PGO_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${PGO_FLAGS})
+    foreach(source ${PGO_SOURCES})     # a new profile builds its sources again
+        string(REGEX REPLACE "\\.[a-z]+$" "" unit "CMakeFiles/aw_nx.dir${source}")
+        string(REPLACE "/" "#" unit "${unit}")
+        if(AW_NX_PGO STREQUAL "use" AND EXISTS "${PGO_DIR}/${unit}.gcda")
+            set_property(SOURCE "${source}" APPEND PROPERTY OBJECT_DEPENDS "${PGO_DIR}/${unit}.gcda")
+        endif()
+    endforeach()
+endif()
+
 # ---- the XMA decoder ---------------------------------------------------------
 add_subdirectory("${ROOT}/third_party/ffmpeg-xenia" ffmpeg-xenia)
 target_link_libraries(aw_nx PRIVATE ffmpeg_xma)
