@@ -1269,7 +1269,7 @@ void horizon::ApplyDefaults()
     // round, the thread about level with the chip, the balance never turned
     // them on (a fifth over in two windows of play is its rule). Always kept,
     // standing there at the console's own clocks, four alternated pairs of
-    // launches, 30 December 2026: the thread 28.0 -> 26.9 ms a frame (its own
+    // launches, 23 December 2026: the thread 28.0 -> 26.9 ms a frame (its own
     // work 26.7 -> 24.7), 34.6 -> 35.4 frames a second, the chip's 26 ms as
     // before, and no picture difference seen in the screenshots. Multiplayer
     // was not compared in pairs this way. 0 in .env turns each off, and
