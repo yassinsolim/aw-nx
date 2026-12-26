@@ -188,6 +188,35 @@ cannot make the game wrong.
 `runtime/cpu_level.cpp` is compiled to machine code at once (`-fno-lto`), so
 that none of the higher level's code is mixed into the check that runs before it.
 
+### The runtime's profile
+
+The Switch's programs are GCC's work (`switch/CMakeLists.txt`), and their
+runtime is built with a recorded profile of its own: `switch/pgo/mp.json.xz`
+for the two multiplayer programs and `switch/pgo/sp.json.xz` for the
+campaign's. The recompiled game code (clang), NVK and the XMA decoder are not
+in it. The CMake option `AW_NX_PGO` is `use` unless said, `generate` for the
+program a profile is recorded with, or `off`; it is `off` unless said for the
+Switch 2, where it was not measured.
+
+GCC finds a function's counts by a number made from its name and, for one
+that is not exported, from the paths of the build. The files in `switch/pgo/`
+hold the counts by name, and `tools/switch_pgo.py` makes GCC's own files from
+them when CMake configures.
+
+To record again, after large changes to the runtime:
+
+1. Build the title with `-DAW_NX_PGO=generate` in a build folder of its own.
+   Its counters slow it down.
+2. Create `sdmc:/aw-nx/pgo` and play. The counters start `MW2_PGO_AFTER`
+   seconds after the renderer does (150 unless said), so that the loads are
+   left out, and are written `MW2_PGO_FOR` seconds later (120). Several maps
+   can be added up: take the files off the card between runs.
+3. `python3 tools/switch_pgo.py pack <build folder> switch/pgo/mp.json.xz
+   <folder of .gcda>...`, with the checkout the program was built from.
+
+A function changed since the recording is built without its counts, as on the
+desktop.
+
 ## The launcher
 
 `mw2-launcher` (`launcher/`) is built with every build directory, beside
@@ -464,6 +493,7 @@ A diagnostics build links winpthreads statically, for `clock_gettime`.
 | `capture_by_hand.sh`, `capture_xenia.sh` | RenderDoc captures from this runtime or from Xenia |
 | `rd_run.sh` | runs a RenderDoc analysis script and closes RenderDoc afterwards; the only way to run one |
 | `pgo_record.sh` | records the profiles in `pgo/` ([Optimisation](#optimisation)) |
+| `switch_pgo.py` | packs and unpacks the Switch runtime's profiles in `switch/pgo/` ([The runtime's profile](#the-runtimes-profile)) |
 | `rd_thumbs.sh` | the picture from every `.rdc` as a PNG, plus a contact sheet |
 | `flash_hunt.sh`, `flash_hunt_report.py`, `flash_draws.py` | the flash hunt: mark flashes in play, then compare the marked frame's draws with its neighbours' |
 

@@ -7,6 +7,21 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **The runtime is compiled with a profile recorded on the console: the
+  renderer's thread takes 9-16% less time a frame in multiplayer.** GCC lays
+  the runtime out and inlines by how often each branch ran in play
+  (`AW_NX_PGO=use`, the Switch's default; the counts are in `switch/pgo/`,
+  [docs/building.md](docs/building.md#the-runtimes-profile)). Switch OLED,
+  stock clocks, 26 December 2026, each build run in turn: Terrace, standing,
+  about 2820 draws, 31 to 36 fps (thread 33.3 to 28.0 ms, two runs each, on
+  0.3.6); Sideshow, which the profile was not recorded on, 50.7 to 52.1 fps
+  (18.1 to 16.4 ms, two each); Exo Zombies at 2000-2250 draws 33.6 to 34.7
+  fps (27.8 to 24.8 ms, one each); Terminus at 4000-5000 draws 17.6 to 19.4
+  fps (56 to 47 ms, one each). Where the graphics chip holds the frame the
+  thread's gain is not seen in the frame rate. Some runs of both builds have
+  bursts of long frames that are not explained. Seoul's street was not
+  measured: reaching it takes a player.
+
 ## 0.3.6
 
 - **A save cut off before it was finished is replaced by the one before it.**
