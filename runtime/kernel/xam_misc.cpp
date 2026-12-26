@@ -2,6 +2,7 @@
 // rather than a logging stub.
 #include <ppc_recomp_shared.h>
 #include "title.h"
+#include "guest_stack.h"
 #include "kernel.h"
 #include "objects.h"
 #include "../guest.h"
@@ -80,6 +81,7 @@ namespace
     {
         crash::RegisterThread("xam task");
         const uint32_t stack = kernel::AllocateGuest(kTaskStack, 0x1000);
+        kernel::NoteGuestStack(stack, kTaskStack);
         const uint32_t pcr = kernel::CreateThreadBlock(kernel::NewThreadId());
         PPCFunc* fn = kernel::GuestFunction(routine);
         if (!stack || !pcr || !fn)

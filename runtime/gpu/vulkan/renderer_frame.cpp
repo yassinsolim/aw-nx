@@ -263,6 +263,7 @@ namespace vk::renderer::detail
         });
         BeginSegmentBuffer();
         PassTimesBegin(g.slot);
+        ExperimentFrame();
         g.arenaUsed = 0;
         BeginKeptVertices();
         BeginIndexCache();

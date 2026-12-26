@@ -1,6 +1,7 @@
 // Guest threads. Each gets a host thread, its own guest stack, its own KPCR
 // block for r13, and its own PPCContext.
 #include <ppc_recomp_shared.h>
+#include "guest_stack.h"
 #include "kernel.h"
 #include "objects.h"
 #include "../guest.h"
@@ -225,7 +226,9 @@ PPC_FUNC(__imp__ExCreateThread)
     t->xapiStartup = xapiStartup;
     t->startAddress = startAddress;
     t->startContext = startContext;
-    t->stackBase = kernel::AllocateGuest(std::max(stackSize, kDefaultStackSize), 0x1000);
+    const uint32_t stackBytes = std::max(stackSize, kDefaultStackSize);
+    t->stackBase = kernel::AllocateGuest(stackBytes, 0x1000);
+    kernel::NoteGuestStack(t->stackBase, stackBytes);
 
     t->pcr = kernel::CreateThreadBlock(t->threadId);
     if (!t->stackBase || !t->pcr) { ctx.r3.u64 = X_STATUS_NO_MEMORY; return; }

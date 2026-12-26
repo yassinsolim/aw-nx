@@ -802,6 +802,20 @@
 #define T_DATA_AimAssistState     0x828372B0u
 #define T_AIMASSIST_FOV_SCALE     T_AIM_TURN_RATE_SCALE
 
+// The job worker on hardware thread 1 and the menus' lock (aw_gate_job.cpp).
+// Job 34 of the workers' table, the menus' Lua collection: (a pointer, passed
+// on by the dispatcher sub_825E0748; the job reads the word it points to),
+// and its first act is to enter the lock. The title's critical sections are a
+// table of 28-byte ones at 844AE980, entered, tried (1 when it was entered)
+// and left by their index; the menus' is 43. And the wait of a job on that
+// hardware thread: the gate set, Sleep(0), Sleep(1) if the millisecond count
+// did not move, the gate cleared -- Sleep(1) alone on any other.
+#define T_LUI_CollectJob        821C8D78
+#define T_Sys_TryEnterCriticalSection 824ADCE0
+#define T_Sys_LeaveCriticalSection    824ADCC8
+#define T_Job_WaitAMoment       825C2790
+#define T_CRITSECT_LUI          43u
+
 #elif defined(COD4_TITLE) && defined(COD4_TITLE_MP)
 
 #define MW2_TITLE_NAME  "CoD4 multiplayer"

@@ -23,6 +23,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/cpu.h>
 #include <libavutil/error.h>
 #include <libavutil/log.h>
 }
@@ -73,6 +74,10 @@ namespace
         return on;
     }
 #define XMATRACE(...) do { if (Trace()) LOGK("xma: " __VA_ARGS__); } while (false)
+
+    // MW2_XMA_STATS=1: what FFmpeg's frame decode (the part MW2_XMA_NEON changes)
+    // costs, running totals every 4096 decodes, on whichever thread kicked.
+    std::atomic<uint64_t> g_decodes{ 0 }, g_decodeNs{ 0 };
 
     // Errors are per frame and a broken stream repeats them; keep the first few.
     std::atomic<uint32_t> g_errors{ 0 };
@@ -642,6 +647,22 @@ namespace
 
         bool DecodePacket()
         {
+            static const bool stats = diag::Flag("MW2_XMA_STATS");
+            if (!stats) return SendAndReceive();
+            const auto began = std::chrono::steady_clock::now();
+            const bool decoded = SendAndReceive();
+            const uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                             std::chrono::steady_clock::now() - began).count());
+            const uint64_t total = g_decodeNs.fetch_add(ns, std::memory_order_relaxed) + ns;
+            const uint64_t count = g_decodes.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (count % 4096 == 0)
+                LOGI("xma: stats: %llu decodes, %.1f ms in FFmpeg, %.2f us each", (unsigned long long)count,
+                     double(total) / 1e6, double(total) / 1e3 / double(count));
+            return decoded;
+        }
+
+        bool SendAndReceive()
+        {
             int ret = avcodec_send_packet(av_, packet_);
             if (ret < 0)
             {
@@ -884,6 +905,17 @@ namespace
 void apu::xma::Initialise()
 {
     av_log_set_callback(AvLog);
+
+#ifdef MW2_XMA_HAS_NEON
+    // The NEON inverse transform and float vector loops the build carries
+    // (third_party/ffmpeg-xenia). Unset, FFmpeg sees no CPU features and runs
+    // its portable C. Set before any decoder is opened: that is when both pick.
+    if (env::Flag("MW2_XMA_NEON"))
+    {
+        av_force_cpu_flags(AV_CPU_FLAG_NEON);
+        LOGI("xma: decoding with NEON (MW2_XMA_NEON)");
+    }
+#endif
 
     // The contexts live in physical memory: the title finds a context's
     // hardware index by taking its physical address from the register.

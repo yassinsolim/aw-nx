@@ -20,6 +20,7 @@
 #include "../android/android.h"
 #endif
 #include "../kernel/kernel.h"
+#include "../kernel/guest_stack.h"
 #include "vulkan/pipeline.h"
 #include "vulkan/presenter.h"
 #include "vulkan/renderer.h"
@@ -100,7 +101,12 @@ namespace
             }
             return;
         }
-        thread_local uint32_t stack = kernel::AllocateGuest(64 * 1024, 0x1000);
+        thread_local uint32_t stack = []
+        {
+            const uint32_t base = kernel::AllocateGuest(64 * 1024, 0x1000);
+            if (base) kernel::NoteGuestStack(base, 64 * 1024);
+            return base;
+        }();
         if (!stack) return;
         PPCContext ctx{};
         ctx.r1.u32  = (stack + 64 * 1024 - 0x100) & ~0xFu;

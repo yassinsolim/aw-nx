@@ -76,6 +76,17 @@ namespace
                   (std::memcmp(header, "LIVE", 4) == 0 || std::memcmp(header, "PIRS", 4) == 0) &&
                   Be32(header + 0x360) == kTitleId &&
                   ((Be32(header + 0x340) + 0xFFF) & 0xF000) >> 12 == 0xB;
+        // A package cut short -- a copy stopped part-way, or the `.part` the
+        // disc install leaves when the console loses power -- is one the title
+        // cannot have: the runtime refuses it (ReadVolume::OpenPackage, "is
+        // incomplete"), so it is not counted here either, or "auto" would start
+        // the updated multiplayer without a pack it needs. The header says how
+        // many blocks the package has (0x395); the last must be in the file.
+        if (ok)
+        {
+            const uint32_t total = Be32(header + 0x395);
+            ok = std::fseek(file, 0, SEEK_END) == 0 && (!total || Offset(total - 1) + kBlock <= std::ftell(file));
+        }
         if (ok)
         {
             out.type = Be32(header + 0x344);

@@ -49,6 +49,11 @@ set(SIMDE "${AW_ROOT}/XenonRecomp/thirdparty/simde")
 add_library(ppc_recomp STATIC ${PPC_SOURCES})
 target_include_directories(ppc_recomp PRIVATE "${PPC_DIR}" "${SIMDE}" "${SIMDE}/simde")
 target_compile_definitions(ppc_recomp PRIVATE ${TITLE_DEFINITIONS})
+# runtime/mmio_hook.h: the stores at an offset from r1 without the watch's mark.
+option(AW_NX_SP_UNMARKED "Guest stack stores leave no dirty mark" OFF)
+if(AW_NX_SP_UNMARKED)
+    target_compile_definitions(ppc_recomp PRIVATE AW_NX_SP_UNMARKED=1)
+endif()
 # As the top-level build: machine output, guest arithmetic wraps, and the
 # hardware-register stores go through the XMA hook.
 target_compile_options(ppc_recomp PRIVATE -w -fwrapv

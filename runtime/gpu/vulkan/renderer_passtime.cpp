@@ -91,6 +91,8 @@ namespace vk::renderer::detail
             bool groups = false;
             uint64_t group = 0;
             uint16_t groupLabel = kBetween;
+            // The groups whose first draw the log has described.
+            std::map<std::string, bool> described;
             // MW2_TIME_STATS: the chip's own counts, summed over the frames
             // counted.
             VkQueryPool stats = VK_NULL_HANDLE;
@@ -370,7 +372,8 @@ namespace vk::renderer::detail
         label.lateForAlphaTestOff += lateForAlphaTestOff;
     }
 
-    void PassTimesDraw(uint64_t vertexShader, uint32_t forms, bool depthOnly, uint32_t indices, uint32_t vertices)
+    void PassTimesDraw(uint64_t vertexShader, uint32_t forms, bool depthOnly, uint32_t indices, uint32_t vertices,
+                       const DrawWhat& what)
     {
         if (!t.on || !t.groups || t.open == kBetween) return;
         // Never 0: the lowest bit says a group is open.
@@ -384,6 +387,21 @@ namespace vk::renderer::detail
                           (unsigned long long)vertexShader, depthOnly ? "depth " : "colour", forms);
             t.groupLabel = LabelFor(name, t.open);
             t.group = group;
+            // Once for each group: what the first of its draws is. The
+            // registers are the title's own (RB_DEPTHCONTROL, RB_BLENDCONTROL0
+            // or the pass-through blend of a draw without colour,
+            // PA_SU_SC_MODE_CNTL).
+            if (bool& said = t.described[name]; !said)
+            {
+                said = true;
+                LOGI("renderer: draw group %s: its first draw has ps %016llX, primitive %u, %s, depth control %08X,"
+                     " blend control %08X, mode control %08X",
+                     name, (unsigned long long)what.pixelShader, what.primitive,
+                     what.indexBits == 0 ? "no indices"
+                         : what.indexBits == 32 ? "32-bit indices"
+                         : what.keptIndices ? "16-bit indices drawn as they are" : "16-bit indices drawn as 32-bit",
+                     what.depthControl, what.blendControl, what.modeControl);
+            }
         }
         if (!t.counting) return;
         Label& label = t.table[t.groupLabel];

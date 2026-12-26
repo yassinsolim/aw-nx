@@ -1262,26 +1262,34 @@ void horizon::ApplyDefaults()
     // it took 33.9 ms a frame against the chip's 25.6 (2826 draws). Sampled
     // there (MW2_PROFILE=2), no stage of it is a large one: textures looked
     // up and bound 6.3 ms, constants and vertex data 5.7, indices converted
-    // 3.0, let-go images destroyed 0.8. Two of the campaign's levers for it,
-    // measured as three alternated pairs of launches, 15 December 2026: the
-    // kept indices following whichever of the thread and the chip holds the
-    // frames back (MW2_BALANCE; the cull is off here, so the balance moves
-    // the indices alone) and let-go textures destroyed on a thread of their
-    // own (MW2_TEXTURE_DESTROYER). Terrace: the thread 33.9 -> 31.8 ms a
-    // frame, 29.4 -> 31.2 frames a second, the chip +0.3 ms, the same draws
-    // and the same picture. Exo Zombies' first round, where the chip's
-    // 26.8 ms is over the thread's 25.9: the balance stayed on the chip's
-    // side in every window and the rate was as before (34.5 to 35.1 frames a
-    // second in the runs of 2110 draws, with the two or without). 0 in .env
-    // turns each off.
-    setenv("MW2_BALANCE", "1", 0);
+    // 3.0, let-go images destroyed 0.8. Two levers for it: draws keep their
+    // indices from frame to frame (MW2_INDEX_CACHE) and let-go textures are
+    // destroyed on a thread of their own (MW2_TEXTURE_DESTROYER). The kept
+    // indices followed MW2_BALANCE here before, and in Exo Zombies' first
+    // round, the thread about level with the chip, the balance never turned
+    // them on (a fifth over in two windows of play is its rule). Always kept,
+    // standing there at the console's own clocks, four alternated pairs of
+    // launches, 23 December 2026: the thread 28.0 -> 26.9 ms a frame (its own
+    // work 26.7 -> 24.7), 34.6 -> 35.4 frames a second, the chip's 26 ms as
+    // before, and no picture difference seen in the screenshots. Multiplayer
+    // was not compared in pairs this way. 0 in .env turns each off, and
+    // MW2_BALANCE=1 there has the indices follow the balance again.
+    setenv("MW2_INDEX_CACHE", "1", 0);
     setenv("MW2_TEXTURE_DESTROYER", "1", 0);
+    // The write watch asks sixteen pages at a time here as in the campaign
+    // (MW2_WATCH_WIDE, docs/switches.md): asked a page at a time, its tables
+    // were about 8% of the ring consumer's running samples in a profile of
+    // Exo Zombies at the highest clocks (115 s long, about 67 s of it play,
+    // 22 December 2026). In that run the thread held the frame: 18.6 ms of
+    // its 19.8, the chip's 15.2, the game's own figures over 97 s of play.
+    // The answers are the same ones. What it gives here is not measured. 0
+    // in .env turns it off.
+    setenv("MW2_WATCH_WIDE", "1", 0);
     // Left off: MW2_VIEW_CULL leaves draws out, and MW2_TEXTURE_TRUST_WATCH
-    // and MW2_WATCH_WIDE are not measured here on their own. In play in the
-    // hand (the chip's 18.9 ms of the frame's 21.4) all of the thread's
-    // levers and the cull with the balance made no difference to the frame
-    // (+0.1 +- 0.8 and +0.2 +- 0.9 ms, the same Terrace twice, 14 December
-    // 2026).
+    // is not measured here on its own. In play in the hand (the chip's 18.9
+    // ms of the frame's 21.4) all of the thread's levers and the cull with
+    // the balance made no difference to the frame (+0.1 +- 0.8 and +0.2 +-
+    // 0.9 ms, the same Terrace twice, 14 December 2026).
 #endif
     LOGI("switch: pipeline cache %s, shader cache %s, async pipelines %s, post effects %s, no MSAA %s, no shadow %s,"
          " host-order vertices %s, adaptive %s, detail bias %s",

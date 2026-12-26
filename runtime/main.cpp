@@ -8,6 +8,7 @@
 #include "diagnostics.h"
 #include "env.h"
 #include "kernel/kernel.h"
+#include "kernel/guest_stack.h"
 #include "kernel/volume.h"
 #include "gpu/gpu.h"
 #include "gpu/vulkan/pipeline.h"
@@ -403,6 +404,7 @@ int mw2::Run(int argc, char** argv)
     constexpr uint32_t kStackSize = 1u << 20;
     uint32_t stackBase = kernel::AllocateGuest(kStackSize, 0x1000);
     if (!stackBase) { LOGE("could not allocate guest stack"); return 1; }
+    kernel::NoteGuestStack(stackBase, kStackSize);
     uint32_t stackTop = (stackBase + kStackSize - 0x100) & ~0xFu;
 
     // r13 is the Xbox 360 thread pointer (KPCR). The recompiled code makes ~1100

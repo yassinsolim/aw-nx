@@ -380,6 +380,7 @@ bool vk::renderer::Initialise()
     StartPostScene();
     vk::gpu_time::Start(g.physical, g.device, g.queue, vk::pipeline::QueueFamily(), scene || adaptive::On());
     StartPassTimes();
+    ExperimentStart();
 
     VkFenceCreateInfo fence{ VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
     for (State::Slot& slot : g.slots)

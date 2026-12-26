@@ -16,6 +16,11 @@ namespace kernel
     // kernel's page cache, which is written back whenever the kernel chooses.
     bool SyncStream(std::FILE* f);
 
+    // Makes the renames, creations and removals in `directory` reach storage,
+    // as SyncStream does for a file's bytes. Does nothing where the host gives
+    // no directory handle to sync (Windows).
+    void SyncDirectory(const std::filesystem::path& directory);
+
     // Writes `path` so that losing the process part-way cannot destroy what was
     // there before: a temporary beside it, synced, then renamed over it, with
     // the previous contents kept as "<path>.bak".

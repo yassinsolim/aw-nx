@@ -9,6 +9,154 @@ port's changes, which this fork shares its runtime with, are in
 
 ## 0.3.6
 
+- **A save cut off before it was finished is replaced by the one before it.**
+  A save empties its package after moving the old one to `<name>.bak`; if the
+  run ended inside the write (the HOME menu's close, a flat battery, a crash),
+  the next run found the cut-off save and nothing put the backup back. The
+  package is now marked `<name>.writing` from the mount until the title
+  closes it, and a run that finds the mark before mounting renames
+  `<name>.bak` back over `<name>`; the cut-off package is kept as
+  `<name>.partial` until the next recovery. Each step is synced to storage in
+  order, so a power cut cannot keep a mark whose close happened. Deleting a
+  save removes the backup, the partial and the mark too, and moving a
+  player's data to another number recovers it first and carries the backup
+  along (`runtime/kernel/save_package.h`, `tests/save_package_test.cpp`,
+  [docs/saves.md](docs/saves.md)). With no backup (a first save cut off) the
+  package is left for the game to judge. Not run on a console: the old
+  failure is read from the code, not seen on hardware.
+
+- **A title update or pack the setup left short on the SD card is copied
+  again.** `switch/setup.sh` and `switch/windows/build.ps1 -CopyGame` passed
+  over any package whose name was already in the card's `dlc` folder, so one
+  a run left short -- the card filled up, the reader was unplugged, the run
+  was stopped -- stayed short however often the setup was run again: the
+  launcher does not count it and the game refuses it ("is incomplete").
+  A package is now kept only when the card's copy has the same size, and
+  copied again otherwise (`switch/sd_copy.sh`, `tests/sd_copy_test.py`).
+
+- **A Compatibility Pack or title update only partly on the SD card is no
+  longer counted as installed.** A copy from a PC that stopped part-way, or
+  the `.part` that Install from disc leaves when the console loses power, has
+  its header and file table but not all its blocks. The launcher counted it,
+  so it showed the pack as present and "auto" started the updated
+  multiplayer, which then refused the package ("is incomplete") and stopped
+  at its menu. The launcher's scan now applies the game's own rule: the last
+  of the blocks the header names (`0x395`) must be in the file
+  (`switch/launcher/content.cpp`, `tests/launcher_content_test.cpp`). Whole
+  packages are unaffected: the rule was checked against fifteen real ones
+  (map packs, Compatibility Packs, two title updates), each of which ends
+  exactly at its last block.
+
+- **Multiplayer and Exo Zombies keep draws' indices from frame to frame by
+  default** (`MW2_INDEX_CACHE`), in place of `MW2_BALANCE`, which left them
+  converted at every draw while the renderer's thread and the graphics chip
+  were about level. Standing in Exo Zombies' first round at the console's own
+  clocks, four alternated pairs of launches (23 December 2026): 34.6 to 35.4
+  frames a second, the renderer's thread 28.0 to 26.9 ms a frame, the chip
+  unchanged, no picture difference seen in the screenshots, no fault.
+  Multiplayer was run once with it (no fault) and not compared in pairs.
+  `MW2_INDEX_CACHE=0` in `.env` turns it off; the campaign is unchanged.
+
+- **The write watch asks sixteen pages at a time in multiplayer and Exo
+  Zombies too, and a range's last pages with them.** In a run of Exo
+  Zombies at the highest clocks (22 December 2026) the renderer's thread
+  held the frame: 18.6 ms of the frame's 19.8, the graphics chip's 15.2,
+  the game's own figures over 97 s of play. The profile of that run is
+  115 s long, about 67 s of it play, and about 8% of that thread's running
+  samples in it were in the tables that say whether a page of guest memory
+  was written since the renderer last read it, asked one page at a time
+  (about 5% of the thread's samples for textures, the rest for vertex
+  windows and index ranges). The campaign already asked sixteen pages at
+  once (`MW2_WATCH_WIDE`, 0.5 ms of that thread's frame at Atlas's
+  funeral); multiplayer and Exo Zombies now do by default as well, and the
+  pages past a range's last whole sixteen, which were still asked one by
+  one, are asked with the sixteen that end at the range's last page. The
+  answers are meant to be the same ones, so the picture should not change.
+  What is tested in the repository is the walk over a range, which pages
+  are asked as a sixteen and where the page-at-a-time loop takes over
+  (`tests/watch_wide_test.cpp`), and that the player's
+  `MW2_WATCH_WIDE=0` is kept (`tests/switch_defaults_test.cpp`). The NEON
+  half, which reads the sixteen pages' states, bytes and stamps at once, is
+  built for the Switch alone and is not compiled by any test in the
+  repository; a review ran it under qemu-aarch64 outside the repository and
+  found no wrong answer. On a Switch (multiplayer with bots at stock clocks,
+  two runs of the main branch and two of this change, 22 December 2026) the
+  renderer's thread took 10.8 and 11.1 ms a frame with the change and 12.1
+  and 14.5 ms without, at 53.6 and 55.8 against 52.6 and 55.7 frames a
+  second: no frame-rate gain beyond the spread of the runs. One run of the
+  change with `MW2_WATCH_WIDE=0` took 15.3 ms. The screenshots showed no
+  picture fault. Exo Zombies and the highest clocks were not run with the
+  change. `MW2_WATCH_WIDE=0` in `.env` turns it off.
+
+- **Online player files (stats, rank, loadouts) survive losing power in the
+  middle of a save.** On the Switch a save moves the old file to
+  `<name>.bak` and then the new one into place; a power loss between the two
+  left only the `.bak`, the title was told "no such file" and its next upload
+  wrote over the backup. The backup is now put back under its name before
+  the player's files are read, as the profile and achievements already did,
+  and removing a file removes its backup first
+  (`runtime/online/demonware.cpp`, `tests/demonware_test.cpp`). One thing to
+  know: a file removed by an earlier build keeps the `.bak` that build left,
+  and comes back as it was one save before its removal.
+
+- **A GPU experiment can begin some way into the run**
+  (`MW2_GPU_EXPERIMENT_AFTER=<seconds>`, an internal switch, off by default;
+  without it the drawing is the same). `MW2_GPU_EXPERIMENT` then begins that
+  far into the run instead of at the first draw and logs once the frame and
+  time it began at, so one launch holds the same play without the experiment
+  and then with it. On a Switch (Exo Zombies, one run each) `scissor` and
+  `trim` both began at 178.0 s where 178 was asked for. The rule is checked on
+  the PC by `tests/experiment_gate_test.cpp`. With `MW2_TIME_DRAWS=1` the log
+  now also says, once for each group of draws, what the group's first draw is:
+  its pixel shader, primitive type, index size and the title's depth, blend
+  and mode control registers.
+
+- **A build option leaves the watch's mark off the guest's stack stores**
+  (`AW_NX_SP_UNMARKED`, off by default, so nothing changes in a normal build).
+  On the Switch every guest store clears a byte that tells the renderer the
+  memory was written; stacks are in memory the renderer never asks about, so
+  with the option the stores at an offset from r1 skip it. On a Switch (Exo
+  Zombies, two runs each way, scene size held) the frame rate did not change
+  beyond the spread of the runs (34.0 and 33.6 fps with it, 34.8 and 32.3
+  without); the frames waited for the graphics chip, and the processor time
+  saved was not measured.
+
+- **Campaign: on hardware thread 1 the menus' Lua collection job tries the menus' lock and no longer waits for it with the database thread's gate shut.**
+  A Save and Quit stalled on the loading screen in 4 of 116 runs on the
+  Switch. The thread dump of one of them (the other three have none) shows
+  the game's own threads waiting for each other: the main thread, holding
+  the menus' lock, for an asset; the database thread for the gate, which only
+  threads on its hardware thread open; the job worker on that hardware thread,
+  in the collection job, for the menus' lock. There the job now tries the
+  lock and waits the game's own moment, which opens the gate, between tries
+  (`runtime/aw_gate_job.cpp`, `tests/gate_job_test.cpp`). The log says so in
+  a bounded number of `lui:` lines: the run's first wait and its length, the
+  count of waits at 10, 100, 1000, ..., a wait of 100 moments or more, and a
+  wait still going on at its 1000th moment and at each further power of ten.
+  With the change, 38 Save and Quit runs on a Switch reached the main menu
+  and none stalled; in two of them the log shows the job waiting hundreds of
+  moments with the gate open before the menu came. That is too few runs to
+  say the stall is gone (about 87 would be needed for a fault of this rate).
+
+- **`MW2_XMA_NEON=1`: the XMA sound decoder's transform and vector loops in
+  NEON** (off unless set). On the Switch FFmpeg's decoder was built as plain C;
+  the build now carries its aarch64 NEON MDCT and vector routines too, chosen at
+  start by the switch. Under qemu on real Advanced Warfare streams 2,753 of
+  35.5 million samples differ from the C paths, all by one step of 16 bits.
+  On a Switch (Exo Zombies, two runs each way of one program, scene size held)
+  one frame decoded in about 70 µs with it and 76 µs without, 7% less; the
+  frame rate and the mixer's late frames did not change beyond the spread of the
+  runs. Not listened to. `MW2_XMA_STATS=1` logs the time spent in FFmpeg's
+  decode.
+- **The launcher's settings (`sdmc:/aw-nx/.env`) are saved whole or not at
+  all.** The launcher rewrote the file in place at every start of the game
+  and every change of a setting; losing power or a full SD card part-way left
+  it empty or cut short, and the player name, the relay password and every
+  choice were gone. It now writes `.env.tmp`, syncs it, moves the old file to
+  `.env.bak` and renames the new one into place, and reads `.env.bak` when
+  `.env` is missing; the backup is kept while it is the only copy
+  (`switch/launcher/env_file.h`, `tests/launcher_env_test.cpp`).
+
 - **The last campaign mission, Terminus, is no longer drawn nearly black.**
   Within seconds of the start of play the mission's picture went almost
   black on the Switch: the HUD and bright effects could be read and little
@@ -53,6 +201,22 @@ port's changes, which this fork shares its runtime with, are in
   720 samples); no edge on a half pixel was logged, so the half-pixel count
   changed nothing in these runs; a run without the trace switches logged
   none of the new lines. Legacy mode was not run.
+
+- **The script interpreter of multiplayer and Exo Zombies gets the campaign's
+  compile-time hint.** On a Switch OLED the Exo Zombies frame rate did not
+  change (four runs each way, stock and maximum clocks); the game's Server
+  thread used a smaller share of a core (25.3 % to 21.4 % at stock clocks,
+  22.9 % to 20.1 % at maximum). One multiplayer match with the hint ran and
+  scored; its effect on the frame rate there was not measured.
+  `switch/tune_ppc.sh` now marks the dispatch join of
+  the interpreter in `ppc_aw_mp` and `ppc_aw_mp_tu17` too: in `awmp17.elf`
+  the function goes from 12,904 instructions with 3,050 stack-slot loads and
+  stores to 9,246 with 84 (from the join to the table jump: 475 with 387, now
+  76 with 4), and in awmp's file compiled alone from 18,294 with 3,860 to
+  13,995 with 236. Needs the multiplayer code built again
+  (`switch/build.sh` compiles one file). The script now says on stderr when a
+  tree does not end with the expected number of marks (the recompiler's
+  output changed); the build goes on.
 
 ## 0.3.5
 

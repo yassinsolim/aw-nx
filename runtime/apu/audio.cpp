@@ -15,6 +15,7 @@
 #include "../movie_trace.h"
 #include "../crash.h"
 #include "../platform.h"
+#include "../kernel/guest_stack.h"
 #include "../kernel/kernel.h"
 #include "../kernel/voice.h"
 
@@ -321,6 +322,7 @@ namespace
         bool Prepare()
         {
             stackBase = kernel::AllocateGuest(kStackSize, 0x1000);
+            kernel::NoteGuestStack(stackBase, kStackSize);
             const uint32_t id = kernel::NewThreadId();
             pcr = kernel::CreateThreadBlock(id);
             if (!stackBase || !pcr) return false;

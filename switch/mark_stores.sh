@@ -9,7 +9,8 @@
 # are PPC_SP_*: on the Switch 2, which has no second view of the physical
 # bank, PPC_GB and the other macros fold the 0xC0000000 window onto the
 # 0xA0000000 one, and the stack's accesses are spared that. Everywhere else
-# PPC_GB is the base and PPC_SP_* are the plain macros. Idempotent.
+# PPC_GB is the base and PPC_SP_* are the plain macros (the Switch's stores
+# among them lose their mark in a build with AW_NX_SP_UNMARKED). Idempotent.
 #   switch/mark_stores.sh ppc_aw [ppc_aw_mp ...]
 set -euo pipefail
 unmarked='simde_mm_store_si128\(\(simde__m128i\*\)\(base|__sync_bool_compare_and_swap\(reinterpret_cast<uint(32|64)_t\*>\(base|(^|[^A-Za-z_0-9:])memset\(base'

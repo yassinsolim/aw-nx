@@ -13,9 +13,12 @@
 #include "../internal.h"
 #include "../draw_cuts.h"
 #include "../levers.h"
+#include "experiment_gate.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -349,19 +352,70 @@ namespace vk::renderer::detail
     // time goes. "scissor" draws everything through a 1x1 scissor, so no
     // pixel is shaded; "trim" makes every hardware draw its first triangle
     // alone, so what is left is the cost of the draw itself.
-    enum : uint32_t { kExperimentScissor = 1, kExperimentTrim = 2 };
+    enum : uint32_t { kExperimentScissor = vk::experiment::kScissor, kExperimentTrim = vk::experiment::kTrim };
+    namespace
+    {
+        // MW2_GPU_EXPERIMENT_AFTER=<seconds> (ExperimentStart): the experiment
+        // begins that far into the run instead of at the first draw, so one
+        // launch has the same play first without it and then with it
+        // (vk::experiment::Gate).
+        struct LateExperiment
+        {
+            vk::experiment::Gate gate;                      // the renderer's thread
+            std::chrono::steady_clock::time_point start;    // the renderer's thread
+            std::atomic<bool> late{ false };                // set once, before the first frame
+            bool begun = false;                             // the recorder's thread
+        } g_lateExperiment;
+    }
     uint32_t Experiment()
     {
         static const uint32_t asked = [] {
             const char* text = env::Text("MW2_GPU_EXPERIMENT");
             if (!text) return 0u;
-            const uint32_t which = std::strcmp(text, "scissor") == 0 ? kExperimentScissor
-                                 : std::strcmp(text, "trim") == 0    ? kExperimentTrim
-                                                                    : 0u;
+            const uint32_t which = vk::experiment::Named(text);
             LOGI("renderer: MW2_GPU_EXPERIMENT=%s%s", text, which ? "" : " is not known");
             return which;
         }();
-        return asked;
+        if (!asked) return 0;
+        return vk::experiment::Active(asked, g_lateExperiment.late.load(std::memory_order_relaxed),
+                                      g_lateExperiment.begun);
+    }
+
+    void ExperimentStart()
+    {
+        const char* after = env::Text("MW2_GPU_EXPERIMENT_AFTER");
+        if (!after) return;
+        const uint32_t asked = vk::experiment::Named(env::Text("MW2_GPU_EXPERIMENT"));
+        const uint64_t seconds = vk::experiment::Seconds(after);
+        if (!asked || !seconds)
+        {
+            LOGI("renderer: MW2_GPU_EXPERIMENT_AFTER=%s changes nothing: %s", after,
+                 !asked ? "MW2_GPU_EXPERIMENT names no experiment"
+                        : "it is not a whole number of seconds from 1 to 86400");
+            return;
+        }
+        LateExperiment& late = g_lateExperiment;
+        late.gate = vk::experiment::Gate{ asked, seconds * 1000 };
+        late.start = std::chrono::steady_clock::now();
+        late.late.store(true, std::memory_order_relaxed);
+        LOGI("renderer: MW2_GPU_EXPERIMENT=%s begins %llu s into the run (MW2_GPU_EXPERIMENT_AFTER)",
+             vk::experiment::Name(asked), (unsigned long long)seconds);
+    }
+
+    void ExperimentFrame()
+    {
+        LateExperiment& late = g_lateExperiment;
+        if (!late.gate.Pending()) return;
+        const uint64_t elapsed = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - late.start).count());
+        if (!late.gate.Begins(elapsed)) return;
+        // In the stream's order, so it is this frame's first draw that has it
+        // and no draw of the frame before.
+        Record([](VkCommandBuffer) { g_lateExperiment.begun = true; });
+        LOGI("renderer: MW2_GPU_EXPERIMENT=%s began after %llu frames, %.1f s into the run"
+             " (MW2_GPU_EXPERIMENT_AFTER=%llu)",
+             vk::experiment::Name(late.gate.asked), (unsigned long long)g.frames, double(elapsed) / 1000.0,
+             (unsigned long long)(late.gate.afterMs / 1000));
     }
 
     struct Gathering
@@ -1595,7 +1649,10 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         if (every && ++made % every == 0) throw std::bad_alloc();
     }
     gpu::detail::SetCurrentDrawStage("Draw_Record");
-    PassTimesDraw(call.vertexHash, forms, depthOnly, op.count, highestVertex - lowestVertex + 1);
+    PassTimesDraw(call.vertexHash, forms, depthOnly, op.count, highestVertex - lowestVertex + 1,
+                  DrawWhat{ uint64_t(call.pixelHash), uint32_t(call.primitive),
+                            call.indexed ? (call.index32 ? 32u : 16u) : 0u, keptIndices,
+                            uint32_t(depthControl), uint32_t(key.blendControl), uint32_t(modeCntl) });
     vk::record::Joining(op);
     if (framePart) PostSceneDrew(call.pixelHash);
     colourTarget->draws++;

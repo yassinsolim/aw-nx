@@ -58,6 +58,9 @@ file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" AW_NX_VERSION LIMIT_COUNT 1)
 # from an earlier release takes the new version with the update.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
 option(AW_NX_DIAGNOSTICS "Build the runtime's traces, dumps and reports (runtime/diagnostics.h)" ON)
+# The same option as switch/ppc's: here it builds the check that no guest stack
+# is in the watched memory (runtime/kernel/guest_stack.h).
+option(AW_NX_SP_UNMARKED "Guest stack stores leave no dirty mark" OFF)
 
 if(AW_NX_TITLE STREQUAL "aw")
     set(PPC_DIR "${ROOT}/ppc_aw")
@@ -173,6 +176,9 @@ target_compile_definitions(aw_nx PRIVATE
     MW2_XEX_SHA256_SP="${xex_hash_SP}" MW2_XEX_SHA256_MP="${xex_hash_MP}"
     MW2_DISC_SHA256_SP="${xex_hash_SP}" MW2_DISC_SHA256_MP="${xex_hash_MP}"
     $<$<BOOL:${NINTENDO_SWITCH2}>:MW2_SWITCH2=1>)
+if(AW_NX_SP_UNMARKED)
+    target_compile_definitions(aw_nx PRIVATE AW_NX_SP_UNMARKED=1)
+endif()
 set(SIMDE_DIR "${ROOT}/XenonRecomp/thirdparty/simde")
 if(NOT EXISTS "${SIMDE_DIR}/simde/simde-common.h" AND EXISTS "${ROOT}/third_party/simde/simde/simde-common.h")
     set(SIMDE_DIR "${ROOT}/third_party/simde")

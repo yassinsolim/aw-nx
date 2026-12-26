@@ -74,6 +74,12 @@ struct mw2_guest_base
 // pages a reader watches is written by an unaligned store across its end.
 // On the Switch 2 the page marked is the folded one, which the watch reads
 // as the bank's either way.
+//
+// AW_NX_SP_UNMARKED (CMake's option of the same name, OFF): the stores at an
+// offset from r1 are made without the mark, on either console. The watch reads
+// only the bytes of the bank's pages (0xA0000000 up), and every guest stack is
+// below them (kernel/guest_stack.h warns of one that is not), so those marks
+// are never read. Every other store keeps its mark, stwu's included.
 #if defined(__SWITCH__)
 extern "C" __attribute__((visibility("hidden"))) uint8_t mw2_dirty[];
 #define MW2_MARK_EA(ea) (((volatile uint8_t*)mw2_dirty)[uint32_t(ea) >> 12] = 0)
@@ -88,7 +94,13 @@ extern "C" __attribute__((visibility("hidden"))) uint8_t mw2_dirty[];
 #define PPC_STORE_U16(x, y) MW2_STORE(uint16_t, __builtin_bswap16, PPC_EA, x, y)
 #define PPC_STORE_U32(x, y) MW2_STORE(uint32_t, __builtin_bswap32, PPC_EA, x, y)
 #define PPC_STORE_U64(x, y) MW2_STORE(uint64_t, __builtin_bswap64, PPC_EA, x, y)
-#if defined(MW2_APERTURE_FOLD)
+#if defined(AW_NX_SP_UNMARKED)
+#define MW2_STORE_UNMARKED(type, swap, x, y) ((void)(*(volatile type*)(base + MW2_STACK_EA(x)) = swap(y)))
+#define PPC_SP_STORE_U8(x, y)  MW2_STORE_UNMARKED(uint8_t, MW2_SAME, x, y)
+#define PPC_SP_STORE_U16(x, y) MW2_STORE_UNMARKED(uint16_t, __builtin_bswap16, x, y)
+#define PPC_SP_STORE_U32(x, y) MW2_STORE_UNMARKED(uint32_t, __builtin_bswap32, x, y)
+#define PPC_SP_STORE_U64(x, y) MW2_STORE_UNMARKED(uint64_t, __builtin_bswap64, x, y)
+#elif defined(MW2_APERTURE_FOLD)
 #define PPC_SP_STORE_U8(x, y)  MW2_STORE(uint8_t, MW2_SAME, MW2_STACK_EA, x, y)
 #define PPC_SP_STORE_U16(x, y) MW2_STORE(uint16_t, __builtin_bswap16, MW2_STACK_EA, x, y)
 #define PPC_SP_STORE_U32(x, y) MW2_STORE(uint32_t, __builtin_bswap32, MW2_STACK_EA, x, y)
@@ -117,7 +129,8 @@ extern "C" __attribute__((visibility("hidden"))) uint8_t mw2_dirty[];
 #define PPC_ZERO(p, value, bytes) memset(p, value, bytes)
 #endif
 
-#if !defined(MW2_APERTURE_FOLD)
+// Where nothing above said otherwise, a stack's store is a store like any.
+#if !defined(PPC_SP_STORE_U8)
 #define PPC_SP_STORE_U8(x, y)  PPC_STORE_U8(x, y)
 #define PPC_SP_STORE_U16(x, y) PPC_STORE_U16(x, y)
 #define PPC_SP_STORE_U32(x, y) PPC_STORE_U32(x, y)

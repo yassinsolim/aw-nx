@@ -1,4 +1,5 @@
 #include "memory_watch.h"
+#include "watch_wide.h"
 
 #ifndef _WIN32
 #include <unistd.h>
@@ -525,25 +526,28 @@ bool gpu::watch::Unwritten(uint32_t physical, uint32_t bytes, uint64_t since)
     // are asked a page at a time below, which marks a written page Loose as
     // StateOf does. A texture's 2 MB is 512 pages, and asked one by one a
     // page's tables were 7% of the ring consumer's time at Induction's
-    // street, most of it textures asked again at a segment's end.
+    // street, most of it textures asked again at a segment's end. The pages
+    // past a range's last whole sixteen are asked with the sixteen that end
+    // at its last page (watch_wide.h): a texture's levels seldom end on one.
     if (g_wide)
     {
         const uint8x16_t watched = vdupq_n_u8(kWatched);
         const uint64x2_t stamp = vdupq_n_u64(since);
-        for (; q + 15 <= last; q += 16)
-        {
-            const uint8x16_t state = vld1q_u8(reinterpret_cast<const uint8_t*>(&g_state[q]));
+        q = wide::Walk(first, last, [&](uint32_t at) {
+            // Read as sixteen bytes: a state is one byte and nothing more.
+            static_assert(sizeof(std::atomic<uint8_t>) == 1, "g_state is read sixteen states to a register");
+            const uint8x16_t state = vld1q_u8(reinterpret_cast<const uint8_t*>(&g_state[at]));
             // The states before the dirty bytes, as StateOf's acquire has it.
             std::atomic_thread_fence(std::memory_order_acquire);
-            const uint8x16_t physicalBytes = vld1q_u8(mw2_dirty + kDirtyPhysical + q);
-            const uint8x16_t apertureBytes = vld1q_u8(mw2_dirty + kDirtyAperture + q);
+            const uint8x16_t physicalBytes = vld1q_u8(mw2_dirty + kDirtyPhysical + at);
+            const uint8x16_t apertureBytes = vld1q_u8(mw2_dirty + kDirtyAperture + at);
             uint8x16_t bad = vmvnq_u8(vceqq_u8(state, watched));
             bad = vorrq_u8(bad, vceqzq_u8(physicalBytes));
             bad = vorrq_u8(bad, vceqzq_u8(apertureBytes));
-            uint64x2_t late = vcgtq_u64(vld1q_u64(&g_armedAt[q]), stamp);
-            for (uint32_t k = 2; k < 16; k += 2) late = vorrq_u64(late, vcgtq_u64(vld1q_u64(&g_armedAt[q + k]), stamp));
-            if (vmaxvq_u8(bad) | vmaxvq_u32(vreinterpretq_u32_u64(late))) break;
-        }
+            uint64x2_t late = vcgtq_u64(vld1q_u64(&g_armedAt[at]), stamp);
+            for (uint32_t k = 2; k < 16; k += 2) late = vorrq_u64(late, vcgtq_u64(vld1q_u64(&g_armedAt[at + k]), stamp));
+            return !(vmaxvq_u8(bad) | vmaxvq_u32(vreinterpretq_u32_u64(late)));
+        });
     }
 #endif
     for (; q <= last; q++)

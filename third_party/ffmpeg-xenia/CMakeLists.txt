@@ -202,10 +202,10 @@ if(MW2_FFMPEG_PORTABLE)
     # not come alone: each is a shim over hand-written NEON assembly whose
     # own .S files expect a configure script's worth of feature macros.
     #
-    # Taking all that on to speed up one 48 kHz stream is a poor trade, so
-    # the architecture is made anonymous instead and FFmpeg falls back to the
-    # portable C it is written around. This config.h stands in front of
+    # So the architecture is made anonymous instead and FFmpeg falls back to
+    # the portable C it is written around. This config.h stands in front of
     # Xenia's and says so; Xenia's is still what everything else comes from.
+    # The one exception is MW2_FFMPEG_NEON_DSP, below.
     set(MW2_FFMPEG_PORTABLE_DIR "${CMAKE_CURRENT_BINARY_DIR}/portable")
     file(MAKE_DIRECTORY "${MW2_FFMPEG_PORTABLE_DIR}")
     # Relative to this header: an MSYS CMake's absolute paths (/f/...) are
@@ -254,10 +254,43 @@ if(MW2_FFMPEG_PORTABLE)
 #undef  HAVE_RVV
 #define HAVE_RVV 0
 
+/* Set only on float_dsp.c, tx.c and their aarch64 files (MW2_FFMPEG_NEON_DSP):
+ * these two dispatch sites have their NEON. */
+#ifdef MW2_FFMPEG_NEON_DSP
+#undef  ARCH_AARCH64
+#define ARCH_AARCH64 1
+#undef  HAVE_NEON
+#define HAVE_NEON 1
+#undef  HAVE_NEON_EXTERNAL
+#define HAVE_NEON_EXTERNAL 1
+#endif
+
 #endif
 ")
     target_include_directories(ffmpeg_xma BEFORE PRIVATE "${MW2_FFMPEG_PORTABLE_DIR}")
-    message(STATUS "XMA decoder: portable C (${CMAKE_SYSTEM_PROCESSOR}); no NEON dispatch")
+    message(STATUS "XMA decoder: portable C (${CMAKE_SYSTEM_PROCESSOR})")
+endif()
+
+# The decoder spends its time in Huffman reading (C everywhere), the inverse
+# transform (libavutil/tx) and float vector multiplies and the window
+# (libavutil/float_dsp). The last two have aarch64 NEON in files fetched with
+# the rest, so the 64-bit Arm builds other than Android, Apple and Windows (the
+# Switch, and Linux for testing) carry it. Nothing uses it unless the program
+# calls av_force_cpu_flags(AV_CPU_FLAG_NEON): the portable libavutil/cpu.c
+# reports no features (runtime/apu/xma.cpp, MW2_XMA_NEON).
+if(MW2_FFMPEG_PORTABLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$"
+        AND NOT ANDROID AND NOT APPLE AND NOT WIN32)
+    enable_language(ASM)
+    set(MW2_FFMPEG_NEON_SOURCES
+        ${FFMPEG_SRC}/libavutil/aarch64/float_dsp_init.c
+        ${FFMPEG_SRC}/libavutil/aarch64/float_dsp_neon.S
+        ${FFMPEG_SRC}/libavutil/aarch64/tx_float_init.c
+        ${FFMPEG_SRC}/libavutil/aarch64/tx_float_neon.S)
+    target_sources(ffmpeg_xma PRIVATE ${MW2_FFMPEG_NEON_SOURCES})
+    set_property(SOURCE ${FFMPEG_SRC}/libavutil/float_dsp.c ${FFMPEG_SRC}/libavutil/tx.c
+        ${MW2_FFMPEG_NEON_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS MW2_FFMPEG_NEON_DSP)
+    target_compile_definitions(ffmpeg_xma PUBLIC MW2_XMA_HAS_NEON=1)
+    message(STATUS "XMA decoder: NEON transform and vector loops built in (off until MW2_XMA_NEON=1)")
 endif()
 target_include_directories(ffmpeg_xma
     PUBLIC  "${CMAKE_CURRENT_SOURCE_DIR}" "${FFMPEG_SRC}"

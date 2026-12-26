@@ -49,6 +49,16 @@ add_executable(durable-test
 target_include_directories(durable-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME durable COMMAND durable-test)
 
+# ---- save packages ---------------------------------------------------------
+# A save cut off between the title emptying its package and closing it (HOME
+# close, power loss, a crash) is replaced by the previous one on the next run;
+# a closed save, a first save and a backup that is not a package are left alone.
+add_executable(save-package-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/save_package_test.cpp"
+    "${MW2_RUNTIME}/kernel/durable.cpp")
+target_include_directories(save-package-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME save_package COMMAND save-package-test)
+
 # ---- achievements ----------------------------------------------------------
 # The SPA's reader on an XDBF made in the test and on damaged ones, the XEX
 # resource the SPA is found by, the unlock file (once only, on disk before the
@@ -138,6 +148,17 @@ add_executable(texture-answer-test
 target_include_directories(texture-answer-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME texture-answer COMMAND texture-answer-test)
 
+# ---- the sixteens of pages the write watch asks at once ---------------------
+# MW2_WATCH_WIDE's walk over a range (runtime/gpu/watch_wide.h): the same
+# answer as a page at a time for every range and written page, no sixteen
+# outside the range, and no page asked alone in a range of sixteen or more
+# with nothing written. The tables themselves are the console's
+# (runtime/gpu/memory_watch.cpp).
+add_executable(watch-wide-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/watch_wide_test.cpp")
+target_include_directories(watch-wide-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME watch-wide COMMAND watch-wide-test)
+
 # ---- the alternation of the levers inside one launch ------------------------
 # MW2_LEVER_ALTERNATE (runtime/gpu/lever_alternator.h): the window each arm
 # gets, and that nothing flips before the first window has run.
@@ -160,8 +181,9 @@ add_test(NAME balance-side COMMAND balance-side-test)
 # horizon::ApplyDefaults (runtime/switch/system_switch.cpp) is built for the
 # console alone, so its text is read here: the campaign's half and the
 # multiplayer's (AW_TITLE_MP), then .env and the defaults in the start's order.
-# MW2_BALANCE and MW2_TEXTURE_DESTROYER are on in both, 0 in .env turns each
-# off, and the cull stays off in multiplayer.
+# MW2_BALANCE is on in the campaign, MW2_INDEX_CACHE in multiplayer and
+# MW2_TEXTURE_DESTROYER in both, 0 in .env turns each off, and the cull stays
+# off in multiplayer.
 add_executable(switch-defaults-test
     "${CMAKE_CURRENT_SOURCE_DIR}/switch_defaults_test.cpp"
     "${MW2_RUNTIME}/settings.cpp")
@@ -331,6 +353,17 @@ add_executable(stale-disconnect-test
 target_include_directories(stale-disconnect-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME stale-disconnect COMMAND stale-disconnect-test)
 
+# ---- a job's lock on the worker the database thread waits for ---------------
+# Advanced Warfare's campaign (runtime/aw_gate_job.h): three threads set up as
+# a stalled Save and Quit's were finish when the job takes its lock by the
+# rule and do not when it waits for it as the title's does, and on any other
+# hardware thread the job runs untouched. The stall itself needs the title;
+# the rule does not.
+add_executable(gate-job-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/gate_job_test.cpp")
+target_include_directories(gate-job-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME gate-job COMMAND gate-job-test)
+
 # ---- the warm-up's recorded pipelines and the Switch's heap -----------------
 # When the warm-up of a previous run's recorded pipelines asks how much of the
 # Switch's heap is free (runtime/gpu/vulkan/warmup_floor.h): seldom, and never
@@ -363,6 +396,7 @@ if(Threads_FOUND)
     target_link_libraries(warmup-list-test PRIVATE Threads::Threads)
     target_link_libraries(film-ahead-test PRIVATE Threads::Threads)
     target_link_libraries(log-queue-test PRIVATE Threads::Threads)
+    target_link_libraries(gate-job-test PRIVATE Threads::Threads)
 endif()
 add_test(NAME warmup-list-there COMMAND warmup-list-test there)
 add_test(NAME warmup-list-player COMMAND warmup-list-test player)
@@ -437,6 +471,15 @@ add_executable(shader-vertex-test
 target_include_directories(shader-vertex-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME shader-vertex COMMAND shader-vertex-test)
 
+# ---- a GPU experiment that begins some way into the run -------------------------
+# MW2_GPU_EXPERIMENT_AFTER's rule (runtime/gpu/vulkan/experiment_gate.h): no
+# delay is the experiment from the first draw, as before; with one, nothing
+# until the first frame at or past it, which is said once.
+add_executable(experiment-gate-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/experiment_gate_test.cpp")
+target_include_directories(experiment-gate-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME experiment-gate COMMAND experiment-gate-test)
+
 # ---- the order the shader workers and the optimiser take their jobs in -------
 # runtime/gpu/vulkan/job_order.h: a shader a draw waits for, newest first, then
 # a vertex shader's form (MW2_LEAN_VS), then the load's; a fast link's
@@ -470,6 +513,7 @@ if(WIN32)
     target_link_options(mixer-timing-test PRIVATE -static)
     target_link_options(heap-zone-test PRIVATE -static)
     target_link_options(stale-disconnect-test PRIVATE -static)
+    target_link_options(gate-job-test PRIVATE -static)
     target_link_options(warmup-floor-test PRIVATE -static)
     target_link_options(warmup-list-test PRIVATE -static)
     target_link_options(film-ahead-test PRIVATE -static)
@@ -478,6 +522,7 @@ if(WIN32)
     target_link_options(shader-forms-test PRIVATE -static)
     target_link_options(shader-vertex-test PRIVATE -static)
     target_link_options(job-order-test PRIVATE -static)
+    target_link_options(experiment-gate-test PRIVATE -static)
 endif()
 
 # ---- the title's launch data, the notice, "Unlock everything" ----------------
@@ -498,3 +543,55 @@ add_executable(console-clock-test
     "${MW2_RUNTIME}/console_queue.cpp")
 target_include_directories(console-clock-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME console-clock COMMAND console-clock-test)
+
+# ---- the dirty marks of the guest's stores, AW_NX_SP_UNMARKED off and on -------
+# runtime/mmio_hook.h as each console compiles it: a store at an offset from r1
+# clears its page's byte of mw2_dirty without the option and leaves it alone
+# with it, every other store clears it, and the check of a stack's address
+# (runtime/kernel/guest_stack.h) speaks once, with the option, of a stack that
+# reaches the memory the watch reads. The header's stores are GNU C.
+if(NOT MSVC)
+    foreach(console SWITCH SWITCH2)
+        foreach(unmarked 0 1)
+            string(TOLOWER "${console}" sp_name)
+            set(sp_name "sp-stores-${sp_name}-${unmarked}")
+            add_executable(${sp_name}-test "${CMAKE_CURRENT_SOURCE_DIR}/sp_unmarked_test.cpp")
+            target_include_directories(${sp_name}-test PRIVATE "${MW2_RUNTIME}")
+            target_compile_definitions(${sp_name}-test PRIVATE __SWITCH__=1)
+            if(console STREQUAL "SWITCH2")
+                target_compile_definitions(${sp_name}-test PRIVATE __SWITCH2__=1)
+            endif()
+            if(unmarked)
+                target_compile_definitions(${sp_name}-test PRIVATE AW_NX_SP_UNMARKED=1)
+            endif()
+        endforeach()
+    endforeach()
+    # One call a line, unindented: the CI counts `^add_test(` lines.
+add_test(NAME sp-stores-switch-0 COMMAND sp-stores-switch-0-test)
+add_test(NAME sp-stores-switch-1 COMMAND sp-stores-switch-1-test)
+add_test(NAME sp-stores-switch2-0 COMMAND sp-stores-switch2-0-test)
+add_test(NAME sp-stores-switch2-1 COMMAND sp-stores-switch2-1-test)
+endif()
+
+# ---- the Switch launcher's .env -----------------------------------------------
+# switch/launcher/env_file.h: the player's settings survive a save that does not
+# finish (a full SD card, or the power going part-way), and a save stopped
+# between its renames is found again. POSIX only: the test stops writes with
+# RLIMIT_FSIZE.
+if(NOT WIN32)
+add_executable(launcher-env-test "${CMAKE_CURRENT_SOURCE_DIR}/launcher_env_test.cpp")
+target_include_directories(launcher-env-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../switch/launcher")
+add_test(NAME launcher-env COMMAND launcher-env-test)
+endif()
+
+# ---- the Switch launcher's package scan ---------------------------------------
+# switch/launcher/content.cpp on packages made in the test: whole ones are
+# counted, ones cut short (a stopped copy, a `.part` left by losing power) are
+# not, as the runtime will not open them. It reads folders with <dirent.h>.
+if(NOT WIN32)
+add_executable(launcher-content-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/launcher_content_test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../switch/launcher/content.cpp")
+target_include_directories(launcher-content-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../switch/launcher")
+add_test(NAME launcher-content COMMAND launcher-content-test)
+endif()

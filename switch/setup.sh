@@ -211,7 +211,7 @@ if [ -n "$SD" ]; then
             case "$line" in
                 "update "*|"pack "*)
                     package="${line#* }"; package="${package%%$'\t'*}"
-                    [ -e "$SD/aw-nx/dlc/$(basename "$package")" ] || cp "$package" "$SD/aw-nx/dlc/" ;;
+                    bash switch/sd_copy.sh "$package" "$SD/aw-nx/dlc" ;;
                 "bad "*) echo "  skipped: ${line#bad }" ;;
             esac
         done <<< "$listing"

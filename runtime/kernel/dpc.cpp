@@ -15,6 +15,7 @@
 #include <ppc_recomp_shared.h>
 
 #include "dpc_queue.h"
+#include "guest_stack.h"
 #include "kernel.h"
 #include "../crash.h"
 #include "../guest.h"
@@ -34,6 +35,7 @@ namespace
     {
         crash::RegisterThread("dpc worker");
         const uint32_t stack = kernel::AllocateGuest(kStackSize, 0x1000);
+        kernel::NoteGuestStack(stack, kStackSize);
         const uint32_t pcr = kernel::CreateThreadBlock(kernel::NewThreadId());
         if (!stack || !pcr)
         {
