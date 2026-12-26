@@ -7,6 +7,24 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+## 0.3.6
+
+- **A save cut off before it was finished is replaced by the one before it.**
+  A save empties its package after moving the old one to `<name>.bak`; if the
+  run ended inside the write (the HOME menu's close, a flat battery, a crash),
+  the next run found the cut-off save and nothing put the backup back. The
+  package is now marked `<name>.writing` from the mount until the title
+  closes it, and a run that finds the mark before mounting renames
+  `<name>.bak` back over `<name>`; the cut-off package is kept as
+  `<name>.partial` until the next recovery. Each step is synced to storage in
+  order, so a power cut cannot keep a mark whose close happened. Deleting a
+  save removes the backup, the partial and the mark too, and moving a
+  player's data to another number recovers it first and carries the backup
+  along (`runtime/kernel/save_package.h`, `tests/save_package_test.cpp`,
+  [docs/saves.md](docs/saves.md)). With no backup (a first save cut off) the
+  package is left for the game to judge. Not run on a console: the old
+  failure is read from the code, not seen on hardware.
+
 - **A title update or pack the setup left short on the SD card is copied
   again.** `switch/setup.sh` and `switch/windows/build.ps1 -CopyGame` passed
   over any package whose name was already in the card's `dlc` folder, so one
@@ -28,6 +46,16 @@ port's changes, which this fork shares its runtime with, are in
   packages are unaffected: the rule was checked against fifteen real ones
   (map packs, Compatibility Packs, two title updates), each of which ends
   exactly at its last block.
+
+- **Multiplayer and Exo Zombies keep draws' indices from frame to frame by
+  default** (`MW2_INDEX_CACHE`), in place of `MW2_BALANCE`, which left them
+  converted at every draw while the renderer's thread and the graphics chip
+  were about level. Standing in Exo Zombies' first round at the console's own
+  clocks, four alternated pairs of launches (23 December 2026): 34.6 to 35.4
+  frames a second, the renderer's thread 28.0 to 26.9 ms a frame, the chip
+  unchanged, no picture difference seen in the screenshots, no fault.
+  Multiplayer was run once with it (no fault) and not compared in pairs.
+  `MW2_INDEX_CACHE=0` in `.env` turns it off; the campaign is unchanged.
 
 - **The write watch asks sixteen pages at a time in multiplayer and Exo
   Zombies too, and a range's last pages with them.** In a run of Exo
@@ -141,7 +169,7 @@ port's changes, which this fork shares its runtime with, are in
   drew play dark with the rule switched off and lit with it on, the four runs
   of builds without the rule were dark, and the three runs with it, one of
   them this code as it is here, were lit for all of play. Not traced: what
-  the game uses that surface for.
+  the game uses that surface for. 0.3.5 listed the dark picture as known.
 
 - **A clear of part of a colour surface counts half pixels, and is not made in
   legacy mode.** Two points from the review of the rule above. The far edges

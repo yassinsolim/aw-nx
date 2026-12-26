@@ -49,6 +49,16 @@ add_executable(durable-test
 target_include_directories(durable-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME durable COMMAND durable-test)
 
+# ---- save packages ---------------------------------------------------------
+# A save cut off between the title emptying its package and closing it (HOME
+# close, power loss, a crash) is replaced by the previous one on the next run;
+# a closed save, a first save and a backup that is not a package are left alone.
+add_executable(save-package-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/save_package_test.cpp"
+    "${MW2_RUNTIME}/kernel/durable.cpp")
+target_include_directories(save-package-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME save_package COMMAND save-package-test)
+
 # ---- achievements ----------------------------------------------------------
 # The SPA's reader on an XDBF made in the test and on damaged ones, the XEX
 # resource the SPA is found by, the unlock file (once only, on disk before the
@@ -171,8 +181,9 @@ add_test(NAME balance-side COMMAND balance-side-test)
 # horizon::ApplyDefaults (runtime/switch/system_switch.cpp) is built for the
 # console alone, so its text is read here: the campaign's half and the
 # multiplayer's (AW_TITLE_MP), then .env and the defaults in the start's order.
-# MW2_BALANCE and MW2_TEXTURE_DESTROYER are on in both, 0 in .env turns each
-# off, and the cull stays off in multiplayer.
+# MW2_BALANCE is on in the campaign, MW2_INDEX_CACHE in multiplayer and
+# MW2_TEXTURE_DESTROYER in both, 0 in .env turns each off, and the cull stays
+# off in multiplayer.
 add_executable(switch-defaults-test
     "${CMAKE_CURRENT_SOURCE_DIR}/switch_defaults_test.cpp"
     "${MW2_RUNTIME}/settings.cpp")

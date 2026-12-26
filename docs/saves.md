@@ -34,7 +34,7 @@ layer's device table. The save is `saves/savegame.svg/savegame.svg`.
 | `XamContentGetDeviceData` | one hard disk, 16 GB with 8 GB free: the title compares the free space with what it is about to write and refuses to save if it does not fit |
 | `XamContentCreateEx` | honours the disposition (create new, create always, open existing, open always, truncate), reports whether the package was new or existing, and mounts it. Downloadable content (type 2) is another matter: one of the player's own map packs, mounted read-only where it lies ([dlc.md](dlc.md)) |
 | `XamContentClose` | unmounts |
-| `XamContentDelete` | removes the directory, and the `.bak` beside it |
+| `XamContentDelete` | removes the directory, and the `.bak`, `.partial` and `.writing` beside it |
 
 **Create-always and truncate empty the package first.** That is what the
 disposition means, and the title relies on it: it then creates its file with
@@ -46,12 +46,30 @@ a fresh one made, so the previous save still exists whole while the title is
 part-way through writing the new one — a kill between the two used to leave the
 player with neither (see [Surviving an interrupted
 write](#surviving-an-interrupted-write)). Only one generation is kept: the next
-save replaces it. Nothing reads it back automatically, because the file inside
-is MW2's own format and this runtime cannot tell a good one from a truncated
-one; recovering it means renaming the directory by hand. `XamContentDelete`
-removes it too, so deleting a save does not leave the old one behind, and
-`kernel::MovePlayerData` carries it along when a package is renamed to another
-player's number.
+save replaces it. The file inside is MW2's own format and this runtime cannot
+tell a good one from a truncated one, so instead the emptied package is marked
+`<name>.writing` (beside it, where the title never looks) from the mount until
+`XamContentClose`. A later run that finds the mark before mounting the package
+knows the process ended inside the write -- the HOME menu's close, a flat
+battery, a crash -- and renames `<name>.bak` back over `<name>`
+(`kernel/save_package.h`, checked by `tests/save_package_test.cpp`). The
+cut-off package is kept as `<name>.partial` until the next recovery, so a
+recovery that should not have happened can still be undone by hand. With no
+backup, a first save cut off, the package is left for the title to judge.
+
+The order on storage is what makes the mark trustworthy: the rename to `.bak`
+is synced before the mark is made, the mark is synced before the title writes,
+the package's entries are synced before the mark is removed at close, and that
+removal is synced too (`kernel::SyncDirectory`; a no-op on Windows). Without
+it a power cut could keep a mark whose close had happened, and the next run
+would put the older save over a finished one. The mark is this run's while the
+package is mounted, compared without regard to case (FAT, exFAT and Android's
+shared storage fold it), so no mount in the same run takes it for a dead one.
+`XamContentDelete` removes the backup, the partial and the mark too, so
+deleting a save does not leave the old one behind, and
+`kernel::MovePlayerData` recovers a cut-off rank before moving it, then
+carries the backup along (with its file renamed) when a package is renamed to
+another player's number that has no rank of its own.
 
 Package names are sanitised to letters, digits, `_`, `-` and `.`, since they
 become host paths.
