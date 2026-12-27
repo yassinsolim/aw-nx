@@ -9,6 +9,7 @@
 #include "content.h"
 #include "disc.h"
 #include "env_file.h"
+#include "launch_file.h"
 #include "report.h"
 #include "../../runtime/switch/home.h"
 #include "../../runtime/install/launch_data.h"
@@ -562,10 +563,10 @@ namespace
             }
             if (launchData)
             {
-                if (FILE* file = std::fopen(LaunchDataFile(), "wb"))
+                if (!launcher::WriteLaunchData(LaunchDataFile(), *launchData))
                 {
-                    std::fwrite(launchData->data(), 1, launchData->size(), file);
-                    std::fclose(file);
+                    Say(kBad, launcher::LaunchDataNotSaved(LaunchDataFile()));
+                    return false;
                 }
             }
             else if (!continuing) std::remove(LaunchDataFile());
