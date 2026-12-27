@@ -451,13 +451,19 @@ namespace
 
     // An IM_LOAD or IM_LOAD_IMMEDIATE: `type` 0 is the vertex shader, 1 the
     // pixel. `code` stays where it is until the next load of that kind.
-    void LoadShader(uint32_t type, const std::vector<uint32_t>& code, uint64_t hash)
+    // `read` says the microcode was just read from the stream or from memory
+    // rather than kept from a load before: a shader kept was seen when it was
+    // read, so only a read can be one not seen yet, and looking each of a
+    // frame's thousands of loads up in the set cost the ring consumer a
+    // hash-table walk per load.
+    void LoadShader(uint32_t type, const std::vector<uint32_t>& code, uint64_t hash, bool read)
     {
         if (code.empty()) return;
         type &= 1;
         g.shaderHash[type] = hash;
         g.shader[type] = &code;
         if constexpr (!diag::kOn) return;
+        if (!read) return;
         if (g.shadersSeen.insert(hash).second && ShaderDumpDirectory())
         {
             char path[512];
@@ -810,7 +816,7 @@ namespace
             TraceShaderLoad(type & 1, code, 0);
             std::vector<uint32_t>& kept = g.immediate[type & 1];
             kept = std::move(code);
-            LoadShader(type, kept, vk::renderer::ShaderHash(kept.data(), kept.size()));
+            LoadShader(type, kept, vk::renderer::ShaderHash(kept.data(), kept.size()), true);
             break;
         }
 
@@ -829,6 +835,7 @@ namespace
             auto& recent = g.recentLoads[(key * 0x9E3779B97F4A7C15ull) >> 56];
             if (recent.key != key) recent = { key, &g.loads[key] };
             State::Loaded& loaded = *recent.loaded;
+            bool read = false;
             const bool watched = va == guest::kPhysicalBase + physical && gpu::watch::Enabled();
             if (!(loaded.stamp && gpu::watch::Unwritten(physical, sizeDwords * 4, loaded.stamp)))
             {
@@ -840,8 +847,9 @@ namespace
                 for (uint32_t i = 0; i < sizeDwords; i++) loaded.code[i] = *GuestPtr<be32>(va + i * 4);
                 loaded.hash = vk::renderer::ShaderHash(loaded.code.data(), sizeDwords);
                 TraceShaderLoad(addressType & 3u, loaded.code, va);
+                read = true;
             }
-            LoadShader(addressType & 3u, loaded.code, loaded.hash);
+            LoadShader(addressType & 3u, loaded.code, loaded.hash, read);
             break;
         }
 
