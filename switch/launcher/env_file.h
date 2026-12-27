@@ -107,4 +107,22 @@ namespace launcher
             return false;
         }
     };
+
+    // What the player is told when a save of .env was not made. The launcher
+    // stays where it is to show it: the game reads .env when it starts, so
+    // starting on the settings of an earlier save would give a game the
+    // player did not choose.
+    inline std::string NotSaved(const char* path)
+    {
+        return std::string(path) + " could not be written (is the SD card full or write-protected?). "
+               "Your settings are as they were; free some space and try again.";
+    }
+
+    // What Start does with the settings before it hands over to the game:
+    // they are saved, and "" says they are on the card, else the message for
+    // the player.
+    inline std::string SaveForStart(const Env& env, const char* folder, const char* path)
+    {
+        return env.Save(folder, path) ? std::string() : NotSaved(path);
+    }
 }

@@ -7,6 +7,14 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **The launcher says so when the SD card will not take the settings at a start.**
+  Pressing Campaign or Multiplayer saved `.env` without looking at the result:
+  on a full or locked card the game started on the settings of an earlier
+  save and nothing said why a choice had not taken. The launcher now stays on
+  its screen and shows that `.env` could not be written, with the settings
+  and the last game's log as they were. Checked on the PC (`launcher-env`
+  test) and by building the launcher; not run on a console.
+
 - **The runtime is compiled with a profile recorded on the console: the
   renderer's thread takes 9-16% less time a frame in multiplayer.** GCC lays
   the runtime out and inlines by how often each branch ran in play
