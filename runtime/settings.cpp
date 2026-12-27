@@ -3,12 +3,24 @@
 #include <cstdlib>
 #include <fstream>
 
+namespace
+{
+    // An editor that saves "UTF-8 with BOM" puts EF BB BF in front of the
+    // file's first line, which would then not start with the name it holds.
+    void SkipByteOrderMark(std::string& line)
+    {
+        if (line.compare(0, 3, "\xEF\xBB\xBF") == 0) line.erase(0, 3);
+    }
+}
+
 std::string settings::Load(const std::filesystem::path& path)
 {
     std::string set;
     std::ifstream file(path);
-    for (std::string line; std::getline(file, line);)
+    bool firstLine = true;
+    for (std::string line; std::getline(file, line); firstLine = false)
     {
+        if (firstLine) SkipByteOrderMark(line);
         while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
         const size_t equals = line.find('=');
         // The runtime's own switches, not a way to set any variable at all.

@@ -144,6 +144,26 @@ int main()
               launcher::LaunchDataNotSaved(launch.c_str()).find(launch) != std::string::npos, "the message names the file");
     }
 
+    // A .env a player saved on a PC with "UTF-8 with BOM" starts with the
+    // three bytes EF BB BF. Its first line is a setting like any other.
+    {
+        const std::string marked = folder + "/marked.env";
+        FILE* file = std::fopen(marked.c_str(), "wb");
+        if (file)
+        {
+            std::fputs("\xEF\xBB\xBF" "MW2_NAME=Marked\r\nAWNX_FOV=90\r\n", file);
+            std::fclose(file);
+        }
+        launcher::Env bom;
+        bom.Load(marked.c_str());
+        Check(bom.Get("AWNX_FOV", "") == "90", "a file with a byte order mark: the second line is read");
+        Check(bom.Get("MW2_NAME", "") == "Marked", "and the first, which the mark is in front of");
+        Check(bom.Save(folder.c_str(), marked.c_str()), "it is saved");
+        launcher::Env again;
+        again.Load(marked.c_str());
+        Check(again.lines == bom.lines && again.Get("MW2_NAME", "") == "Marked", "and read back the same");
+    }
+
     if (std::system((std::string("rm -rf '") + base + "'").c_str()) != 0) std::printf("the temporary folder %s stays\n", base);
     std::printf("%d of %d checks passed\n", checks - failures, checks);
     return failures ? 1 : 0;

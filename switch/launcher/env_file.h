@@ -29,6 +29,9 @@ namespace launcher
             while (std::fgets(buffer, sizeof buffer, file))
             {
                 std::string line = buffer;
+                // An editor that saves "UTF-8 with BOM" puts EF BB BF in front
+                // of the first line, which would then not start with its key.
+                if (lines.empty() && line.compare(0, 3, "\xEF\xBB\xBF") == 0) line.erase(0, 3);
                 while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
                 lines.push_back(line);
             }
