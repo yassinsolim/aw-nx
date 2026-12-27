@@ -553,14 +553,6 @@ namespace
                 Say(kBad, unsaved);
                 return false;
             }
-            // Only now that the start is going ahead: a start the save stopped
-            // keeps the log of the game before.
-            if (logging && !continuing)
-            {
-                // A title the other started carries on in its log.
-                std::remove(PreviousLogFile());
-                std::rename(LogFile(), PreviousLogFile());
-            }
             if (launchData)
             {
                 if (!launcher::WriteLaunchData(LaunchDataFile(), *launchData))
@@ -570,6 +562,14 @@ namespace
                 }
             }
             else if (!continuing) std::remove(LaunchDataFile());
+            // Only now that the start is going ahead: a start a write stopped
+            // keeps the log of the game before.
+            if (logging && !continuing)
+            {
+                // A title the other started carries on in its log.
+                std::remove(PreviousLogFile());
+                std::rename(LogFile(), PreviousLogFile());
+            }
             std::remove(NextFile());
             char argv[300];
             std::snprintf(argv, sizeof argv, "\"%s\"", path);
