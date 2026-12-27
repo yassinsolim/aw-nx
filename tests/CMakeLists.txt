@@ -192,6 +192,15 @@ target_compile_definitions(switch-defaults-test PRIVATE
     SWITCH_SYSTEM_SOURCE="${MW2_RUNTIME}/switch/system_switch.cpp")
 add_test(NAME switch-defaults COMMAND switch-defaults-test)
 
+# ---- a .env saved with a byte order mark ------------------------------------
+# A PC editor's "UTF-8 with BOM" puts EF BB BF in front of the first line of
+# .env; that line's switch must still be read (runtime/settings.cpp).
+add_executable(settings-bom-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/settings_bom_test.cpp"
+    "${MW2_RUNTIME}/settings.cpp")
+target_include_directories(settings-bom-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME settings-bom COMMAND settings-bom-test)
+
 # ---- release tag order -----------------------------------------------------
 # launcher/version.h decides whether a release is newer than the running build
 # (launcher/update.cpp). A tag it cannot read means the launcher never offers
