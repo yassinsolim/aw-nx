@@ -481,7 +481,7 @@ namespace
                 if (chosen.empty()) env.Set(s.key, "");
                 else env.Set(s.key, chosen);
             }
-            if (!env.Save(Folder(), EnvFile())) Say(kBad, "sdmc:/aw-nx/.env could not be written.");
+            if (!env.Save(Folder(), EnvFile())) Say(kBad, launcher::NotSaved(EnvFile()));
             dirty = true;
         }
 
@@ -533,14 +533,9 @@ namespace
                 if (std::strncmp(s.key, "MW2_", 4) == 0 && !s.fallback.empty() && !env.Has(s.key))
                     env.Set(s.key, s.fallback);
             env.Set("MW2_FOV", campaign ? "" : env.Get(kFovKey, ""));
-            if (env.Get(kLogKey, "") != "0")
+            const bool logging = env.Get(kLogKey, "") != "0";
+            if (logging)
             {
-                // A title the other started carries on in its log.
-                if (!continuing)
-                {
-                    std::remove(PreviousLogFile());
-                    std::rename(LogFile(), PreviousLogFile());
-                }
                 env.Set("MW2_LOG_FILE", LogFile());
                 env.Set("MW2_LOG_APPEND", continuing ? "1" : "");
                 env.Set("MW2_REPORT", "1");
@@ -551,7 +546,20 @@ namespace
                 env.Set("MW2_LOG_APPEND", "");
                 env.Set("MW2_REPORT", "");
             }
-            env.Save(Folder(), EnvFile());
+            const std::string unsaved = launcher::SaveForStart(env, Folder(), EnvFile());
+            if (!unsaved.empty())
+            {
+                Say(kBad, unsaved);
+                return false;
+            }
+            // Only now that the start is going ahead: a start the save stopped
+            // keeps the log of the game before.
+            if (logging && !continuing)
+            {
+                // A title the other started carries on in its log.
+                std::remove(PreviousLogFile());
+                std::rename(LogFile(), PreviousLogFile());
+            }
             if (launchData)
             {
                 if (FILE* file = std::fopen(LaunchDataFile(), "wb"))

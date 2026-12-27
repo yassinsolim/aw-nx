@@ -93,6 +93,28 @@ int main()
     }
     else Check(false, "the backup could be made for the test");
 
+    // Start saves too, and the game reads .env when it starts: a save that
+    // is not made must come back as a message for the player (the launcher
+    // stays on its screen and shows it) with the settings on the card as they
+    // were, not as nothing.
+    {
+        launcher::Env before;
+        before.Load(path.c_str());
+        launcher::Env started = before;
+        started.Set("MW2_LOG_FILE", std::string(400, 'y'));
+        started.Set("MW2_REPORT", "1");
+        Limit(32);
+        const std::string refused = launcher::SaveForStart(started, folder.c_str(), path.c_str());
+        Limit(RLIM_INFINITY);
+        Check(!refused.empty(), "a start whose save was cut short is told to the player");
+        Check(refused.find(path) != std::string::npos, "and names the file");
+        back.Load(path.c_str());
+        Check(back.lines == before.lines, "and the settings on the card are as they were");
+        Check(launcher::SaveForStart(started, folder.c_str(), path.c_str()).empty(), "a start whose save is made says nothing");
+        back.Load(path.c_str());
+        Check(back.lines == started.lines, "and the game finds what the start set");
+    }
+
     if (std::system((std::string("rm -rf '") + base + "'").c_str()) != 0) std::printf("the temporary folder %s stays\n", base);
     std::printf("%d of %d checks passed\n", checks - failures, checks);
     return failures ? 1 : 0;
