@@ -7,6 +7,15 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **Exo Zombies no longer starts as plain multiplayer when the SD card is full.**
+  The launcher left the game's launch data (what names the zombies mode) in
+  a file written in place; a card that could not take it left an empty or
+  short file, and the game started the multiplayer menu as if that had been
+  chosen, with no word of why. The file is now written whole or not at all,
+  and a start it cannot write stays in the launcher with the reason shown.
+  Checked on the PC (`launcher-env` test) and by building the launcher; not
+  run on a console.
+
 - **The launcher says so when the SD card will not take the settings at a start.**
   Pressing Campaign or Multiplayer saved `.env` without looking at the result:
   on a full or locked card the game started on the settings of an earlier

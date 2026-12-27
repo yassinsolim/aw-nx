@@ -9,6 +9,7 @@
 #include "content.h"
 #include "disc.h"
 #include "env_file.h"
+#include "launch_file.h"
 #include "report.h"
 #include "../../runtime/switch/home.h"
 #include "../../runtime/install/launch_data.h"
@@ -552,7 +553,16 @@ namespace
                 Say(kBad, unsaved);
                 return false;
             }
-            // Only now that the start is going ahead: a start the save stopped
+            if (launchData)
+            {
+                if (!launcher::WriteLaunchData(LaunchDataFile(), *launchData))
+                {
+                    Say(kBad, launcher::LaunchDataNotSaved(LaunchDataFile()));
+                    return false;
+                }
+            }
+            else if (!continuing) std::remove(LaunchDataFile());
+            // Only now that the start is going ahead: a start a write stopped
             // keeps the log of the game before.
             if (logging && !continuing)
             {
@@ -560,15 +570,6 @@ namespace
                 std::remove(PreviousLogFile());
                 std::rename(LogFile(), PreviousLogFile());
             }
-            if (launchData)
-            {
-                if (FILE* file = std::fopen(LaunchDataFile(), "wb"))
-                {
-                    std::fwrite(launchData->data(), 1, launchData->size(), file);
-                    std::fclose(file);
-                }
-            }
-            else if (!continuing) std::remove(LaunchDataFile());
             std::remove(NextFile());
             char argv[300];
             std::snprintf(argv, sizeof argv, "\"%s\"", path);

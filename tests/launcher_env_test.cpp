@@ -6,6 +6,7 @@
 // found again. A file the size limit (RLIMIT_FSIZE) stops part-way stands in
 // for both: the launcher's write gets the same short write either way.
 #include "env_file.h"
+#include "launch_file.h"
 
 #include <sys/resource.h>
 #include <unistd.h>
@@ -113,6 +114,34 @@ int main()
         Check(launcher::SaveForStart(started, folder.c_str(), path.c_str()).empty(), "a start whose save is made says nothing");
         back.Load(path.c_str());
         Check(back.lines == started.lines, "and the game finds what the start set");
+    }
+
+    // launchdata.bin, which Exo Zombies is started with: a write the card
+    // cannot take must be told, and must not leave an empty or short file
+    // for the game to take for the whole launch data (it would then start the
+    // plain multiplayer, as if the player had chosen that).
+    {
+        const std::string launch = folder + "/launchdata.bin";
+        std::vector<uint8_t> data(0x3F8, 0);
+        data[3] = 0x0B;
+        data[0x3D8 + 3] = 0x05;
+        Limit(100);
+        const bool refused = launcher::WriteLaunchData(launch.c_str(), data);
+        Limit(RLIM_INFINITY);
+        Check(!refused, "launch data the card could not take is told");
+        struct stat st{};
+        Check(stat(launch.c_str(), &st) != 0 || st.st_size == off_t(data.size()), "and no short file is left for the game");
+        Check(!Exists(launch + ".tmp"), "nor a temporary");
+        Check(launcher::WriteLaunchData(launch.c_str(), data), "launch data is written");
+        FILE* file = std::fopen(launch.c_str(), "rb");
+        std::vector<uint8_t> back2(data.size() + 1, 0xFF);
+        const size_t got = file ? std::fread(back2.data(), 1, back2.size(), file) : 0;
+        if (file) std::fclose(file);
+        back2.resize(got);
+        Check(back2 == data, "whole");
+        Check(launcher::WriteLaunchData(launch.c_str(), data), "and written again over the first");
+        Check(!launcher::LaunchDataNotSaved(launch.c_str()).empty() &&
+              launcher::LaunchDataNotSaved(launch.c_str()).find(launch) != std::string::npos, "the message names the file");
     }
 
     if (std::system((std::string("rm -rf '") + base + "'").c_str()) != 0) std::printf("the temporary folder %s stays\n", base);
