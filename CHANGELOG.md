@@ -7,6 +7,29 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **Near surfaces are drawn once a frame, not twice.** The title draws near
+  opaque surfaces for their depth alone before it draws them in colour, which
+  spares a console's pixels; on the Switch the extra draws cost more than the
+  pixels do. `MW2_DEPTH_PREPASS=none` asks the title for none of it through
+  its own console, and is the Switch's default (`near` keeps the title's).
+  Terrace on a Switch OLED at stock clocks, the two taking turns every 45
+  frames inside one launch: 2766 to 2259 draws and 30.6 to 29.0 ms a frame.
+
+- **The game's idle workers sleep.** Between jobs its worker threads turned
+  round and round on the job list, on cores the renderer and the game's own
+  thread were waiting for (7% of all processor time in Terminus). They nap
+  100 µs between looks now (`MW2_JOB_NAP=<µs>`, 0 as before). Same Terrace
+  run: a further 0.7 ms a frame.
+
+- **The game keeps off the core Horizon keeps for the system.** Where a loader
+  let it, it ran on the fourth core as well; it uses cores 0 to 2 now unless
+  `MW2_CORE3=1` asks for the fourth.
+
+- **Two choices, both off.** `MW2_CLOCKS=gpu384` asks the system for its own
+  384 MHz handheld configuration (a game that asks for nothing gets
+  307.2 MHz), and gives it back at exit. `MW2_SMALL_MODELS=<lines>` leaves out
+  a map's fixed models of fewer lines than that on a 720-line picture.
+
 - **The campaign's own code is compiled with what a console counted of it.**
   `switch/setup.sh` builds a title's recompiled code with its counts where
   `switch/pgo/` has them (`aw.profdata`, Terminus on a Switch OLED), with

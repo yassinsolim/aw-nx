@@ -1110,6 +1110,11 @@ void horizon::ApplyDefaults()
     // glow, veil, chromatic aberration and distortion are 13% of its frame
     // (gpu/d3d_hooks.cpp). MW2_POST=full keeps them.
     setenv("MW2_POST", "light", 0);
+    // The title draws near opaque surfaces twice, their depth first. That
+    // spares a console's pixels; here the draws cost more than the pixels:
+    // 510 of 2766 of them and 1.5 ms of 30.6 in a Terrace match, on the same
+    // stretch of play (gpu/depth_prepass.h). MW2_DEPTH_PREPASS=near keeps it.
+    setenv("MW2_DEPTH_PREPASS", "none", 0);
     // The title's 2x and 4x surfaces at one sample, as on Android; every
     // figure in docs/switches.md was taken so. MW2_NO_MSAA=0 multisamples.
     setenv("MW2_NO_MSAA", "1", 0);
