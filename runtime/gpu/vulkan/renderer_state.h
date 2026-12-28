@@ -962,12 +962,13 @@ namespace vk::renderer::detail
     // ---- MW2_LEAN_VS (renderer_draw.cpp) ----
     // A draw's vertex shader in the form made for what it is drawn with
     // (shader::form): kLeanOutputs, the outputs its pixel shader reads and
-    // no others; kLeanWindow, without the window-to-clip transform where the
-    // viewport transform is on. kLeanNothing is a diagnostic: every draw of
-    // the world with a vertex shader that does nothing and puts its vertex
-    // outside the view, which leaves what the chip does for a triangle
-    // before any program runs.
-    enum : uint32_t { kLeanOutputs = 1, kLeanWindow = 2, kLeanNothing = 4 };
+    // no others; kLeanLive, of those the ones it can still see, a register
+    // it writes before every read being none; kLeanWindow, without the
+    // window-to-clip transform where the viewport transform is on.
+    // kLeanNothing is a diagnostic: every draw of the world with a vertex
+    // shader that does nothing and puts its vertex outside the view, which
+    // leaves what the chip does for a triangle before any program runs.
+    enum : uint32_t { kLeanOutputs = 1, kLeanWindow = 2, kLeanNothing = 4, kLeanLive = 8 };
     uint32_t LeanForms();
     // MW2_PLAY_TURN: the forms on, as an arm of a turn has them.
     void LeanFormsSet(uint32_t on);
@@ -977,7 +978,7 @@ namespace vk::renderer::detail
     enum : uint32_t { kPlayCull = 1, kPlayTable = 2, kPlayDepth = 4, kPlayPost = 8,
                       kPlayOutputs = 16, kPlayWindow = 32, kPlayNothing = 64, kPlayNoMerge = 128,
                       kPlayDestroy = 256, kPlayIndex = 512, kPlayBig = 1024, kPlayWide = 2048, kPlayTrust = 4096,
-                      kPlayBalance = 8192 };
+                      kPlayBalance = 8192, kPlayLive = 16384 };
     // The `nomerge` arm: every draw a hardware draw of its own for as long as
     // its turn lasts (MW2_NO_MERGE, for one comparison on one stretch of
     // play). Set between frames, on the ring consumer.

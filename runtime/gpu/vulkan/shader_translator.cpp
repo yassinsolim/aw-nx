@@ -1,5 +1,6 @@
 #include "shader_translator.h"
 #include "bindings.h"
+#include "interpolator_live.h"
 #include "spirv.h"
 #include "xenos_ucode.h"
 
@@ -590,6 +591,9 @@ namespace
         if (m_type == shader::Type::Vertex)
             m_result.interpolatorMask = (m_made & shader::form::kFormed)
                 ? m_made & shader::form::kInterpolators : (1u << kInterpolatorCount) - 1;
+        else
+            m_result.interpolatorsLive = m_result.interpolatorMask &
+                RegistersOf(LiveInterpolators(m_flow, m_words, m_count));
     }
 
     // A block holding one array: `count` elements of `element`, `stride` bytes
@@ -832,9 +836,14 @@ namespace
         }
         if (m_pixelTexels && m_type == shader::Type::Pixel) m_result.textureTexels = texels;
 
+        // What a form declares and does not write (shader::form::kDeclared) is
+        // in the interface and nowhere else.
+        const bool declared = m_type == shader::Type::Vertex && (m_made & shader::form::kFormed) &&
+                              (m_made & shader::form::kDeclared);
         for (uint32_t i = 0; i < kInterpolatorCount; i++)
         {
-            if (!(m_result.interpolatorMask & (1u << i))) continue;
+            const bool used = (m_result.interpolatorMask >> i) & 1;
+            if (!used && !declared) continue;
             const bool input = m_type == shader::Type::Pixel;
             Id variable = m_module.Allocate();
             Module::Emit(m_module.Declarations(), Op::Variable,
@@ -842,7 +851,7 @@ namespace
                            uint32_t(input ? StorageClass::Input : StorageClass::Output) });
             Module::Emit(m_module.Decorations(), Op::Decorate,
                          { variable, uint32_t(Decoration::Location), i });
-            m_interpolators[i] = variable;
+            if (used) m_interpolators[i] = variable;
             m_entryInterface.push_back(variable);
         }
 

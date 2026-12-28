@@ -538,7 +538,8 @@ with the module and in the pipeline's key as `forms`):
 
 | Bits | Written |
 |---|---|
-| `kInterpolators` (0-15) | only the interpolators the draw's pixel shader reads (none for a depth-only draw) |
+| `kInterpolators` (0-15) | only the interpolators the draw's pixel shader can see (none for a depth-only draw) |
+| `kDeclared` | all sixteen are declared and those alone stored to: the pixel module declares every register it reads as an input, and each input wants an output to match |
 | `kRecord` | the record's place, only where the pixel shader takes it; a depth-only draw is paired with the pixel module that takes no record |
 | `kPointSize` | only for point lists |
 | `kNoWindow` | the window transform is left out where the viewport's is on, as it is the identity there |
@@ -547,6 +548,18 @@ with the module and in the pipeline's key as `forms`):
 The position is computed by the same instructions in every form, decorated
 `Invariant` and with no contraction, so a lit pass drawn in one form tests
 equal against a depth pass drawn in another.
+
+A pixel shader's registers r0 to r15 arrive as interpolators and are its
+scratch too, so having read one says little: of the 12.6 the campaign's pixel
+shaders read on average, 6.2 are always written first.
+`interpolator_live.h` follows the program's control flow and keeps a register
+only where some way to a read of it does not write it
+(`Translation::interpolatorsLive`; partial, predicated and relative writes
+count as none). It agrees with what `spirv-opt` leaves of the module's inputs
+in 2,768 of 2,779 pixel shaders of the title, and is right in the other 11.
+The pixel module itself is untouched. An output nothing is stored to costs the
+Switch's chip nothing: Terminus's most costly programs went from 30.7 ns an
+index to 20.7 and from 14.9 to 10.3.
 
 A form is one more pipeline library, built by the shader workers at the first
 draw that asks for it. Its pipeline is never fast-linked: the draw keeps the

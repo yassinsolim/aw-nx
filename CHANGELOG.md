@@ -7,6 +7,18 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **The world takes the chip a sixth less time in the campaign's heaviest
+  scenes.** A vertex shader wrote every output its pixel shader has a register
+  for, and those registers are its scratch as well: 12.6 vec4 outputs a pixel
+  shader in the campaign and 11.4 in multiplayer, where the pixel shader can
+  still see 6.4 and 5.7. It now writes those alone
+  (`runtime/gpu/vulkan/interpolator_live.h`, part of `MW2_LEAN_VS=1`, the
+  Switch's default). Terminus on a Switch OLED at stock clocks (the chip at
+  307.2 MHz), the two taking turns inside one launch: the chip's 41.3 to
+  34.2 ms a frame at 4,000 draws and more, 33.4 to 28.4 over the run. The
+  frame there takes what it did, for the renderer's own thread holds it back
+  (49 ms); where the chip does, the frame gains.
+
 - **The frame log no longer holds up the frames it times.** `MW2_FRAME_LOG`
   (off unless asked for, so nothing changes for players) wrote its lines to
   the SD card from the renderer's thread: in one Terminus run on a Switch

@@ -51,6 +51,9 @@ namespace shader
 
         // What the pipeline has to bind for this shader to run.
         uint32_t interpolatorMask = 0;      // interpolators read or written
+        // Of a pixel program's, those it can still see: a register read only
+        // after the program wrote it is no input (interpolator_live.h).
+        uint32_t interpolatorsLive = 0;
         uint32_t textureMask = 0;           // texture fetch constants sampled
         // What each sampled slot is declared as: 0 a 2D image, 1 a cube map,
         // 2 a 3D image. A view of another kind is invalid there.
@@ -207,6 +210,11 @@ namespace shader
         // A diagnostic: the position is a point outside the view and nothing
         // else is written, so the program is no work at all.
         constexpr uint32_t kNothing = 1u << 19;
+        // Every interpolator is declared and the form's alone are written: for
+        // a pixel module that declares inputs its program never sees, each of
+        // which wants an output it matches. One nothing is stored to costs the
+        // chip nothing.
+        constexpr uint32_t kDeclared = 1u << 21;
         // In every form that is one.
         constexpr uint32_t kFormed = 1u << 31;
     }

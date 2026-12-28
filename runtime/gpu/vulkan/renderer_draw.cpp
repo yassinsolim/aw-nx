@@ -55,20 +55,22 @@ namespace vk::renderer::detail
         report::Variant(g_earlyZHeld ? "early-Z held" : "early-Z on");
     }
 
-    // MW2_LEAN_VS=1 (or outputs, window): the forms a draw's vertex shader
+    // MW2_LEAN_VS=1 (or live, outputs, window): the forms a draw's vertex shader
     // may be drawn in (renderer_state.h). The consumer's alone.
     uint32_t LeanForms()
     {
         if (g_lean != UINT32_MAX) return g_lean;
         const char* text = env::Text("MW2_LEAN_VS");
         g_lean = !text ? 0u
+               : std::strcmp(text, "live") == 0 ? uint32_t(kLeanOutputs | kLeanLive)
                : std::strcmp(text, "outputs") == 0 ? uint32_t(kLeanOutputs)
                : std::strcmp(text, "window") == 0 ? uint32_t(kLeanWindow)
                : diag::kOn && std::strcmp(text, "nothing") == 0 ? uint32_t(kLeanNothing)
-               : env::Flag("MW2_LEAN_VS") ? uint32_t(kLeanOutputs | kLeanWindow) : 0u;
+               : env::Flag("MW2_LEAN_VS") ? uint32_t(kLeanOutputs | kLeanLive | kLeanWindow) : 0u;
         if (g_lean)
             LOGI("renderer: MW2_LEAN_VS: a vertex shader is drawn in the form made for its draw:%s%s%s",
-                 (g_lean & kLeanOutputs) ? " the outputs its pixel shader reads and no others;" : "",
+                 (g_lean & kLeanLive) ? " the outputs its pixel shader can see and no others;"
+                     : (g_lean & kLeanOutputs) ? " the outputs its pixel shader reads and no others;" : "",
                  (g_lean & kLeanWindow) ? " no window transform where the viewport's is on;" : "",
                  (g_lean & kLeanNothing) ? " NOTHING drawn of the world (a diagnostic);" : "");
         return g_lean;
@@ -715,9 +717,13 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
             made = shader::form::kFormed | shader::form::kNothing | shader::form::kNoWindow;
         else
         {
+            // A pixel shader declares every register it reads, its own scratch
+            // among them; the vertex shader writes the ones it can see.
+            const uint32_t outputs = depthOnly ? 0u
+                : (lean & kLeanLive) ? pixel->translation.interpolatorsLive | shader::form::kDeclared
+                                     : pixel->translation.interpolatorMask;
             if (lean & kLeanOutputs)
-                made = shader::form::kFormed |
-                       (depthOnly ? 0u : pixel->translation.interpolatorMask) |
+                made = shader::form::kFormed | outputs |
                        (plain ? 0u : shader::form::kRecord) |
                        (topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ? shader::form::kPointSize : 0u);
             if ((lean & kLeanWindow) && transformed) made |= shader::form::kNoWindow;

@@ -13,9 +13,11 @@
 //   all    every one of them
 //   outputs  a vertex shader writes the outputs its pixel shader reads and no
 //            others (MW2_LEAN_VS=outputs)
+//   live     and of those the ones it can still see, for `outputs` to name
+//            with it (MW2_LEAN_VS=live)
 //   window   and applies no window transform where the viewport's is on
 //            (MW2_LEAN_VS=window)
-//   lean     both of those (MW2_LEAN_VS=1)
+//   lean     all three of those (MW2_LEAN_VS=1)
 //   nothing  a diagnostic: the world's vertex shaders do nothing and put
 //            every vertex outside the view (MW2_LEAN_VS=nothing)
 // and, not in `all`, the renderer's own thread's:
@@ -83,8 +85,9 @@ namespace vk::renderer::detail
             if (word == "balance") return kPlayBalance;
             if (word == "all") return kPlayCull | kPlayTable | kPlayDepth | kPlayPost;
             if (word == "outputs") return kPlayOutputs;
+            if (word == "live") return kPlayOutputs | kPlayLive;
             if (word == "window") return kPlayWindow;
-            if (word == "lean") return kPlayOutputs | kPlayWindow;
+            if (word == "lean") return kPlayOutputs | kPlayLive | kPlayWindow;
             if (diag::kOn && word == "nothing") return kPlayNothing;
             return 0;
         }
@@ -141,6 +144,7 @@ namespace vk::renderer::detail
                                         ((arm.levers & kPlayDepth) ? gpu::chip_cuts::kDepth : 0u),
                                         std::memory_order_relaxed);
             LeanFormsSet(((arm.levers & kPlayOutputs) ? kLeanOutputs : 0u) |
+                         ((arm.levers & kPlayLive) ? kLeanLive : 0u) |
                          ((arm.levers & kPlayWindow) ? kLeanWindow : 0u) |
                          ((arm.levers & kPlayNothing) ? kLeanNothing : 0u));
             PassTimesArm(arm.name.c_str());

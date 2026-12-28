@@ -471,6 +471,16 @@ target_compile_definitions(shader-forms-test PRIVATE
     VIEW_CULL_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/data/view_cull.vectors")
 add_test(NAME shader-forms COMMAND shader-forms-test)
 
+# The interpolators a pixel program can still see, which are the ones a vertex
+# shader's form writes (runtime/gpu/vulkan/interpolator_live.h): a register is
+# none only where every way to each read of it writes it first. Programs in the
+# microcode's own encoding: partial, predicated and relative writes, blocks
+# that may not run, jumps, loops and what each operation reads.
+add_executable(interpolator-live-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/interpolator_live_test.cpp")
+target_include_directories(interpolator-live-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME interpolator-live COMMAND interpolator-live-test)
+
 # The signed fields of packed vertex formats are extracted directly, with
 # the same exact conversion and normalisation for every field value.
 add_executable(shader-vertex-test
