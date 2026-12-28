@@ -9,6 +9,7 @@
 #include "../../log.h"
 #include "../../hang_marks.h"
 #include "../../pacing_trace.h"
+#include "../../platform.h"
 #include "../../report.h"
 #include "../../load_boost.h"
 #include "../draw_cuts.h"
@@ -20,6 +21,9 @@
 
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
 
 #ifdef MW2_HAVE_VULKAN
 
@@ -37,20 +41,66 @@ namespace vk::renderer::detail
         // pipelines the consumer built itself with the milliseconds they
         // took, and the times it stood still for a worker's, those that
         // came in time and the milliseconds stood.
+        //
+        // The lines go out from a thread of the log's own: written here, the
+        // consumer stood still for the SD card. In one Terminus run the
+        // frames that wrote took 194 ms and the others 36, in the very times
+        // the log is read for.
+        struct FrameLog
+        {
+            std::FILE* file = nullptr;
+            std::mutex lock;
+            std::string lines;   // under `lock`
+
+            void WriteOut(std::string& taken)
+            {
+                taken.clear();
+                {
+                    std::lock_guard held(lock);
+                    taken.swap(lines);
+                }
+                if (taken.empty()) return;
+                std::fwrite(taken.data(), 1, taken.size(), file);
+                std::fflush(file);
+            }
+        };
+
+        // Null without MW2_FRAME_LOG. Never freed: its thread runs to the end.
+        FrameLog* OpenFrameLog()
+        {
+            const char* path = env::Text("MW2_FRAME_LOG");
+            std::FILE* file = path ? std::fopen(path, "w") : nullptr;
+            if (!file) return nullptr;
+            FrameLog* log = new FrameLog;
+            log->file = file;
+            log->lines = "frame,seconds,world,draws,recorded,skipped,awaiting,awaiting_no_colour,"
+                         "built_at_draw,built_at_draw_ms,waits,waits_met,wait_ms\n";
+            const bool started = platform::StartThread([](void* argument) {
+                platform::LowerThreadPriority();
+                platform::SetThreadName("frame log");
+                std::string taken;
+                for (;;)
+                {
+                    // A run that is stopped from outside keeps all but its last second.
+                    std::this_thread::sleep_for(std::chrono::seconds(1));
+                    static_cast<FrameLog*>(argument)->WriteOut(taken);
+                }
+            }, log, 64 * 1024, "frame log");
+            if (started) return log;
+            std::fclose(file);
+            delete log;
+            return nullptr;
+        }
+
         void LogFrame(bool world)
         {
-            static std::FILE* const log = [] {
-                const char* path = env::Text("MW2_FRAME_LOG");
-                std::FILE* file = path ? std::fopen(path, "w") : nullptr;
-                if (file)
-                    std::fputs("frame,seconds,world,draws,recorded,skipped,awaiting,awaiting_no_colour,"
-                               "built_at_draw,built_at_draw_ms,waits,waits_met,wait_ms\n", file);
-                return file;
-            }();
+            static FrameLog* const log = OpenFrameLog();
             if (!log) return;
             uint64_t skipped = 0;
             for (const auto& [why, count] : g.skipped) skipped += count;
-            std::fprintf(log, "%llu,%.4f,%d,%llu,%llu,%llu,%llu,%llu,%llu,%.1f,%llu,%llu,%.1f\n",
+            char line[320];
+            const int length = std::snprintf(line, sizeof line,
+                         "%llu,%.4f,%d,%llu,%llu,%llu,%llu,%llu,%llu,%.1f,%llu,%llu,%.1f\n",
                          (unsigned long long)g.frames, double(pacing::Microseconds()) / 1e6, int(world),
                          (unsigned long long)g.draws, (unsigned long long)g.drawsRecorded,
                          (unsigned long long)skipped, (unsigned long long)g.drawsAwaitingPipelines,
@@ -58,8 +108,9 @@ namespace vk::renderer::detail
                          (unsigned long long)g.pipelinesAtDraw, double(g.pipelineAtDrawMicroseconds) / 1e3,
                          (unsigned long long)g.pipelineWaits, (unsigned long long)g.pipelineWaitsMet,
                          double(g.pipelineWaitMicroseconds) / 1e3);
-            // A run that is stopped from outside keeps what it wrote.
-            if (!(g.frames & 63)) std::fflush(log);
+            if (length <= 0 || size_t(length) >= sizeof line) return;
+            std::lock_guard held(log->lock);
+            log->lines.append(line, size_t(length));
         }
         // The decisions the recorder waits for at segment boundaries
         // (CloseSegment), a frame slot's own: the slot is not used again

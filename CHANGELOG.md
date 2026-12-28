@@ -7,6 +7,15 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **The frame log no longer holds up the frames it times.** `MW2_FRAME_LOG`
+  (off unless asked for, so nothing changes for players) wrote its lines to
+  the SD card from the renderer's thread: in one Terminus run on a Switch
+  OLED at stock clocks the world frames that wrote took 194 ms and the others
+  36. A thread of its own writes them now, once a second, and those frames
+  take what the others do (39 and 40 ms). The bursts of long frames noted
+  under the recorded profile below came from runs with the log on, and this
+  is probably what they were.
+
 - **Exo Zombies no longer starts as plain multiplayer when the SD card is full.**
   The launcher left the game's launch data (what names the zombies mode) in
   a file written in place; a card that could not take it left an empty or
