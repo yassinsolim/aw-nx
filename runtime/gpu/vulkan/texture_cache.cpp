@@ -2247,7 +2247,7 @@ namespace
     // image is orphaned; the title's own bytes are staged first all the
     // same, for the draws of this segment that already name it. False when
     // the image shows nothing new.
-    bool Restage(const Reread& job)
+    bool RestageOf(const Reread& job)
     {
         if (!job.boxes.empty()) return StageBoxes(job);
         // Still the replacement it holds: nothing of what was read is shown.
@@ -2255,6 +2255,33 @@ namespace
         const bool staged = !job.skin && Stage(job);
         if (job.wanted != job.skin) Orphan(job.id);
         return staged;
+    }
+
+    // Which memory the title keeps rewriting, for the report: a count of
+    // re-reads alone does not say whose they are.
+    struct Rewrites
+    {
+        uint64_t times = 0, inParts = 0;
+        size_t bytes = 0;
+        uint32_t width = 0, height = 0, layers = 0, format = 0;
+    };
+    std::map<uint32_t, Rewrites> rewrites;
+
+    bool Restage(const Reread& job)
+    {
+        if constexpr (diag::kOn)
+        {
+            const Image& image = *job.image;
+            Rewrites& of = rewrites[image.address];
+            of.times++;
+            of.inParts += !job.boxes.empty();
+            of.bytes = image.sourceBytes + image.mipBytes;
+            of.width = image.width;
+            of.height = image.height;
+            of.layers = image.layers;
+            of.format = image.xenosFormat;
+        }
+        return RestageOf(job);
     }
 
     // MW2_TEXTURE_THREADS=<n>: how many threads besides the consumer prepare
@@ -3954,6 +3981,15 @@ void vk::textures::Report()
              " %llu KB",
              (unsigned long long)g.stagedInParts, (unsigned long long)(g.partBytes >> 10),
              (unsigned long long)(g.wholeBytes >> 10));
+    std::vector<std::pair<uint32_t, Rewrites>> most(rewrites.begin(), rewrites.end());
+    std::sort(most.begin(), most.end(), [](const auto& a, const auto& b) {
+        return a.second.times * a.second.bytes > b.second.times * b.second.bytes;
+    });
+    for (size_t i = 0; i < std::min<size_t>(most.size(), 8); i++)
+        LOGI("textures:   at %08X, %ux%ux%u of format %u, %zu KB: re-read %llu times, %llu of them in parts",
+             most[i].first, most[i].second.width, most[i].second.height, most[i].second.layers,
+             most[i].second.format, most[i].second.bytes >> 10, (unsigned long long)most[i].second.times,
+             (unsigned long long)most[i].second.inParts);
     LOGI("textures: %llu segments ended, %llu of them with uploads of their own",
          (unsigned long long)g.segmentsEnded, (unsigned long long)g.segmentsWithUploads);
     if (g.emptyDrawnInWorld || g.refilledBeforeSubmit || g.stillEmptyAtSubmit)
