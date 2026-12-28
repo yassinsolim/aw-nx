@@ -9,6 +9,7 @@
 // bits into its input buffer, and the title's XAudio2 loops sounds by having
 // the decoder jump from loop_end back to loop_start.
 #include "xma.h"
+#include "decoder_pool.h"
 #include "../guest.h"
 #include "../diagnostics.h"
 #include "../log.h"
@@ -78,6 +79,8 @@ namespace
     // MW2_XMA_STATS=1: what FFmpeg's frame decode (the part MW2_XMA_NEON changes)
     // costs, running totals every 4096 decodes, on whichever thread kicked.
     std::atomic<uint64_t> g_decodes{ 0 }, g_decodeNs{ 0 };
+    // Decoders opened; every other voice took one that no voice was using.
+    std::atomic<uint32_t> g_opened{ 0 };
 
     // Errors are per frame and a broken stream repeats them; keep the first few.
     std::atomic<uint32_t> g_errors{ 0 };
@@ -331,8 +334,8 @@ namespace
             data.Store(p);
         }
 
-        // A zeroed context holds no frame in flight, so neither does the
-        // decoder: the next voice given this context starts clean.
+        // A zeroed context holds no frame in flight, and its decoder goes to
+        // the next voice that wants one of its kind: that voice starts clean.
         void Release()
         {
             std::lock_guard<std::mutex> guard(lock);
@@ -341,7 +344,7 @@ namespace
             remainingSubframes_ = 0;
             loopFrameOutputLimit_ = 0;
             loopStartSkipPending_ = false;
-            if (av_) avcodec_flush_buffers(av_);
+            GiveBackDecoder();
         }
 
         // Runs the context until its input is spent or its output ring is full.
@@ -614,15 +617,32 @@ namespace
             return int16_t((bitOffset >> 3) / kBytesPerPacket);
         }
 
-        // Opens the codec for this stream's rate and channels, reopening it when
-        // they change. False when it will not open.
+        static size_t DecoderKind(int sampleRateId, bool stereo)
+        {
+            return size_t(std::min(sampleRateId, 3)) * 2 + (stereo ? 1 : 0);
+        }
+
+        // The decoder, with nothing left in it of what it played.
+        void GiveBackDecoder()
+        {
+            if (!av_) return;
+            avcodec_flush_buffers(av_);
+            idle_.Give(kind_, av_);
+            av_ = nullptr;
+        }
+
+        // A decoder for this stream's rate and channels: the one it has, one no
+        // voice is using, or a new one. False when it will not open.
         bool PrepareDecoder(int sampleRateId, bool stereo)
         {
-            const int sampleRate = kIdToSampleRate[std::min(sampleRateId, 3)];
+            const size_t kind = DecoderKind(sampleRateId, stereo);
+            if (av_ && kind_ == kind) return true;
+            GiveBackDecoder();
+            kind_ = kind;
+            av_ = idle_.Take(kind);
+            if (av_) return true;
+            const int sampleRate = kIdToSampleRate[kind / 2];
             const int channels = stereo ? 2 : 1;
-            if (av_ && av_->sample_rate == sampleRate && av_->ch_layout.nb_channels == channels)
-                return true;
-            avcodec_free_context(&av_);
             av_ = avcodec_alloc_context3(codec_);
             if (!av_) return false;
             av_->sample_rate = sampleRate;
@@ -634,6 +654,7 @@ namespace
                 avcodec_free_context(&av_);
                 return false;
             }
+            g_opened.fetch_add(1, std::memory_order_relaxed);
             return true;
         }
 
@@ -857,6 +878,8 @@ namespace
         AVPacket* packet_ = nullptr;
         const AVCodec* codec_ = nullptr;
         AVCodecContext* av_ = nullptr;
+        size_t kind_ = 0;               // DecoderKind of av_
+        inline static apu::DecoderPool<AVCodecContext, 8> idle_;
         AVFrame* frame_ = nullptr;
 
         std::array<uint8_t, kBytesPerPacketData * 2> inputBuffer_{};
@@ -1050,7 +1073,7 @@ void apu::xma::Report()
     uint64_t frames = 0;
     uint32_t used = 0;
     for (auto& c : g_contexts) { frames += c.framesDecoded; if (c.kicks) used++; }
-    LOGI("xma: %u kicks, %u locks, %u clears, %u lock-all stores; %llu frames decoded on %u contexts (peak %u allocated); %u errors",
+    LOGI("xma: %u kicks, %u locks, %u clears, %u lock-all stores; %llu frames decoded on %u contexts (peak %u allocated) by %u decoders; %u errors",
          g_kicks.load(), g_locks.load(), g_clears.load(), g_lockAllStores.load(),
-         (unsigned long long)frames, used, g_peakAllocated, g_errors.load());
+         (unsigned long long)frames, used, g_peakAllocated, g_opened.load(), g_errors.load());
 }

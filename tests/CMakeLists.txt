@@ -509,6 +509,16 @@ add_test(NAME experiment-gate COMMAND experiment-gate-test)
 add_executable(job-order-test "${CMAKE_CURRENT_SOURCE_DIR}/job_order_test.cpp")
 target_include_directories(job-order-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME job-order COMMAND job-order-test)
+
+# ---- idle XMA decoders -------------------------------------------------------
+# runtime/apu/decoder_pool.h: a sound takes a decoder that was opened for its
+# rate and channels or none, and no two sounds hold the same one.
+add_executable(decoder-pool-test "${CMAKE_CURRENT_SOURCE_DIR}/decoder_pool_test.cpp")
+target_include_directories(decoder-pool-test PRIVATE "${MW2_RUNTIME}")
+if(Threads_FOUND)
+    target_link_libraries(decoder-pool-test PRIVATE Threads::Threads)
+endif()
+add_test(NAME decoder-pool COMMAND decoder-pool-test)
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
@@ -541,6 +551,7 @@ if(WIN32)
     target_link_options(shader-forms-test PRIVATE -static)
     target_link_options(shader-vertex-test PRIVATE -static)
     target_link_options(job-order-test PRIVATE -static)
+    target_link_options(decoder-pool-test PRIVATE -static)
     target_link_options(experiment-gate-test PRIVATE -static)
 endif()
 

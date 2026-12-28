@@ -26,6 +26,18 @@ port's changes, which this fork shares its runtime with, are in
   behind hundreds that hardly draw. It takes the one the most indices were
   drawn without next (`order::Heaviest`, `tests/job_order_test.cpp`).
 
+- **Sounds start without setting a decoder up, and without the end of another
+  sound.** Every sound of another rate or channel count than the last one its
+  hardware context played opened an XMA decoder, which builds its transforms'
+  tables. Decoders are kept and handed on by kind now
+  (`runtime/apu/decoder_pool.h`), and decoding itself is cheaper
+  (`third_party/ffmpeg-xenia/CMakeLists.txt`). A context given to a new sound of
+  the same kind also kept the last half frame of the old one and mixed it into
+  the start of the new: FFmpeg's codec had no flush, so the call that should
+  have cleared it did nothing. Checked on 133 pieces of the game's own sound
+  files: a flushed decoder gives the samples a new one does, and the new code
+  those of the old, on Arm to the last digit of a float.
+
 - **The frame log no longer holds up the frames it times.** `MW2_FRAME_LOG`
   (off unless asked for, so nothing changes for players) wrote its lines to
   the SD card from the renderer's thread: in one Terminus run on a Switch

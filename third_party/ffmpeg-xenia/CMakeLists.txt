@@ -18,6 +18,94 @@ FetchContent_Declare(ffmpeg_xma
 FetchContent_MakeAvailable(ffmpeg_xma)
 set(FFMPEG_SRC "${ffmpeg_xma_SOURCE_DIR}")
 
+# wmaprodec.c, which holds the xmaframes codec, is built from a copy changed in
+# four places. A stream decodes to the same samples (on Arm to within the last
+# digit of a float, as the multiplies and adds pair up differently). The archive
+# is pinned, so a text that is not found means it moved, and stops the build.
+file(READ "${FFMPEG_SRC}/libavcodec/wmaprodec.c" XMAFRAMES_TEXT)
+function(xmaframes_replace old new)
+    # This file may have come with CRLF line ends; FFmpeg's has none.
+    string(REPLACE "\r" "" old "${old}")
+    string(REPLACE "\r" "" new "${new}")
+    string(FIND "${XMAFRAMES_TEXT}" "${old}" at)
+    if(at EQUAL -1)
+        message(FATAL_ERROR "wmaprodec.c no longer has the text to replace:\n${old}")
+    endif()
+    string(REPLACE "${old}" "${new}" text "${XMAFRAMES_TEXT}")
+    set(XMAFRAMES_TEXT "${text}" PARENT_SCOPE)
+endfunction()
+
+# An XMA frame is 512 samples. The larger blocks are WMA Pro's, which nothing
+# here plays (its larger streams are refused when opened): their four transforms
+# were built on every open, and their buffers were most of a decoder's 460 KB.
+xmaframes_replace([[#define WMAPRO_BLOCK_MAX_BITS 13 ]] [[#define WMAPRO_BLOCK_MAX_BITS  9 ]])
+
+# The scale of a band, 10^(exp/20) of an integer: a table in place of exp2.
+xmaframes_replace([[static av_cold void decode_init_static(void)
+{
+]] [[#define BAND_SCALE_MIN (-256)
+#define BAND_SCALE_MAX 255
+static float band_scales[BAND_SCALE_MAX - BAND_SCALE_MIN + 1];
+
+static av_always_inline float band_scale(int exp)
+{
+    if (exp < BAND_SCALE_MIN || exp > BAND_SCALE_MAX)
+        return ff_exp10(exp / 20.0);
+    return band_scales[exp - BAND_SCALE_MIN];
+}
+
+static av_cold void decode_init_static(void)
+{
+    for (int i = BAND_SCALE_MIN; i <= BAND_SCALE_MAX; i++)
+        band_scales[i - BAND_SCALE_MIN] = ff_exp10(i / 20.0);
+
+]])
+xmaframes_replace([[ = ff_exp10(exp / 20.0);
+                int start]] [[ = band_scale(exp);
+                int start]])
+
+# Two channels, all a stream has here: a loop the compiler can turn into vectors.
+xmaframes_replace([[                    /** multiply values with the decorrelation_matrix */
+                    for (y = sfb[0]; y < FFMIN(sfb[1], s->subframe_len); y++) {]]
+[[                    if (num_channels == 2) {
+                        float *restrict a = ch_data[0];
+                        float *restrict b = ch_data[1];
+                        const float *m = s->chgroup[i].decorrelation_matrix;
+                        const float aa = m[0], ab = m[1], ba = m[2], bb = m[3];
+                        const int end = FFMIN(sfb[1], s->subframe_len);
+                        for (y = sfb[0]; y < end; y++) {
+                            const float x = a[y], z = b[y];
+                            a[y] = x * aa + z * ab;
+                            b[y] = x * ba + z * bb;
+                        }
+                        continue;
+                    }
+                    /** multiply values with the decorrelation_matrix */
+                    for (y = sfb[0]; y < FFMIN(sfb[1], s->subframe_len); y++) {]])
+
+# The codec had no flush, so avcodec_flush_buffers left the last frame's second
+# half to be mixed into the next voice. Flushed, it is as when it was opened.
+xmaframes_replace([[const FFCodec ff_xmaframes_decoder = {
+]] [[static av_cold void xmaframes_flush(AVCodecContext *avctx)
+{
+    WMAProDecodeCtx *s = avctx->priv_data;
+
+    for (int i = 0; i < s->nb_channels; i++) {
+        memset(&s->channel[i], 0, sizeof(s->channel[i]));
+        s->channel[i].prev_block_len = s->samples_per_frame;
+    }
+    s->packet_loss = 1;
+    s->skip_frame = 0;
+    s->trim_start = s->trim_end = 0;
+}
+
+const FFCodec ff_xmaframes_decoder = {
+    .flush          = xmaframes_flush,
+]])
+set(XMAFRAMES_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/xmaframes/wmaprodec.c")
+# Written only when it differs, so that configuring again rebuilds nothing.
+file(CONFIGURE OUTPUT "${XMAFRAMES_SOURCE}" CONTENT "${XMAFRAMES_TEXT}" @ONLY NEWLINE_STYLE LF)
+
 set(FFMPEG_SOURCES
     ${FFMPEG_SRC}/libavcodec/aactab.c
     ${FFMPEG_SRC}/libavcodec/ac3_parser.c
@@ -85,7 +173,7 @@ set(FFMPEG_SOURCES
     ${FFMPEG_SRC}/libavcodec/wma_common.c
     ${FFMPEG_SRC}/libavcodec/wmadec.c
     ${FFMPEG_SRC}/libavcodec/wma_freqs.c
-    ${FFMPEG_SRC}/libavcodec/wmaprodec.c
+    ${XMAFRAMES_SOURCE}
     ${FFMPEG_SRC}/libavcodec/x86/constants.c
     ${FFMPEG_SRC}/libavcodec/x86/fdct.c
     ${FFMPEG_SRC}/libavcodec/x86/fdctdsp_init.c
@@ -192,6 +280,9 @@ if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|i[3-6]86)$")
 endif()
 
 add_library(ffmpeg_xma STATIC ${FFMPEG_SOURCES})
+# The loops over the samples; -O2 leaves some of them scalar.
+set_property(SOURCE "${XMAFRAMES_SOURCE}" ${FFMPEG_SRC}/libavutil/float_dsp.c
+    APPEND PROPERTY COMPILE_OPTIONS "$<$<NOT:$<CONFIG:Debug>>:-O3>")
 
 if(MW2_FFMPEG_PORTABLE)
     # config.h recognises the machine it is compiled on and turns that
