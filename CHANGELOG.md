@@ -7,6 +7,17 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **The campaign's own code is compiled with what a console counted of it.**
+  `switch/setup.sh` builds a title's recompiled code with its counts where
+  `switch/pgo/` has them (`aw.profdata`, Terminus on a Switch OLED), with
+  calls straight to the functions nothing hooks and the generated files
+  optimised together (ThinLTO). Terminus at stock clocks, one launch each on
+  the same runtime: 28.9 to 30.8 fps on average, 30.8 to 28.8 ms at the
+  median. Direct calls and ThinLTO without the counts gained nothing.
+  `setup.sh --build plain` builds as before. Every build, plain ones too, now
+  gives a negated multiply-add's NaN the sign the Xbox 360's processor does
+  (`switch/ppc/guest_fp.h`).
+
 - **The world takes the chip a sixth less time in the campaign's heaviest
   scenes.** A vertex shader wrote every output its pixel shader has a register
   for, and those registers are its scratch as well: 12.6 vec4 outputs a pixel

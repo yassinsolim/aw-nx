@@ -486,6 +486,12 @@ ninja -C out/switch-launcher                      # out/switch-launcher/aw-nx.nr
 
 After the first build, `ninja -C out/switch-aw` rebuilds the runtime alone.
 
+`setup.sh` compiles the recompiled code with what a console counted of it where
+`switch/pgo/<title>.profdata` is there, with direct calls and ThinLTO: the same
+as `DIRECT=1 LTO=1 PGO=use` before `bash switch/build.sh`, whose programs are
+then in `out/switch-<title>-direct-lto-pgo/`. `setup.sh --build plain` leaves
+that out; `switch/build_ppc.sh` says how the counts are made.
+
 | On the SD card | From |
 | --- | --- |
 | `sdmc:/switch/aw-nx/aw-nx.nro` | `out/switch-launcher/aw-nx.nro` (the Homebrew Menu's entry) |

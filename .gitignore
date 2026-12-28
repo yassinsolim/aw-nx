@@ -136,6 +136,7 @@ rad_installer.exe
 *.txt
 !CMakeLists.txt
 !requirements.txt
+!/switch/pgo/hot_*.txt
 
 # ---- local inspection dumps and test artifacts ----
 /ucode_dump/
