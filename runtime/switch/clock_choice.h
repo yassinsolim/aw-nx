@@ -10,10 +10,11 @@
 //       1020 MHz, the GPU and memory at the console's own rates in the hand or
 //       docked, and sys-clk, Horizon-OC or any other tool keeps what it sets.
 //       Anything else not below is the same.
-//   "gpu460" -- the handheld boost. The game sets no clock here either: it
-//       asks the system (apm) for the system's own configuration that runs
-//       the GPU at 460.8 MHz in the hand instead of 307.2, the CPU and the
-//       memory as they are (kHandheldBoost). Docked nothing changes.
+//   "gpu384" and "gpu460" -- the two handheld boosts. The game sets no clock
+//       here either: it asks the system (apm) for the system's own
+//       configuration that runs the GPU at 384 or 460.8 MHz in the hand
+//       instead of 307.2, the CPU and the memory as they are
+//       (HandheldAsked). Docked nothing changes.
 //   "max" -- Nintendo's highest rates: CPU 1785, GPU 921.6, memory 1600 MHz.
 //   "oc"  -- the overclock: CPU 1963.5, GPU 1075.2, memory 1600 MHz, asked of
 //       Horizon-OC's hoc-clk; without its loader they land on "max"'s.
@@ -71,15 +72,33 @@ namespace clocks
         return Choice::Console;
     }
 
-    // "gpu460" is no Choice: nothing is set through clkrst or asked of
-    // hoc-clk with it, so for them it is the console's own.
-    inline bool AsksHandheldBoost(const char* setting) { return setting && Is(setting, "gpu460"); }
+    // The handheld boosts: the GPU at 384 or 460.8 MHz, the CPU and the
+    // memory at the hand's own 1020 and 1331.2. 384 is among the
+    // configurations every game could ask for from the start (0x0002....);
+    // 460.8 is one of those Nintendo added for games that need more. Its twin
+    // 0x92220007 takes the memory to 1600 MHz as well, for battery and warmth
+    // and nothing this game waits for, and is never asked: where a system has
+    // no 0x92220008 the hand keeps its own. Which of the two it is, and that
+    // the clocks arrive some tenths of a second after apm takes the request,
+    // are bo2-360-nx's findings (its sdk/src/ui/switch_apm.cpp, AlvaroEPena,
+    // GPL-3.0).
+    inline constexpr uint32_t kHandheld384 = 0x00020004u;
+    inline constexpr uint32_t kHandheld460 = 0x92220008u;
+
+    // The configuration asked of apm for the hand; 0, none. Neither setting is
+    // a Choice: nothing is set through clkrst or asked of hoc-clk with them,
+    // so for those it is the console's own.
+    inline uint32_t HandheldAsked(const char* setting)
+    {
+        if (!setting) return 0;
+        return Is(setting, "gpu384") ? kHandheld384 : Is(setting, "gpu460") ? kHandheld460 : 0;
+    }
 
     // A value Parse reads as something written on purpose; the rest is
     // logged as not a choice (0.3.0's "stock", say).
     inline bool Known(const char* setting)
     {
-        return !setting || !*setting || Is(setting, "0") || Is(setting, "console") || Is(setting, "gpu460") ||
+        return !setting || !*setting || Is(setting, "0") || Is(setting, "console") || HandheldAsked(setting) ||
                Is(setting, "max") || Is(setting, "oc");
     }
 
@@ -420,15 +439,6 @@ namespace clocks
             if (c.id == id) return &c;
         return nullptr;
     }
-
-    // The handheld boost: the GPU at 460.8 MHz, the CPU and the memory at
-    // the hand's own 1020 and 1331.2. Its twin 0x92220007 takes the memory
-    // to 1600 MHz as well, for battery and warmth and nothing this game
-    // waits for, and is never asked: where a system has no 0x92220008 the
-    // hand keeps its own. Which of the two it is, and that the clocks arrive
-    // some tenths of a second after apm takes the request, are bo2-360-nx's
-    // findings (its sdk/src/ui/switch_apm.cpp, AlvaroEPena, GPL-3.0).
-    inline constexpr uint32_t kHandheldBoost = 0x92220008u;
 
     // What an earlier run left asked of apm, undone at the next start: the
     // configuration that run asked for is asked once more, then the one in

@@ -383,17 +383,19 @@ Nintendo's highest again for 1785.
 | Clocks (launcher) | `.env` | CPU / GPU / memory, MHz | |
 | --- | --- | --- | --- |
 | **Console's own** (default) | no `MW2_CLOCKS` line (or `console`, `0`) | 1020 / the console's handheld or docked rate / the console's | the game sets nothing in play; the CPU only in the load boost's seconds, and in the hand the GPU and memory while a movie with sound plays |
+| **Handheld 384** | `MW2_CLOCKS=gpu384` | 1020 / 384 in the hand, the console's own docked / the console's | the graphics chip a quarter faster in the hand, asked of the system the same way: no overclock; somewhat shorter battery |
 | **Handheld boost** | `MW2_CLOCKS=gpu460` | 1020 / 460.8 in the hand, the console's own docked / the console's | the graphics chip half as fast again in the hand, at a rate the system itself gives games that ask: no overclock and no Horizon-OC; shorter battery |
 | **Nintendo's highest** | `MW2_CLOCKS=max` | 1785 / 921.6 / 1600 | the highest rates in the console's own tables: more frames, more heat, shorter battery |
 | **Overclock** | `MW2_CLOCKS=oc` | 1963.5 / 1075.2 / 1600 with Horizon-OC; Nintendo's highest without it | about a tenth more frames than Nintendo's highest; needs [Horizon-OC](#overclock-with-horizon-oc) |
 
-**Handheld boost is not an overclock.** In the hand a game gets the graphics
-chip at 307.2 MHz unless it asks the system for more, and the system has a
-setting of its own at 460.8 MHz for the games that need it: *The Legend of
+**Handheld 384 and Handheld boost are not overclocks.** In the hand a game
+gets the graphics chip at 307.2 MHz unless it asks the system for more. The
+system has settings of its own at 384 MHz and, for the games that need it, at
+460.8 MHz: *The Legend of
 Zelda: Breath of the Wild*, *Super Mario Odyssey* and *Mortal Kombat 11* have
 run so since 2019
 ([Digital Foundry](https://www.digitalfoundry.net/articles/digitalfoundry-2019-nintendo-switch-boost-mode-analysis)).
-With this choice the game asks the system for that setting and changes no
+With either choice the game asks the system for that setting and changes no
 clock itself: the CPU stays at 1020 MHz and the memory where it is, docked
 play is as it was, and no Horizon-OC, sys-clk or other tool is needed. If
 you do use a clock tool and have set the graphics chip's rate in it, the
@@ -401,7 +403,7 @@ tool's rate is the one that counts. The battery runs down faster and the
 console warmer than at 307.2 MHz, as in those games. By how much, and how
 many frames it gives this game, has not been measured on a console yet.
 
-With any of the last three, what was there before comes back when the game
+With any choice but the console's own, what was there before comes back when the game
 closes: the console's own clocks, or the override you had set in
 Horizon-OC's overlay (a slider you move while the game plays stays yours).
 The load boost's raise comes back the same way, at the end of the loading
@@ -541,7 +543,7 @@ The online builder's workflow is kept in `switch/builder/` and published as
 | `MW2_SCENE_SHARE=<percent>` | | a fixed smaller 3D scene, HUD and text stay sharp |
 | `MW2_FPS_LIMIT=30` | 60 | an even 30 fps |
 | `MW2_FOV=<degrees>` | | multiplayer's field of view (the launcher's setting) |
-| `MW2_CLOCKS=console\|gpu460\|max\|oc` | unset: the console's own | the launcher's Clocks setting ([Clocks](#clocks)). Unset, `console` or `0` (or anything else): the game changes no clock in play (the load boost, the film boost and the sharper cutscene, below, are the exceptions). `gpu460`: the handheld boost, the graphics chip at 460.8 MHz in the hand, asked of the system; the game changes no clock with it either. `max`: Nintendo's highest, CPU 1785 / GPU 921.6 / memory 1600 MHz. `oc`: CPU 1963.5 / GPU 1075.2 / memory 1600 asked of Horizon-OC's hoc-clk, Nintendo's highest without it. Versions 0.1.0 to 0.3.0 overclocked when it was unset. The console's own are put back at exit |
+| `MW2_CLOCKS=console\|gpu384\|gpu460\|max\|oc` | unset: the console's own | the launcher's Clocks setting ([Clocks](#clocks)). Unset, `console` or `0` (or anything else): the game changes no clock in play (the load boost, the film boost and the sharper cutscene, below, are the exceptions). `gpu384` and `gpu460`: the two handheld boosts, the graphics chip at 384 or 460.8 MHz in the hand, asked of the system; the game changes no clock with them either. `max`: Nintendo's highest, CPU 1785 / GPU 921.6 / memory 1600 MHz. `oc`: CPU 1963.5 / GPU 1075.2 / memory 1600 asked of Horizon-OC's hoc-clk, Nintendo's highest without it. Versions 0.1.0 to 0.3.0 overclocked when it was unset. The console's own are put back at exit |
 | `MW2_LOAD_BOOST=0\|1` | unset: on | with the console's own clocks, the CPU is raised to 1785 MHz while the game starts up, loads a level, plays a movie or, in the campaign, shows a cutscene the engine draws itself, and the console's own comes back after ([Clocks](#clocks)). `0` turns it off, and the film boost and the sharper cutscene with it. `MW2_CLOCKS=max` or `oc` chosen: it does nothing |
 | `MW2_FILM_BOOST=0\|1` | unset: on | where the load boost runs, in the hand: the GPU and memory are raised to 921.6 and 1600 MHz as well while a level loads or a movie with sound plays, and the console's own come back after; never docked ([Clocks](#clocks)). `0` turns it off |
 | `MW2_CUTSCENE_SHARP=0\|1` | unset: on | the campaign, where the load boost runs, in the hand: while a cutscene the engine draws itself plays, the GPU and memory are raised as for a movie and the scene is drawn larger than the 58% of 1024x600 those scenes fall to, up to the whole of it, as far as a frame fits two of the screen's refreshes; the console's own come back after; never docked ([Clocks](#clocks)). `0` turns it off |
