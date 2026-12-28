@@ -565,7 +565,10 @@ A form is one more pipeline library, built by the shader workers at the first
 draw that asks for it. Its pipeline is never fast-linked: the draw keeps the
 module that fits everything (and everything it reads, which is all a form
 reads and more) until the optimiser's link of the form's pipeline is in
-(`FormPipeline` in `renderer_libraries.cpp`).
+(`FormPipeline` in `renderer_libraries.cpp`). The optimiser links one pipeline
+at a time on the CPU time nothing else wants, some three a second, and a level
+asks for hundreds: the consumer hands it the form the most indices were drawn
+without next (`order::Heaviest`), not the one asked for first.
 
 #### Fast links on the console, and the order of the work
 

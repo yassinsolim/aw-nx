@@ -76,4 +76,18 @@ namespace vk::renderer::order
         }
         return queue.end();
     }
+
+    // The form to link next, or `forms.end()`: of those not handed to the
+    // optimiser yet, the one the most indices were drawn without. In the order
+    // they were first drawn, a level's most costly programs can wait behind
+    // hundreds of forms that hardly draw.
+    template <class Forms>
+    typename Forms::iterator Heaviest(Forms& forms)
+    {
+        auto heaviest = forms.end();
+        for (auto form = forms.begin(); form != forms.end(); ++form)
+            if (!form->second.handed && (heaviest == forms.end() || form->second.indices > heaviest->second.indices))
+                heaviest = form;
+        return heaviest;
+    }
 }

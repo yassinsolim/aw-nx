@@ -19,6 +19,13 @@ port's changes, which this fork shares its runtime with, are in
   frame there takes what it did, for the renderer's own thread holds it back
   (49 ms); where the chip does, the frame gains.
 
+- **The shaders that cost the most get their lean form first.** `MW2_LEAN_VS`
+  draws a vertex shader in the module that fits everything until the
+  optimiser has linked the form of it that fits the draw, and the optimiser
+  took those in the order they were first drawn: a costly one could wait
+  behind hundreds that hardly draw. It takes the one the most indices were
+  drawn without next (`order::Heaviest`, `tests/job_order_test.cpp`).
+
 - **The frame log no longer holds up the frames it times.** `MW2_FRAME_LOG`
   (off unless asked for, so nothing changes for players) wrote its lines to
   the SD card from the renderer's thread: in one Terminus run on a Switch

@@ -259,10 +259,14 @@ namespace
         std::atomic<bool> anyFinished{ false };
         std::thread worker;
         bool running = false;
+        // Forms' links in `jobs` or being made. No more than kFormsHanded: the
+        // rest wait with the consumer, which hands over the heaviest next.
+        std::atomic<uint32_t> formsHanded{ 0 };
         // The fast links' optimised links: how many replaced one, and how long
         // the fast link was drawn with until then, in all and at the most.
         uint64_t links = 0, linkWaitMicroseconds = 0, linkWaitLongest = 0;
     } o;
+    constexpr uint32_t kFormsHanded = 2;
 
     void Optimise()
     {
@@ -283,6 +287,7 @@ namespace
             lock.unlock();
             const VkPipeline optimised = Link(job.key, job.libraries, true);
             if (job.Rank() == order::Rank::Drawn) g_fastLinksWaiting.fetch_sub(1, std::memory_order_relaxed);
+            else o.formsHanded.fetch_sub(1, std::memory_order_relaxed);
             lock.lock();
             if (optimised)
             {
@@ -301,11 +306,12 @@ namespace
     }
 
     // Empties the optimiser's queue (o.lock held): the fast links in it no
-    // longer wait, so the workers do not hold forms back for them.
+    // longer wait, so the workers do not hold forms back for them, and the
+    // forms in it are no longer handed over.
     void ClearOptimising()
     {
         for (const Optimising::Job& job : o.jobs)
-            if (job.Rank() == order::Rank::Drawn) g_fastLinksWaiting.fetch_sub(1, std::memory_order_relaxed);
+            (job.Rank() == order::Rank::Drawn ? g_fastLinksWaiting : o.formsHanded).fetch_sub(1, std::memory_order_relaxed);
         o.jobs.clear();
     }
 }
@@ -450,8 +456,9 @@ namespace vk::renderer::detail
     // compiled with every colour write taken out (job_order.h). The modules
     // that fit everything are drawn with optimised links (the warm-up's and
     // the optimiser's), so the draw keeps those until a form's is there, and
-    // a form's link waits behind every fast link that is drawn with.
-    VkPipeline FormPipeline(const PipelineKey& key, const Shader& vertex, const Shader& pixel)
+    // a form's link waits behind every fast link that is drawn with, and
+    // behind the forms more is drawn without (order::Heaviest).
+    VkPipeline FormPipeline(const PipelineKey& key, const Shader& vertex, const Shader& pixel, uint32_t indices)
     {
         TakeOptimisedPipelines();
         {
@@ -459,16 +466,30 @@ namespace vk::renderer::detail
             auto found = g.pipelines.find(key);
             if (found != g.pipelines.end()) return found->second;
         }
-        if (!g.formsAsked.insert(key).second) return VK_NULL_HANDLE;
-        const VkPipeline input = InputLibrary(key.topology);
-        const VkPipeline output = OutputLibrary(key);
-        const VkPipeline fragment = key.noAlphaTest ? pixel.noAlphaTestLibrary : pixel.library;
-        if (!input || !output || !fragment || !vertex.library) return VK_NULL_HANDLE;
+        const auto [asked, first] = g.formsAsked.try_emplace(key);
+        State::FormAsked& form = asked->second;
+        if (first)
+        {
+            const VkPipeline input = InputLibrary(key.topology);
+            const VkPipeline output = OutputLibrary(key);
+            const VkPipeline fragment = key.noAlphaTest ? pixel.noAlphaTestLibrary : pixel.library;
+            const VkPipeline libraries[4] = { input, vertex.library, fragment, output };
+            std::copy(std::begin(libraries), std::end(libraries), form.libraries);
+            form.handed = !input || !output || !fragment || !vertex.library;
+        }
+        if (form.handed) return VK_NULL_HANDLE;
+        form.indices += indices;
+        if (o.formsHanded.load(std::memory_order_relaxed) >= kFormsHanded) return VK_NULL_HANDLE;
+        const auto next = order::Heaviest(g.formsAsked);
+        Optimising::Job job{ next->first, {} };
+        std::copy(std::begin(next->second.libraries), std::end(next->second.libraries), job.libraries);
+        next->second.handed = true;
         std::lock_guard lock(o.lock);
         if (o.running)
         {
-            order::Enqueue(o.jobs, Optimising::Job{ key, { input, vertex.library, fragment, output } },
-                           [](const Optimising::Job& queued) { return queued.Rank(); }, false);
+            o.formsHanded.fetch_add(1, std::memory_order_relaxed);
+            order::Enqueue(o.jobs, std::move(job), [](const Optimising::Job& queued) { return queued.Rank(); },
+                           false);
             o.work.notify_one();
         }
         return VK_NULL_HANDLE;

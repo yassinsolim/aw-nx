@@ -644,9 +644,16 @@ namespace vk::renderer::detail
         // still be drawing with them, so they go at shutdown.
         std::vector<VkPipeline> replacedPipelines;
         uint64_t shadersBuiltAtDraw = 0, pipelinesLinked = 0, pipelinesOptimised = 0;
-        // MW2_LEAN_VS: the pipelines of modules in a form whose optimised link
-        // has been asked for (FormPipeline), and how many of those are there.
-        std::unordered_set<PipelineKey, WordsHash> formsAsked;
+        // MW2_LEAN_VS: the pipelines of modules in a form that draws have asked
+        // for (FormPipeline), and how many of those are there. The consumer's
+        // alone.
+        struct FormAsked
+        {
+            VkPipeline libraries[4] = {};
+            uint64_t indices = 0;       // drawn without it so far
+            bool handed = false;        // to the optimiser, or not to be had
+        };
+        std::unordered_map<PipelineKey, FormAsked, WordsHash> formsAsked;
         uint64_t formPipelines = 0;
         std::vector<Recorded> recorded;   // for the shader cache
 
@@ -1434,9 +1441,9 @@ namespace vk::renderer::detail
     // Puts the optimised links that have finished in place of the fast ones.
     void TakeOptimisedPipelines();
     // MW2_LEAN_VS: the pipeline of modules in a form (PipelineKey::forms),
-    // drawn with only as its optimised link: null until that link is there,
-    // its making asked of the optimiser the first time.
-    VkPipeline FormPipeline(const PipelineKey& key, const Shader& vertex, const Shader& pixel);
+    // drawn with only as its optimised link: null until that link is there.
+    // `indices`, this draw's: the forms most is drawn without are linked first.
+    VkPipeline FormPipeline(const PipelineKey& key, const Shader& vertex, const Shader& pixel, uint32_t indices);
     // Every finished frame, so the compiling waits while the world is drawn.
     void NoteFrame(bool world);
     extern std::mutex g_pipelinesMutex;

@@ -1237,7 +1237,7 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         {
             PipelineKey formed = key;
             formed.forms = forms;
-            built = FormPipeline(formed, *formedVertex, *formedPixel);
+            built = FormPipeline(formed, *formedVertex, *formedPixel, call.indexCount);
             if (!built) forms = 0;
         }
         if (!built) built = EnsurePipeline(key, *vertex, *pixel, &newPipeline);
