@@ -61,8 +61,9 @@ if [ ! -f "$NVK_SDK/lib/libvulkan.a" ] || { [ "$FORCE" = 1 ] && [ -d "$MESA_DIR/
     MESA_DIR="$MESA_DIR" JOBS="$JOBS" bash "$ROOT/switch/build_mesa.sh"
     NVK_SDK="$MESA_DIR/mesa-unified-install/opt/devkitpro/portlibs/switch"
 fi
-# Compile-time hints for the script VM (the tree made before this step existed gets them too).
+# Compile-time hints for the script VM and the job worker's nap (the tree made before these steps existed gets them too).
 bash "$ROOT/switch/tune_ppc.sh" "$PPC_DIR"
+bash "$ROOT/switch/job_nap.sh" "$PPC_DIR"
 TITLE="$TITLE" JOBS="$JOBS" bash "$ROOT/switch/build_ppc.sh"
 PPC_BUILD="$(TITLE="$TITLE" PRINT=folder bash "$ROOT/switch/build_ppc.sh")"
 

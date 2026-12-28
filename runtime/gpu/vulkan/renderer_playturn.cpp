@@ -31,17 +31,25 @@
 //            out whether it changed (MW2_TEXTURE_TRUST_WATCH)
 //   balance  the cull's least and the kept indices follow whichever of the
 //            renderer's thread and the chip holds the frames back (MW2_BALANCE)
+// and the title's own threads':
+//   prepass  the title's own depth prepass, whatever MW2_DEPTH_PREPASS asks
+//   spin     the engine's job worker scans a closed job type without a pause,
+//            as with MW2_JOB_NAP=0 (the Switch)
 // Unset: base,cull,table+depth,post,all. Each second's report line names the
 // arm (`arm cull`, ...) and each turn's end writes a line, so a table can be
 // made of the seconds of each arm. With MW2_PLAY_TURN unset nothing here runs
 // and every lever is its own key's.
 #include "renderer_state.h"
 #include "texture_cache.h"
+#include "../depth_prepass.h"
 #include "../draw_cuts.h"
 #include "../memory_watch.h"
 #include "../../env.h"
 #include "../../log.h"
 #include "../../report.h"
+#ifdef __SWITCH__
+#include "../../switch/job_nap.h"
+#endif
 
 #include <algorithm>
 #include <cstring>
@@ -83,6 +91,8 @@ namespace vk::renderer::detail
             if (word == "wide") return kPlayWide;
             if (word == "trust") return kPlayTrust;
             if (word == "balance") return kPlayBalance;
+            if (word == "prepass") return kPlayPrepass;
+            if (word == "spin") return kPlaySpin;
             if (word == "all") return kPlayCull | kPlayTable | kPlayDepth | kPlayPost;
             if (word == "outputs") return kPlayOutputs;
             if (word == "live") return kPlayOutputs | kPlayLive;
@@ -117,7 +127,7 @@ namespace vk::renderer::detail
                     from = plus + 1;
                 }
                 if (known) t.arms.push_back(arm);
-                else if (!name.empty()) LOGW("renderer: MW2_PLAY_ARMS: %s is not base, cull, table, depth, post, all, outputs, live, window, lean, nomerge, destroy, index, big, wide, trust or balance, joined by +", name.c_str());
+                else if (!name.empty()) LOGW("renderer: MW2_PLAY_ARMS: %s is not base, cull, table, depth, post, all, outputs, live, window, lean, nomerge, destroy, index, big, wide, trust, balance, prepass or spin, joined by +", name.c_str());
                 at = end + 1;
             }
             if (t.arms.empty()) { t.turn = 0; return; }
@@ -147,6 +157,10 @@ namespace vk::renderer::detail
                          ((arm.levers & kPlayLive) ? kLeanLive : 0u) |
                          ((arm.levers & kPlayWindow) ? kLeanWindow : 0u) |
                          ((arm.levers & kPlayNothing) ? kLeanNothing : 0u));
+            depth_prepass::g_titlesTurn.store((arm.levers & kPlayPrepass) != 0, std::memory_order_relaxed);
+#ifdef __SWITCH__
+            job_nap::Set(!(arm.levers & kPlaySpin));
+#endif
             PassTimesArm(arm.name.c_str());
             report::Variant(arm.name.c_str());
         }
