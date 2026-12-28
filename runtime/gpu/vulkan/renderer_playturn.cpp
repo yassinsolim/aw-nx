@@ -117,7 +117,7 @@ namespace vk::renderer::detail
                     from = plus + 1;
                 }
                 if (known) t.arms.push_back(arm);
-                else if (!name.empty()) LOGW("renderer: MW2_PLAY_ARMS: %s is not base, cull, table, depth, post, all, outputs, window, lean, nomerge, destroy, index, big, wide, trust or balance, joined by +", name.c_str());
+                else if (!name.empty()) LOGW("renderer: MW2_PLAY_ARMS: %s is not base, cull, table, depth, post, all, outputs, live, window, lean, nomerge, destroy, index, big, wide, trust or balance, joined by +", name.c_str());
                 at = end + 1;
             }
             if (t.arms.empty()) { t.turn = 0; return; }
