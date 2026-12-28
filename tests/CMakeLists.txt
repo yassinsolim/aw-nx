@@ -270,6 +270,14 @@ add_executable(clock-choice-test
 target_include_directories(clock-choice-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME clock-choice COMMAND clock-choice-test)
 
+# ---- a map's tiny fixed models -----------------------------------------------
+# MW2_SMALL_MODELS: how tall a model is on the screen against the distance the
+# engine hands over for it (runtime/small_models.h).
+add_executable(small-models-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/small_models_test.cpp")
+target_include_directories(small-models-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME small-models COMMAND small-models-test)
+
 # ---- the least anisotropy in Advanced Warfare ------------------------------
 # MW2_ANISOTROPY as r_texFilterAnisoMin's default, in the registration's own
 # packing of an integer's value and range (runtime/texture_filtering.h).

@@ -98,6 +98,11 @@
 // -> which of the model's meshes, or -1 (model_detail.cpp). The disc's
 // sub_8235C988 in other code: bltlr and mulli where the disc branches and shifts.
 #define T_XModelGetLodForDist  82342C68
+// Where its calls for a map's own fixed models return to, the first and the
+// last of them (sub_822C2080 to sub_822C2BE0). Every other caller's, for what
+// moves, are outside. The bounding radius is at +288 (sub_822C2BE0 reads it).
+#define T_StaticModelLodFirst  822C22C0
+#define T_StaticModelLodLast   822C2E20
 #define T_DEV_PresentInterval  14000u     // the flip packet writer, sub_821188C8, is the disc's sub_8210D9A0 word for word
 #define T_DEV_ProgressBlock    11024u
 // The one function that builds the memory export's words 4B00.... and
@@ -393,6 +398,10 @@
 #define T_D3D_PatchVertexFetches 821148B0 // the only function with the four immediates
 // XModelGetLodForDist (model_detail.cpp): the campaign's sub_824D7188 word for word
 #define T_XModelGetLodForDist  8235C988
+// Where its calls for a map's own fixed models return to (sub_822C9928 to
+// sub_822CA920, which reads the bounding radius at +288).
+#define T_StaticModelLodFirst  822C9BDC
+#define T_StaticModelLodLast   822CAB60
 #define T_DEV_PresentInterval  14000u     // the flip packet writer, sub_8210D9A0, is the campaign's word for word
 #define T_DEV_ProgressBlock    11024u
 // The streamed-image pool's move, done by the GPU with a memory export
@@ -679,6 +688,12 @@
 // bounds (sub_825D07A0: the field of view's, the second at most 1); the
 // r_*LodDist settings' XModelSetTestLods (sub_824D71F0) is a lone blr here too.
 #define T_XModelGetLodForDist  824D7188
+// Where its calls for a map's own fixed models return to, the first and the
+// last of them (sub_82587C40, which reads the bounding radius at +288, to
+// sub_82588A98). Characters, weapons, script models and effects ask from
+// sub_824BC148, sub_82596218, sub_82596C88, sub_825CBCxx and sub_825CC228.
+#define T_StaticModelLodFirst  82587E50
+#define T_StaticModelLodLast   82588D40
 // The device structure, from the flip packet writer (sub_820D82E8, MW3's
 // sub_820A11B8), which reads 11028, the present interval, 12284 (MW3: 12156),
 // 11028 and 11069 in MW3's order.

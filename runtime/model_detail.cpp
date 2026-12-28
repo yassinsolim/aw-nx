@@ -23,12 +23,15 @@
 // with, is multiplied. The second, which only decides whether a model beyond
 // its last mesh's distance is drawn at all, is left alone, so nothing
 // disappears sooner than on the console and what a player can see of another
-// is the same on every device in a match.
+// is the same on every device in a match. MW2_SMALL_MODELS (small_models.h),
+// off unless asked, is the exception: it leaves out a map's own fixed models
+// where they are tiny on the screen, and no player, weapon or vehicle.
 #include <ppc_recomp_shared.h>
 #include "title.h"
 #include "env.h"
 #include "live_options.h"
 #include "log.h"
+#include "small_models.h"
 
 #include <atomic>
 
@@ -60,12 +63,49 @@ namespace
         // A bias set while this read the switch is the newer of the two.
         return g_bias.compare_exchange_strong(bias, given, std::memory_order_relaxed) ? given : bias;
     }
+
+#ifdef T_StaticModelLodFirst
+    // MW2_SMALL_MODELS, in lines of a 720-line picture; 0 is off.
+    double SmallModels()
+    {
+        static const double lines = [] {
+            const double asked = env::Real("MW2_SMALL_MODELS", 0.0);
+            if (asked == 0.0) return 0.0;
+            if (!(asked > 0.0 && asked <= small_models::kMost))
+            {
+                LOGW("detail: MW2_SMALL_MODELS is from 0 to %g, not %g", small_models::kMost, asked);
+                return 0.0;
+            }
+            LOGI("detail: a map's fixed model of fewer than %g lines of 720 is not drawn (MW2_SMALL_MODELS)", asked);
+            return asked;
+        }();
+        return lines;
+    }
+#endif
 }
 
 // (model, the distance its meshes are compared with, the distance its last
 // mesh is culled by) -> the mesh, or -1 for none
 GUEST_HOOK(T_XModelGetLodForDist)
 {
+#ifdef T_StaticModelLodFirst
+    if (const double lines = SmallModels(); lines != 0.0)
+    {
+        // The adders of a map's fixed models stand together in the
+        // executable, so who asks is told by where the call returns to.
+        constexpr uint32_t kFirst = GUEST_ADDR(T_StaticModelLodFirst), kLast = GUEST_ADDR(T_StaticModelLodLast);
+        if (uint32_t(ctx.lr) - kFirst <= kLast - kFirst && !small_models::g_leftIn.load(std::memory_order_relaxed))
+        {
+            PPCRegister radius;
+            radius.u32 = PPC_LOAD_U32(ctx.r3.u32 + small_models::kRadiusOffset);
+            if (small_models::Below(radius.f32, ctx.f2.f64, lines))
+            {
+                ctx.r3.s64 = -1;
+                return;
+            }
+        }
+    }
+#endif
     ctx.f1.f64 *= Bias();
     GUEST_ORIG(T_XModelGetLodForDist)(ctx, base);
 }
