@@ -47,7 +47,9 @@ port's changes, which this fork shares its runtime with, are in
   the start of the new: FFmpeg's codec had no flush, so the call that should
   have cleared it did nothing. Checked on 133 pieces of the game's own sound
   files: a flushed decoder gives the samples a new one does, and the new code
-  those of the old, on Arm to the last digit of a float.
+  those of the old, on Arm to the last digit of a float. In Terminus on a
+  Switch OLED at stock clocks the sound's threads took 41% of a core, against
+  52% and 59% in two launches before the change.
 
 - **The frame log no longer holds up the frames it times.** `MW2_FRAME_LOG`
   (off unless asked for, so nothing changes for players) wrote its lines to
