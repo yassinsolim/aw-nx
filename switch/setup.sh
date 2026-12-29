@@ -23,10 +23,11 @@
 #   --no-sd               build the programs only (out/switch-*/*.nro)
 #   --titles "<list>"     which programs: aw (campaign), awmp (multiplayer), awmp17
 #                         (multiplayer with title update 17); default all that can be built
-#   --build <kind>        how the recompiled code is built: plain, direct, direct-lto or
-#                         direct-lto-pgo (switch/build_ppc.sh says what each is). Default:
-#                         direct-lto-pgo for a title whose profile is in switch/pgo/, plain
-#                         for the others. A kind other than plain has its programs in
+#   --build <kind>        how the recompiled code is built: plain, direct,
+#                         direct-lto, direct-local-vec-lto or either of the last two with
+#                         -pgo (switch/build_ppc.sh says what each is). Default:
+#                         direct-local-vec-lto, with -pgo for a title whose profile is in
+#                         switch/pgo/. A kind other than plain has its programs in
 #                         out/switch-<title>-<kind>/<title>.nro
 #   --jobs <n>            parallel compiles (default: by the memory there is, 2 GB each)
 #   --build-mesa          build the NVK driver from source instead of downloading it
@@ -72,27 +73,29 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# --build names a kind of build by its folder's suffix. Without it a title is built with the
-# counts a console made of it, where switch/pgo/ has them. switch/build.sh says where a kind's
+# --build names a kind of build by its folder's suffix. Without it a title is built the fastest
+# way measured, with the counts a console made of it where switch/pgo/ has them. switch/build.sh says where a kind's
 # program is made (program <title>).
 build_as() {
     local title="$1" kind="$BUILD_KIND" options=(); shift
     if [ -z "$kind" ]; then
-        kind=plain
-        [ ! -f "switch/pgo/$title.profdata" ] || kind=direct-lto-pgo
+        kind=direct-local-vec-lto
+        [ ! -f "switch/pgo/$title.profdata" ] || kind=$kind-pgo
     fi
     case "$kind" in
         plain) ;;
         direct)         options=(DIRECT=1) ;;
         direct-lto)     options=(DIRECT=1 LTO=1) ;;
         direct-lto-pgo) options=(DIRECT=1 LTO=1 PGO=use) ;;
+        direct-local-vec-lto)     options=(AW_NX_SP_UNMARKED=1 DIRECT=1 LOCAL=1 VECTORS=1 LTO=1) ;;
+        direct-local-vec-lto-pgo) options=(AW_NX_SP_UNMARKED=1 DIRECT=1 LOCAL=1 VECTORS=1 LTO=1 PGO=use) ;;
     esac
     env "${options[@]}" TITLE="$title" "$@" bash switch/build.sh
 }
 program() { build_as "$1" PRINT=folder; }
 case "$BUILD_KIND" in
-    ""|plain|direct|direct-lto|direct-lto-pgo) ;;
-    *) die "--build: plain, direct, direct-lto or direct-lto-pgo, not $BUILD_KIND" ;;
+    ""|plain|direct|direct-lto|direct-lto-pgo|direct-local-vec-lto|direct-local-vec-lto-pgo) ;;
+    *) die "--build: plain, direct, direct-lto, direct-local-vec-lto or either of the last two with -pgo, not $BUILD_KIND" ;;
 esac
 
 # ---- what there is to work from --------------------------------------------

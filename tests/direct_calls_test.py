@@ -462,7 +462,7 @@ def compiled(folder):
         objects = []
         for source in ("main.cpp", "hook.cpp") + tuple(extra):
             objects.append(os.path.join(name, source + ".o"))
-            done = run(compiler, "-std=c++17", "-O2", "-I", tree, "-I", os.path.join(root, "runtime"), "-c",
+            done = run(compiler, "-std=c++17", "-O2", "-fwrapv", "-I", tree, "-I", os.path.join(root, "runtime"), "-c",
                        os.path.join(root, "runtime", source), "-o", objects[-1])
             check(done.returncode == 0, f"{source} compiles: {done.stderr[-600:]}")
         return run(compiler, *objects, lib, "-o", name + ".exe"), os.path.join(build, name)
@@ -642,6 +642,133 @@ def the_negated(folder):
           "and without --fp-exact they are left as generated")
 
 
+# A vector loaded and stored as the recompiler writes them, a splat that turns nothing round whole, and a load of
+# part of a vector, which looks up another of VectorMaskL's tables.
+REVERSED_BODY = ("\t// lvx128 v63,r0,r11\n\tsimde_mm_store_si128((simde__m128i*)ctx.v63.u8, "
+                 "simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)(base + ((ctx.r11.u32) & ~0xF))), "
+                 "simde_mm_load_si128((simde__m128i*)VectorMaskL)));\n"
+                 "\t// lvlx v1,0,r3\n\ttemp.u32 = ctx.r3.u32;\n\tsimde_mm_store_si128((simde__m128i*)ctx.v1.u8, "
+                 "simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)(base + (temp.u32 & ~0xF))), "
+                 "simde_mm_load_si128((simde__m128i*)&VectorMaskL[(temp.u32 & 0xF) * 16])));\n")
+
+
+def the_reversed(folder):
+    text = '#include "ppc_recomp_shared.h"\n\n' + function("sub_82000060", REVERSED_BODY)
+    new, count, normals = direct_calls.vectors(text)
+    check(count == 1 and normals == 0 and "\tsimde_mm_store_si128((simde__m128i*)ctx.v63.u8, PPC_REVERSED(simde_mm_load_si128("
+          "(simde__m128i*)(base + ((ctx.r11.u32) & ~0xF)))));\n" in new, f"lvx: the load turned round by PPC_REVERSED: {new}")
+    check(new[new.index("\t// lvlx"):] == text[text.index("\t// lvlx"):], "lvlx, whose table depends on the address, is left")
+    check(new.startswith('#include "ppc_recomp_shared.h"\n#include "guest_vector.h"\n'), "the header is included")
+    check(direct_calls.vectors(FILE0) == (FILE0, 0, 0), "a file without one is left as it is")
+    try:
+        direct_calls.vectors(text.replace("simde_mm_shuffle_epi8(", "simde_mm_other(", 1))
+        check(False, "the table used in another way must stop the tool")
+    except direct_calls.Unknown:
+        check(True, "the table used in another way stops the tool")
+    tree, root, out = make_tree(folder), make_root(folder), os.path.join(folder, "generated")
+    write(os.path.join(tree, "ppc_recomp.2.cpp"), text)
+    done = direct_calls.generate(tree, out, root, jobs=1, quiet=True, vectors_=True)
+    check(done["turned"] == 1 and direct_calls.read(os.path.join(out, "ppc_recomp.2.cpp")).count("PPC_REVERSED(") == 1,
+          f"through the tool's whole run: {done}")
+
+
+# A normal taken apart and put together, as the recompiler writes the two.
+UNPACK_LINES = """\ttemp.u32 = ctx.v62.u32[0];
+\tvTemp.u32[3] = 0x40400000 + uint32_t(int32_t(temp.u32 << 22) >> 22);
+\tvTemp.u32[2] = 0x40400000 + uint32_t(int32_t(temp.u32 << 12) >> 22);
+\tvTemp.u32[1] = 0x40400000 + uint32_t(int32_t(temp.u32 << 2) >> 22);
+\tvTemp.u32[0] = 0x40400000 + (temp.u32 >> 30);
+\tctx.v6 = vTemp;
+"""
+PACK_LINES = """\tvTemp.s32[0] = int32_t(ctx.v8.u32[3]) - 0x40400000;
+\tvTemp.s32[0] = vTemp.s32[0] < -512 ? -512 : (vTemp.s32[0] > 511 ? 511 : vTemp.s32[0]);
+\ttemp.u32 = (uint32_t(vTemp.s32[0]) & 0x3FF) << 20;
+\tvTemp.s32[1] = int32_t(ctx.v8.u32[2]) - 0x40400000;
+\tvTemp.s32[1] = vTemp.s32[1] < -512 ? -512 : (vTemp.s32[1] > 511 ? 511 : vTemp.s32[1]);
+\ttemp.u32 |= (uint32_t(vTemp.s32[1]) & 0x3FF) << 10;
+\tvTemp.s32[2] = int32_t(ctx.v8.u32[1]) - 0x40400000;
+\tvTemp.s32[2] = vTemp.s32[2] < -512 ? -512 : (vTemp.s32[2] > 511 ? 511 : vTemp.s32[2]);
+\ttemp.u32 |= (uint32_t(vTemp.s32[2]) & 0x3FF) << 0;
+\tvTemp.s32[3] = int32_t(ctx.v8.u32[0]) - 0x40400000;
+\tvTemp.s32[3] = vTemp.s32[3] < -2 ? -2 : (vTemp.s32[3] > 1 ? 1 : vTemp.s32[3]);
+\ttemp.u32 |= (uint32_t(vTemp.s32[3]) & 0x3) << 30;
+\tctx.v63.u32[3] = temp.u32;
+"""
+
+
+def the_normals():
+    def file(body):
+        return '#include "ppc_recomp_shared.h"\n\n' + function("sub_82000060", body)
+    new, turned, normals = direct_calls.vectors(file(UNPACK_LINES + PACK_LINES))
+    check((turned, normals) == (0, 2), f"both found: {turned} {normals}")
+    check("\ttemp.u32 = ctx.v62.u32[0];\n"
+          "\tsimde_mm_store_si128((simde__m128i*)vTemp.u32, PPC_NORMAL_UNPACKED(temp.u32));\n\tctx.v6 = vTemp;\n"
+          "\ttemp.u32 = PPC_NORMAL_PACKED(simde_mm_load_si128((simde__m128i*)ctx.v8.u32));\n"
+          "\tctx.v63.u32[3] = temp.u32;\n" in new, f"each in one statement, what is round them left: {new}")
+    # One component from another register, another limit, a component left out: not this instruction.
+    for old, other in (("int32_t(ctx.v8.u32[1])", "int32_t(ctx.v9.u32[1])"), ("< -2 ? -2", "< -1 ? -1"),
+                       ("\tvTemp.u32[1] = 0x40400000 + uint32_t(int32_t(temp.u32 << 2) >> 22);\n", "")):
+        try:
+            direct_calls.vectors(file((UNPACK_LINES + PACK_LINES).replace(old, other)))
+            check(False, f"must stop the tool: {other or 'a line less'}")
+        except direct_calls.Unknown:
+            check(True, "a normal in another form stops the tool")
+
+
+VECTORS_CPP = r"""#include <emmintrin.h>
+#include <stdint.h>
+#include <stdio.h>
+typedef __m128i simde__m128i;
+#include "guest_vector.h"
+int main()
+{
+    uint8_t in[16], out[16];
+    for (int i = 0; i < 16; i++) in[i] = uint8_t(i * 17 + 3);
+    _mm_storeu_si128((__m128i*)out, PPC_REVERSED(_mm_loadu_si128((const __m128i*)in)));
+    for (int i = 0; i < 16; i++) if (out[i] != in[15 - i]) { printf("byte %d\n", i); return 1; }
+    // The two as the recompiler writes them, against the header's: every number a component can be from well below its
+    // least to well above its most, in each place, and words of every kind.
+    struct Vector { alignas(16) union { uint32_t u32[4]; int32_t s32[4]; }; };
+    struct Word { uint32_t u32; };
+    struct { Vector v6, v8, v62, v63; } ctx;
+    uint32_t seed = 12345;
+    for (int i = 0; i < 400000; i++) {
+        Vector vTemp;
+        Word temp;
+        for (int n = 0; n < 4; n++) {
+            seed = seed * 1664525 + 1013904223;
+            ctx.v62.u32[n] = seed ^ (seed >> 15);
+            ctx.v8.u32[n] = i & 1 ? 0x40400000 + uint32_t(int32_t(seed >> 12) % 1400 - 700) : ctx.v62.u32[n];
+            if (i % 8 == 3) ctx.v8.u32[n] = 0x40400000 + uint32_t(int32_t(seed >> 12) % 9 - 4);
+            if (i % 8 == 5) ctx.v8.u32[n] = 0xC0400000 + uint32_t(int32_t(seed >> 12) % 9 - 4); // where the difference wraps
+        }
+UNPACK_LINES
+PACK_LINES
+        Vector apart;
+        _mm_store_si128((__m128i*)apart.u32, PPC_NORMAL_UNPACKED(ctx.v62.u32[0]));
+        for (int n = 0; n < 4; n++) if (apart.u32[n] != ctx.v6.u32[n]) { printf("taken apart: %08x\n", ctx.v62.u32[0]); return 1; }
+        if (PPC_NORMAL_PACKED(_mm_load_si128((const __m128i*)ctx.v8.u32)) != ctx.v63.u32[3]) { printf("packed: %d\n", i); return 1; }
+    }
+    printf("ok\n");
+}
+""".replace("UNPACK_LINES", UNPACK_LINES).replace("PACK_LINES", PACK_LINES)
+
+
+def the_vector_helpers(folder):
+    # Clang's: the Switch's compiler of this code, and the one that has __builtin_shufflevector in every version.
+    compiler = shutil.which("clang++") or shutil.which("clang++-18")
+    if not sys.platform.startswith("linux") or not compiler or os.uname().machine != "x86_64":
+        return False
+    source, program = os.path.join(folder, "vectors.cpp"), os.path.join(folder, "vectors")
+    write(source, VECTORS_CPP)
+    done = subprocess.run([compiler, "-std=c++17", "-O2", "-fwrapv", "-I", os.path.join(ROOT, "switch", "ppc"), source, "-o", program],
+                          capture_output=True, text=True)
+    check(done.returncode == 0, f"switch/ppc/guest_vector.h compiles: {done.stderr[-600:]}")
+    ran = subprocess.run([program], capture_output=True, text=True)
+    check(ran.returncode == 0 and ran.stdout.strip() == "ok", f"guest_vector.h does what the recompiler's own lines do: {ran.stdout}")
+    return True
+
+
 def the_helpers(folder):
     compiler = shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
     if not sys.platform.startswith("linux") or not compiler or os.uname().machine != "x86_64":
@@ -663,15 +790,19 @@ def main():
     try:
         the_rewrite(os.path.join(folder, "rewrite"))
         the_negated(os.path.join(folder, "negated"))
+        the_reversed(os.path.join(folder, "reversed"))
+        the_normals()
         entries = the_repository()
         the_check_bites(os.path.join(folder, "bites"))
         linked = compiled(os.path.join(folder, "compiled"))
         helpers = the_helpers(os.path.join(folder, "helpers"))
+        vectors = the_vector_helpers(os.path.join(folder, "vectors"))
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     print(f"direct_calls_test: {CHECKS} checks passed; {entries} function entries of runtime/title.h read"
           + ("" if linked else "; the link checks were not run")
-          + ("" if helpers else "; guest_fp.h's helpers were not run (x86-64 Linux with a C++ compiler runs them)"))
+          + ("" if helpers else "; guest_fp.h's helpers were not run (x86-64 Linux with a C++ compiler runs them)")
+          + ("" if vectors else "; guest_vector.h's were not run (x86-64 Linux with clang runs them)"))
 
 
 if __name__ == "__main__":

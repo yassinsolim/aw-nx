@@ -25,6 +25,11 @@ computes them: the recompiler writes the multiply-add with its sign flipped what
 not negate a NaN (switch/ppc/guest_fp.h has the two helpers and what was seen without them). --no-direct leaves
 the calls and the aliases as generated, for a build that asks for that alone.
 
+With --locals they also have the argument registers no other function reads in locals (tools/local_registers.py).
+With --vectors the byte order of a whole vector is turned round by an operation the compiler knows instead of a
+lookup in a table it must take for a variable, and a normal packed in a word is taken apart and put together four
+components at a time (switch/ppc/guest_vector.h).
+
 Which functions the runtime names: every recompiled function whose name is an identifier in the runtime's
 sources, or whose address (sub_82450EF8: 82450EF8) stands there as a hexadecimal number, with or without 0x, in
 any case. That is how the runtime writes them (runtime/title.h: "#define T_Com_Error 82450EF8", or a file's own
@@ -60,6 +65,9 @@ import os
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import local_registers  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Where the Switch programs' own sources are, from the repository's root.
@@ -177,6 +185,22 @@ VECTOR = re.compile(r"^(?P<store>[ \t]*simde_mm_store_ps\([\w.]+, )simde_mm_xor_
 SCALAR = re.compile(r"^(?P<set>[ \t]*[\w.]+\.f64 = )(?P<single>double\(float\()?"
                     r"-\((?P<sum>[\w.]+\.f64 \* [\w.]+\.f64 [-+] [\w.]+\.f64)\)(?(single)\)\));$")
 INCLUDE = '#include "ppc_recomp_shared.h"\n'
+# A vector's bytes turned round (lvx, stvx and what is made of them): the first of VectorMaskL's lookups.
+LOOKUP = "simde_mm_shuffle_epi8("
+REVERSING = ", simde_mm_load_si128((simde__m128i*)VectorMaskL))"
+# vupkd3d128 and vpkd3d128 of a normal in a word (10:10:10:2), a component at a time.
+UNPACKED = re.compile(r"""\tvTemp\.u32\[3\] = 0x40400000 \+ uint32_t\(int32_t\(temp\.u32 << 22\) >> 22\);
+\tvTemp\.u32\[2\] = 0x40400000 \+ uint32_t\(int32_t\(temp\.u32 << 12\) >> 22\);
+\tvTemp\.u32\[1\] = 0x40400000 \+ uint32_t\(int32_t\(temp\.u32 << 2\) >> 22\);
+\tvTemp\.u32\[0\] = 0x40400000 \+ \(temp\.u32 >> 30\);
+""")
+PACKED = re.compile("".join(
+    rf"\tvTemp\.s32\[{n}\] = int32_t\({register}\.u32\[{3 - n}\]\) - 0x40400000;\n"
+    rf"\tvTemp\.s32\[{n}\] = vTemp\.s32\[{n}\] < {least} \? {least} : \(vTemp\.s32\[{n}\] > {most} \? {most} : vTemp\.s32\[{n}\]\);\n"
+    rf"\ttemp\.u32 {set_} \(uint32_t\(vTemp\.s32\[{n}\]\) & {mask}\) << {up};\n"
+    for n, register, least, most, set_, mask, up in (
+        (0, r"(?P<register>[\w.]+)", -512, 511, "=", "0x3FF", 20), (1, "(?P=register)", -512, 511, r"\|=", "0x3FF", 10),
+        (2, "(?P=register)", -512, 511, r"\|=", "0x3FF", 0), (3, "(?P=register)", -2, 1, r"\|=", "0x3", 30))))
 
 
 def exact_fp(text, where="the tree"):
@@ -204,16 +228,50 @@ def exact_fp(text, where="the tree"):
     if "simde_mm_xor_ps(" in new:
         raise Unknown(f"{where}: a sign flipped by simde_mm_xor_ps that is not a vnmsubfp's: a form this does not know")
     if count[0]:
-        if not new.startswith(INCLUDE):
-            raise Unknown(f"{where} does not begin with {INCLUDE.strip()}")
-        new = INCLUDE + '#include "guest_fp.h"\n' + new[len(INCLUDE):]
+        new = including(new, "guest_fp.h", where)
     return new, count[0]
 
 
-def rewrite(text, functions, kept, where="the tree", fp_exact=False):
+def including(text, header, where):
+    if not text.startswith(INCLUDE):
+        raise Unknown(f"{where} does not begin with {INCLUDE.strip()}")
+    return f'{INCLUDE}#include "{header}"\n{text[len(INCLUDE):]}'
+
+
+def vectors(text, where="the tree"):
+    """One generated file with a vector's bytes turned round by an operation the compiler knows and its packed
+    normals taken apart and put together at once (switch/ppc/guest_vector.h), and how many there are of each."""
+    parts, begin, count = [], 0, 0
+    while (end := text.find(REVERSING, begin)) >= 0:
+        # Back from the call's last argument to the parenthesis that opened the call.
+        depth, n = 1, end
+        while depth:
+            n -= 1
+            depth += {")": 1, "(": -1}.get(text[n], 0)
+            if text[n] == "\n":
+                raise Unknown(f"{where}: {REVERSING} without its call before it")
+        first = n - len(LOOKUP) + 1
+        if text[first:n + 1] != LOOKUP or first < begin:
+            raise Unknown(f"{where}: VectorMaskL used in a form this does not know: {text[first:end][:200]}")
+        parts += [text[begin:first], "PPC_REVERSED(", text[n + 1:end], ")"]
+        begin = end + len(REVERSING)
+        count += 1
+    new, unpacked = UNPACKED.subn(
+        "\tsimde_mm_store_si128((simde__m128i*)vTemp.u32, PPC_NORMAL_UNPACKED(temp.u32));\n", "".join(parts) + text[begin:])
+    new, packed = PACKED.subn(
+        lambda m: f"\ttemp.u32 = PPC_NORMAL_PACKED(simde_mm_load_si128((simde__m128i*){m.group('register')}.u32));\n", new)
+    if new.count("- 0x40400000;") or new.count("0x40400000 + (temp.u32 >> 30)"):
+        raise Unknown(f"{where}: a normal packed or taken apart in a form this does not know")
+    if not count + unpacked + packed:
+        return text, 0, 0
+    return including(new, "guest_vector.h", where), count, unpacked + packed
+
+
+def rewrite(text, functions, kept, where="the tree", fp_exact=False, vectors_=False):
     """One generated file with its direct calls and, asked, its negated multiply-adds as the console computes
-    them. Returns the text and (aliases, direct calls, calls left, negated multiply-adds written)."""
-    counts = [0, 0, 0, 0]
+    them and its vectors handled whole (vectors). Returns the text and (aliases, direct calls, calls left,
+    negated multiply-adds written, vectors turned round, packed normals)."""
+    counts = [0, 0, 0, 0, 0, 0]
 
     def line(match):
         name = match.group("name")
@@ -248,12 +306,27 @@ def rewrite(text, functions, kept, where="the tree", fp_exact=False):
                       "definition or a call statement: a form this does not know")
     if fp_exact:
         new, counts[3] = exact_fp(new, where)
+    if vectors_:
+        new, *counts[4:] = vectors(new, where)
     return new, counts
 
 
+# The title as tools/local_registers.py read it, and its functions by file; in each process of generate()'s pool.
+_LOCALS = None
+
+
+def _start(locals_):
+    global _LOCALS
+    _LOCALS = locals_
+
+
 def _one(job):
-    source, target, functions, kept, fp_exact = job
-    new, counts = rewrite(read(source), functions, kept, source, fp_exact)
+    source, target, functions, kept, fp_exact, vectors_ = job
+    text, moved = read(source), (0, 0)
+    if _LOCALS:
+        title, files = _LOCALS
+        text, *moved = local_registers.rewrite(text, title, files[source])
+    new, counts = rewrite(text, functions, kept, source, fp_exact, vectors_)
     try:
         same = read(target) == new
     except OSError:
@@ -261,11 +334,14 @@ def _one(job):
     if not same:
         with open(target, "w", encoding="utf-8", newline="") as out:
             out.write(new)
-    return counts, not same
+    return counts + list(moved), not same
 
 
-def generate(tree, out, root=ROOT, jobs=None, quiet=False, direct=True, fp_exact=False):
+def generate(tree, out, root=ROOT, jobs=None, quiet=False, direct=True, fp_exact=False, locals_=False,
+             vectors_=False):
     """Writes out/ppc_recomp.*.cpp and out/direct_calls.txt; only what changed is written."""
+    if locals_ and not direct:
+        raise Unknown("--locals needs direct calls: a call that may reach any function may read any register")
     files = recomp_files(tree)
     functions = set()
     for name in files:
@@ -279,17 +355,26 @@ def generate(tree, out, root=ROOT, jobs=None, quiet=False, direct=True, fp_exact
     functions = frozenset(functions)
 
     os.makedirs(out, exist_ok=True)
-    work = [(os.path.join(tree, name), os.path.join(out, name), functions, kept, fp_exact) for name in files]
+    work = [(os.path.join(tree, name), os.path.join(out, name), functions, kept, fp_exact, vectors_)
+            for name in files]
     jobs = max(1, min(jobs or 6, len(work), os.cpu_count() or 1))
+    title = None
+    if locals_:
+        try:
+            title = local_registers.read_title([job[0] for job in work], kept, jobs)
+        except local_registers.Unknown as problem:
+            raise Unknown(f"{tree}: {problem}")
     if jobs == 1:
+        _start(title)
         results = [_one(job) for job in work]
     else:
-        with concurrent.futures.ProcessPoolExecutor(jobs) as pool:
+        with concurrent.futures.ProcessPoolExecutor(jobs, initializer=_start, initargs=(title,)) as pool:
             results = list(pool.map(_one, work))
     aliases = sum(counts[0] for counts, _ in results)
     made_direct = sum(counts[1] for counts, _ in results)
     left = sum(counts[2] for counts, _ in results)
     negated = sum(counts[3] for counts, _ in results)
+    turned, normals, moved, mentioned = (sum(counts[n] for counts, _ in results) for n in (4, 5, 6, 7))
     written = sum(1 for _, changed in results if changed)
     if aliases != len(functions):
         raise Unknown(f"{tree}: {aliases} alias lines for {len(functions)} functions: one is defined twice")
@@ -320,9 +405,11 @@ def generate(tree, out, root=ROOT, jobs=None, quiet=False, direct=True, fp_exact
               + (f"{len(kept)} kept weak for the runtime; {made_direct} of {calls} calls direct ({share:.1f} %); "
                  if direct else "the calls as generated; ")
               + (f"{negated} negated multiply-adds as the console computes them; " if fp_exact else "")
+              + (f"{turned} vectors turned round by an operation the compiler knows, {normals} packed normals handled at once; " if vectors_ else "")
+              + (f"{moved} of {mentioned} uses of an argument register are of a local; " if locals_ else "")
               + f"{written} of {len(files)} files written")
     return {"functions": len(functions), "kept": sorted(kept) if direct else [], "direct": made_direct, "left": left,
-            "written": written, "negated": negated}
+            "written": written, "negated": negated, "turned": turned, "normals": normals, "moved": moved, "mentioned": mentioned}
 
 
 def symbols(nm, paths):
@@ -413,6 +500,10 @@ def main():
     parser.add_argument("--no-direct", action="store_true", help="leave the calls and the aliases as generated")
     parser.add_argument("--fp-exact", action="store_true",
                         help="write the negated multiply-adds as the console computes them (switch/ppc/guest_fp.h)")
+    parser.add_argument("--locals", action="store_true",
+                        help="keep in locals the argument registers no other function reads (tools/local_registers.py)")
+    parser.add_argument("--vectors", action="store_true",
+                        help="turn a vector's bytes round and handle its packed normals whole (switch/ppc/guest_vector.h)")
     args = parser.parse_args()
     try:
         if args.objects or args.library:
@@ -454,7 +545,8 @@ def main():
             return 0
         if not args.out:
             parser.error("--out, or --named")
-        generate(args.tree, args.out, args.root, args.jobs, args.quiet, not args.no_direct, args.fp_exact)
+        generate(args.tree, args.out, args.root, args.jobs, args.quiet, not args.no_direct, args.fp_exact, args.locals,
+                 args.vectors)
         return 0
     except Unknown as problem:
         print(f"direct_calls: {problem}", file=sys.stderr)

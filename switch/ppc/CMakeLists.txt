@@ -10,6 +10,8 @@
 #   -DAW_NX_DIRECT_CALLS=ON   a call of a function nothing hooks goes to the
 #                             function itself, so it may be inlined
 #   -DAW_NX_LTO=ON            and across the generated files (ThinLTO)
+#   -DAW_NX_LOCAL_REGISTERS=ON  the argument registers no other function reads
+#                             are locals (needs direct calls)
 #   -DAW_NX_PGO=generate      a library that counts what runs, for a console
 #   -DAW_NX_PGO=use           optimised with what a console counted
 # And one thing on unless asked otherwise (FP_EXACT=0):
@@ -72,6 +74,15 @@ endif()
 # of a function called directly does not link, and a build's check reads the
 # library's calls, none of which may go past a weak name.
 option(AW_NX_DIRECT_CALLS "Calls between the recompiled functions nothing hooks are direct, so they may be inlined" OFF)
+# Local registers. The recompiler keeps r3 to r10, f0 to f13 and v0 to v13 in
+# the context every function is given, and most uses of them are scratch that
+# no other function reads, stored and loaded all the same. In the copies those
+# are locals; which they are is read out of the whole title's code
+# (tools/local_registers.py says how, and what it assumes).
+option(AW_NX_LOCAL_REGISTERS "The argument registers no other function reads are locals (needs AW_NX_DIRECT_CALLS)" OFF)
+if(AW_NX_LOCAL_REGISTERS AND NOT AW_NX_DIRECT_CALLS)
+    message(FATAL_ERROR "AW_NX_LOCAL_REGISTERS needs AW_NX_DIRECT_CALLS")
+endif()
 # The negated multiply-adds as the console computes them. vnmsubfp, fnmsub
 # and fnmadd do not negate a NaN result on the PowerPC ("a QNaN result is not
 # negated"); the recompiler's form flips the sign whatever the value, and the
@@ -93,7 +104,12 @@ option(AW_NX_FP_EXACT "The negated multiply-adds leave a NaN as the console does
 # the two functions measured), and the helper above is what the two cases
 # found needed.
 option(AW_NX_FP_AS_WRITTEN "The recompiled code's floating-point operations compiled where and as written (-frounding-math)" OFF)
-if(AW_NX_DIRECT_CALLS OR AW_NX_FP_EXACT)
+# The bytes of a guest vector turned round (every lvx and stvx) by a shuffle
+# the compiler knows, instead of a lookup in a table it must take for a
+# variable, and packed normals handled four components at once
+# (guest_vector.h; tools/direct_calls.py --vectors).
+option(AW_NX_VECTORS "A guest vector's bytes are turned round and its packed normals handled by operations the compiler knows" OFF)
+if(AW_NX_DIRECT_CALLS OR AW_NX_FP_EXACT OR AW_NX_VECTORS)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
     set(GENERATED_SOURCES "")
@@ -119,11 +135,17 @@ if(AW_NX_DIRECT_CALLS OR AW_NX_FP_EXACT)
     if(AW_NX_FP_EXACT)
         list(APPEND PASS_OPTIONS --fp-exact)
     endif()
+    if(AW_NX_LOCAL_REGISTERS)
+        list(APPEND PASS_OPTIONS --locals)
+    endif()
+    if(AW_NX_VECTORS)
+        list(APPEND PASS_OPTIONS --vectors)
+    endif()
     add_custom_command(
         OUTPUT ${GENERATED_SOURCES} "${GENERATED_DIR}/direct_calls.txt"
         COMMAND "${Python3_EXECUTABLE}" -B "${AW_ROOT}/tools/direct_calls.py"
                 --tree "${PPC_DIR}" --out "${GENERATED_DIR}" --root "${AW_ROOT}" ${PASS_OPTIONS}
-        DEPENDS "${AW_ROOT}/tools/direct_calls.py" ${TREE_SOURCES} ${NAMING_SOURCES}
+        DEPENDS "${AW_ROOT}/tools/direct_calls.py" "${AW_ROOT}/tools/local_registers.py" ${TREE_SOURCES} ${NAMING_SOURCES}
         COMMENT "The generated code as the Switch compiles it (tools/direct_calls.py ${PASS_OPTIONS})"
         VERBATIM)
     set(PPC_SOURCES ${GENERATED_SOURCES})
