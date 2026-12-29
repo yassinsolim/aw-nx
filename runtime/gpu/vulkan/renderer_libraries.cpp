@@ -277,6 +277,12 @@ namespace
         // shaders enough GPU time to lose frames on trainer. It only has the
         // pipelines actually drawn with to do, a few hundred a level.
         platform::IdleThreadPriority();
+#ifdef MW2_SWITCH
+        constexpr bool kColourless = true;
+#else
+        constexpr bool kColourless = false;
+#endif
+        bool sharing = false;
         std::unique_lock lock(o.lock);
         while (true)
         {
@@ -285,6 +291,12 @@ namespace
             const Optimising::Job job = o.jobs.front();
             o.jobs.pop_front();
             lock.unlock();
+            if (const bool late = order::TakesItsShare(job.Rank(), std::chrono::steady_clock::now() - job.asked,
+                                                       kColourless); late != sharing)
+            {
+                sharing = late;
+                late ? platform::GuestThreadPriority() : platform::IdleThreadPriority();
+            }
             const VkPipeline optimised = Link(job.key, job.libraries, true);
             if (job.Rank() == order::Rank::Drawn) g_fastLinksWaiting.fetch_sub(1, std::memory_order_relaxed);
             else o.formsHanded.fetch_sub(1, std::memory_order_relaxed);

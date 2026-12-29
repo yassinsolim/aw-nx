@@ -236,6 +236,18 @@ namespace
         }
         Check(taken == "beac", "the heaviest form first, those handed over passed by: " + taken);
     }
+
+    // The optimiser gives way to the title until a fast link that writes no
+    // colour has been drawn for more than a second, and never for a form.
+    void Sharing()
+    {
+        using namespace std::chrono_literals;
+        using vk::renderer::order::TakesItsShare;
+        Check(!TakesItsShare(Rank::Drawn, 600ms, true), "a link in time leaves the cores to the title");
+        Check(TakesItsShare(Rank::Drawn, 1500ms, true), "a late one takes its share of them");
+        Check(!TakesItsShare(Rank::Drawn, 60s, false), "not where a fast link draws its colours");
+        Check(!TakesItsShare(Rank::Form, 60s, true), "nor for a form, which nothing waits for");
+    }
 }
 
 int main()
@@ -245,6 +257,7 @@ int main()
     Taking();
     DropPods();
     Heavy();
+    Sharing();
     std::printf("job-order: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }
