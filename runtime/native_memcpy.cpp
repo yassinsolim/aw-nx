@@ -1,9 +1,11 @@
-// MW2_NATIVE_ROUTINES=0: the title's own memcpy. Unset, the host's.
+// MW2_NATIVE_ROUTINES=0: the title's own memcpy and XMemCpy. Unset, the host's.
 //
 // The title's copies four to 128 bytes at a time through registers the
 // recompiled code keeps in memory, with a mark for the write watch after
 // every store; the host's needs one mark a page. On Terrace it was 1.75 % of
 // all the processor time of a frame (update 17), 3.5 % of the main thread's.
+// XMemCpy, sixteen bytes at a time through the recompiled vector permutes, is
+// the sound's: 2.8 % of a core in Exo Zombies.
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -41,6 +43,12 @@ namespace
 GUEST_HOOK(T_memcpy)
 {
     if (!native_routines::On() || !Copy(base, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32)) GUEST_ORIG(T_memcpy)(ctx, base);
+}
+
+// The same: its copy goes upwards too.
+GUEST_HOOK(T_XMemCpy)
+{
+    if (!native_routines::On() || !Copy(base, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32)) GUEST_ORIG(T_XMemCpy)(ctx, base);
 }
 
 #endif

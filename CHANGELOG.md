@@ -38,13 +38,14 @@ port's changes, which this fork shares its runtime with, are in
   (`switch/pgo/awmp17.profdata`, Terrace and Exo Zombies), and the campaign's
   are recorded again from its present form. Not measured apart.
 
-- **Three of the game's busiest routines are the host's own code.** The walk
-  that finds what of a map is in view, memcpy and the sort of the streamed
-  images by priority (`MW2_NATIVE_ROUTINES=0` for the title's own). The
+- **Four of the game's busiest routines are the host's own code.** The walk
+  that finds what of a map is in view, its two copies of memory and the sort
+  of the streamed images by priority (`MW2_NATIVE_ROUTINES=0` for the title's own). The
   results are the same bits: each was compared with the originals of all
   three executables. The two taking turns every 45 frames inside one launch
   on a Switch OLED at stock clocks: Terrace 27.7 to 26.6 ms a frame, Exo
-  Zombies 25.4 to 24.9.
+  Zombies 25.4 to 24.9 (the second copy, the sound's, came later and was not
+  measured apart).
 
 - **Small things far off are not drawn, on the Switch.** A map's own fixed
   models (props, litter, cables, plants) that would be fewer than 24 lines

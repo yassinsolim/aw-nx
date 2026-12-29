@@ -98,8 +98,10 @@
 // (box_tree_cull.cpp): the disc's sub_822B8258 cut into four functions.
 #define T_BoxTreeCull          822B1FD8
 #define T_BoxTreeCullLayout    { 0x8464E534, 0x8464ED54, 16, 20, 512 }
-// memcpy(to, from, bytes) (native_memcpy.cpp)
+// memcpy(to, from, bytes) and the Xbox library's XMemCpy, its vector one with
+// the same arguments and result (native_memcpy.cpp)
 #define T_memcpy               821F39B0
+#define T_XMemCpy              821420A8
 // std::sort of two-byte ids (first, last, depth, comparison), the comparison
 // of images by priority and its table (priority_sort.cpp)
 #define T_SortImages           820FF750
@@ -413,8 +415,10 @@
 // sub_8259B330 but for its addresses.
 #define T_BoxTreeCull          822B8258
 #define T_BoxTreeCullLayout    { 0x844463BC, 0x84446BB4, 16, 20, 64 }
-// memcpy(to, from, bytes) (native_memcpy.cpp)
+// memcpy(to, from, bytes) and the Xbox library's XMemCpy, its vector one with
+// the same arguments and result (native_memcpy.cpp)
 #define T_memcpy               821E68C0
+#define T_XMemCpy              82136948
 // std::sort of two-byte ids (first, last, depth, comparison), the comparison
 // of images by priority and its table (priority_sort.cpp)
 #define T_SortImages           820F2238
@@ -713,8 +717,10 @@
 // deeper than its own stack.
 #define T_BoxTreeCull          8259B330
 #define T_BoxTreeCullLayout    { 0x849907C0, 0x84990DD0, 40, 44, 64 }
-// memcpy(to, from, bytes) (native_memcpy.cpp)
+// memcpy(to, from, bytes) and the Xbox library's XMemCpy, its vector one with
+// the same arguments and result (native_memcpy.cpp)
 #define T_memcpy               826D5300
+#define T_XMemCpy              8263B288
 // std::sort of two-byte ids (first, last, depth, comparison), the comparison
 // of images by priority and its table (priority_sort.cpp)
 #define T_SortImages           822584A8
