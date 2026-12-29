@@ -100,7 +100,7 @@ namespace
         bool Add(std::shared_ptr<Object> object)
         {
             if (!object || count == 64) return false;
-            auto* dispatcher = dynamic_cast<Dispatcher*>(object.get());
+            auto* dispatcher = object->AsDispatcher();
             objects[count] = dispatcher ? dispatcher : &g_always;
             keep[count++] = std::move(object);
             return true;
@@ -128,7 +128,7 @@ PPC_FUNC(__imp__NtCreateEvent)
 PPC_FUNC(__imp__NtSetEvent)
 {
     std::shared_ptr<Object> hold;
-    auto* event = LookupHandleFastAs<Event>(ctx.r3.u32, hold);
+    auto* event = LookupEventFast(ctx.r3.u32, hold);
     if (!event) { ctx.r3.u64 = X_STATUS_INVALID_HANDLE; return; }
     const bool was = event->Set(crash::CurrentThreadName(), uint32_t(ctx.lr));
     if (auto* previous = GuestPtr<be32>(ctx.r4.u32)) *previous = was ? 1u : 0u;
@@ -138,7 +138,7 @@ PPC_FUNC(__imp__NtSetEvent)
 PPC_FUNC(__imp__NtClearEvent)
 {
     std::shared_ptr<Object> hold;
-    auto* event = LookupHandleFastAs<Event>(ctx.r3.u32, hold);
+    auto* event = LookupEventFast(ctx.r3.u32, hold);
     if (!event) { ctx.r3.u64 = X_STATUS_INVALID_HANDLE; return; }
     event->Reset(crash::CurrentThreadName(), uint32_t(ctx.lr));
     ctx.r3.u64 = X_STATUS_SUCCESS;
@@ -224,7 +224,7 @@ PPC_FUNC(__imp__NtWaitForSingleObjectEx)
     std::shared_ptr<Object> hold;
     Object* object = LookupHandleFast(ctx.r3.u32, hold);
     if (!object) { ctx.r3.u64 = X_STATUS_INVALID_HANDLE; return; }
-    auto* dispatcher = dynamic_cast<Dispatcher*>(object);
+    auto* dispatcher = object->AsDispatcher();
     Dispatcher* const objects[1] = { dispatcher ? dispatcher : &g_always };
     int64_t storage;
     const int64_t* timeout = ReadTimeout(ctx.r6.u32, storage);
