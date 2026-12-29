@@ -211,6 +211,9 @@ To record again, after large changes to the runtime:
    seconds after the renderer does (150 unless said), so that the loads are
    left out, and are written `MW2_PGO_FOR` seconds later (120). Several maps
    can be added up: take the files off the card between runs.
+   Writing them takes a minute or two on the card: close the game only after
+   the log says `pgo: the counts are in sdmc:/aw-nx/pgo`, or some of the
+   sources are missing without a word from `pack`.
 3. `python3 tools/switch_pgo.py pack <build folder> switch/pgo/mp.json.xz
    <folder of .gcda>...`, with the checkout the program was built from.
 

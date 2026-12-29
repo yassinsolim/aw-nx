@@ -142,10 +142,21 @@ namespace
             { NamesBegin, NamesSize },
             { zeros, PaddingBytesAfterNames },
         };
+        // Through a copy, never from the counters themselves: Horizon takes the
+        // write permission off the memory a file is written from while it is
+        // written, newlib hands it a long piece where it lies, and a game thread
+        // counting in that moment would fault.
+        static char copy[64 << 10];
         bytes = 0;
         for (const auto& piece : pieces)
         {
-            if (piece.size && std::fwrite(piece.data, 1, size_t(piece.size), file) != piece.size) return false;
+            for (uint64_t at = 0; at < piece.size;)
+            {
+                const size_t some = size_t(piece.size - at < sizeof copy ? piece.size - at : sizeof copy);
+                std::memcpy(copy, static_cast<const char*>(piece.data) + at, some);
+                if (std::fwrite(copy, 1, some, file) != some) return false;
+                at += some;
+            }
             bytes += piece.size;
         }
         return true;
