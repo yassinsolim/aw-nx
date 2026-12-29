@@ -76,7 +76,8 @@ if [ ! -f "$BUILD/build.ninja" ]; then
         -DAW_NX_PPC_LIBRARY="$PPC_BUILD/libppc_$TITLE.a"
 else
     # The recompiled code was just built with this value: the runtime's takes it too.
-    cmake -S "$ROOT/switch" -B "$BUILD" -DAW_NX_SP_UNMARKED="$SP_UNMARKED"
+    # And the driver is this call's, not the one the folder was made with.
+    cmake -S "$ROOT/switch" -B "$BUILD" -DAW_NX_SP_UNMARKED="$SP_UNMARKED" -DAW_NX_MESA_SDK="$NVK_SDK"
 fi
 # With direct calls, a hook of a function the library calls directly is a second
 # definition of it and does not link: say which hook, in plainer words than the
