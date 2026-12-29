@@ -109,7 +109,12 @@ option(AW_NX_FP_AS_WRITTEN "The recompiled code's floating-point operations comp
 # variable, and packed normals handled four components at once
 # (guest_vector.h; tools/direct_calls.py --vectors).
 option(AW_NX_VECTORS "A guest vector's bytes are turned round and its packed normals handled by operations the compiler knows" OFF)
-if(AW_NX_DIRECT_CALLS OR AW_NX_FP_EXACT OR AW_NX_VECTORS)
+# Single precision. The recompiler works in double and rounds, a conversion
+# before and after every operation; where all an operation is given is known to
+# be single, the copies have it in single precision, rounded once as the
+# console does (tools/single_floats.py).
+option(AW_NX_SINGLES "Single-precision operations of the title are ones of the processor" OFF)
+if(AW_NX_DIRECT_CALLS OR AW_NX_FP_EXACT OR AW_NX_VECTORS OR AW_NX_SINGLES)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
     set(GENERATED_SOURCES "")
@@ -141,11 +146,15 @@ if(AW_NX_DIRECT_CALLS OR AW_NX_FP_EXACT OR AW_NX_VECTORS)
     if(AW_NX_VECTORS)
         list(APPEND PASS_OPTIONS --vectors)
     endif()
+    if(AW_NX_SINGLES)
+        list(APPEND PASS_OPTIONS --singles)
+    endif()
     add_custom_command(
         OUTPUT ${GENERATED_SOURCES} "${GENERATED_DIR}/direct_calls.txt"
         COMMAND "${Python3_EXECUTABLE}" -B "${AW_ROOT}/tools/direct_calls.py"
                 --tree "${PPC_DIR}" --out "${GENERATED_DIR}" --root "${AW_ROOT}" ${PASS_OPTIONS}
-        DEPENDS "${AW_ROOT}/tools/direct_calls.py" "${AW_ROOT}/tools/local_registers.py" ${TREE_SOURCES} ${NAMING_SOURCES}
+        DEPENDS "${AW_ROOT}/tools/direct_calls.py" "${AW_ROOT}/tools/local_registers.py"
+                "${AW_ROOT}/tools/single_floats.py" ${TREE_SOURCES} ${NAMING_SOURCES}
         COMMENT "The generated code as the Switch compiles it (tools/direct_calls.py ${PASS_OPTIONS})"
         VERBATIM)
     set(PPC_SOURCES ${GENERATED_SOURCES})

@@ -33,3 +33,13 @@ static inline __attribute__((always_inline)) double PPC_NEGATE_UNLESS_NAN(double
     __builtin_memcpy(&value, &bits, sizeof bits);
     return value;
 }
+
+// Of a single, as tools/single_floats.py writes them.
+static inline __attribute__((always_inline)) float PPC_NEGATE_UNLESS_NAN(float value)
+{
+    uint32_t bits;
+    __builtin_memcpy(&bits, &value, sizeof bits);
+    if ((bits & 0x7FFFFFFFu) <= 0x7F800000u) bits ^= 0x80000000u;
+    __builtin_memcpy(&value, &bits, sizeof bits);
+    return value;
+}

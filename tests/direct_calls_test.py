@@ -590,6 +590,14 @@ int main()
         memcpy(&got, &value, 8);
         if (got != dout[i]) { printf("one: %016llX gave %016llX\n", (unsigned long long)din[i], (unsigned long long)got); bad++; }
     }
+    for (int i = 0; i < 8; i++) {
+        float value;
+        uint32_t got;
+        memcpy(&value, in + i, 4);
+        value = PPC_NEGATE_UNLESS_NAN(value);
+        memcpy(&got, &value, 4);
+        if (got != out[i]) { printf("single: %08X gave %08X, not %08X\n", in[i], got, out[i]); bad++; }
+    }
     puts(bad ? "FAILED" : "ok");
     return bad != 0;
 }

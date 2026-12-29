@@ -489,11 +489,11 @@ ninja -C out/switch-launcher                      # out/switch-launcher/aw-nx.nr
 After the first build, `ninja -C out/switch-aw` rebuilds the runtime alone.
 
 `setup.sh` compiles the recompiled code with direct calls, registers kept in
-locals, the compiler's own vector operations and ThinLTO, and with what a
+locals, the compiler's own vector operations, single precision and ThinLTO, and with what a
 console counted of it where `switch/pgo/<title>.profdata` is there: the same as
-`AW_NX_SP_UNMARKED=1 DIRECT=1 LOCAL=1 VECTORS=1 LTO=1 PGO=use` before
+`AW_NX_SP_UNMARKED=1 DIRECT=1 LOCAL=1 VECTORS=1 SINGLES=1 LTO=1 PGO=use` before
 `bash switch/build.sh`, whose programs are then in
-`out/switch-<title>-direct-local-vec-lto-pgo/`. `setup.sh --build plain` leaves
+`out/switch-<title>-direct-local-vec-single-lto-pgo/`. `setup.sh --build plain` leaves
 that out; `switch/build_ppc.sh` says how the counts are made.
 
 | On the SD card | From |

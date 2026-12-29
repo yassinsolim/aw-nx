@@ -20,6 +20,24 @@ port's changes, which this fork shares its runtime with, are in
   Switch OLED at stock clocks, one launch each on the same slot: 28.8 to
   28.0 ms a frame. `switch/setup.sh` builds so unless told `--build plain`.
 
+- **Single-precision arithmetic stays in single precision.** The recompiler
+  computes a guest's `fadds` in double precision and rounds; where every
+  operand is a single already, and the result is the same bits, one
+  single-precision instruction does it (`SINGLES=1`, `tools/single_floats.py`;
+  83% of multiplayer's scalar floating point). Every function was run in both
+  forms: 6 of multiplayer's 41,118 and 8 of the campaign's 40,005 differ, in
+  the last bit of a value or in a NaN's sign. Terrace at stock clocks, against
+  two launches without it: 24.3 and 24.5 to 23.7 ms a frame.
+
+- **The renderer's thread looks things up less.** Pipelines, a shader's forms
+  and fetch constants that are those of the draw before are found without a
+  lock or a map, and it asks the chip whether a frame is finished every
+  500 µs at most. Not measured apart.
+
+- **Multiplayer's own code is compiled with a console's counts as well**
+  (`switch/pgo/awmp17.profdata`, Terrace and Exo Zombies), and the campaign's
+  are recorded again from its present form. Not measured apart.
+
 - **Three of the game's busiest routines are the host's own code.** The walk
   that finds what of a map is in view, memcpy and the sort of the streamed
   images by priority (`MW2_NATIVE_ROUTINES=0` for the title's own). The

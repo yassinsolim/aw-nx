@@ -411,7 +411,8 @@ add_test(NAME gate-job COMMAND gate-job-test)
 # it would miss fails here, and there does not link), and the link itself with
 # this machine's compiler. tools/local_registers.py keeps in locals the
 # registers no other function can see: by hand, and made-up titles compiled
-# both ways and run. Then the counters' runtime of the build that
+# both ways and run. tools/single_floats.py does operations in single
+# precision: by hand, and the same way. Then the counters' runtime of the build that
 # records a profile on the console (switch/pgo/counters.cpp): llvm-profdata
 # reads what it writes and finds compiler-rt's counts in it, and
 # switch/pgo/pgo_check.py refuses a profile of other code. That one needs
@@ -422,6 +423,7 @@ if(NOT Python3_EXECUTABLE)
 endif()
 add_test(NAME direct-calls COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/direct_calls_test.py")
 add_test(NAME local-registers COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/local_registers_test.py")
+add_test(NAME single-floats COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/single_floats_test.py")
 add_test(NAME pgo-counters COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/pgo_counters_test.py")
 set_tests_properties(pgo-counters PROPERTIES SKIP_RETURN_CODE 77)
 

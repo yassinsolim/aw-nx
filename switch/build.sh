@@ -15,7 +15,7 @@
 #                           one switch/setup.sh downloads; step 2 is then skipped
 #   AW_NX_SP_UNMARKED=1     guest stack stores leave no dirty mark (runtime/mmio_hook.h;
 #                           default 0)
-#   DIRECT=1 LOCAL=1 VECTORS=1 LTO=1 PGO=generate|use FP_EXACT=0 FP_AS_WRITTEN=1
+#   DIRECT=1 LOCAL=1 VECTORS=1 SINGLES=1 LTO=1 PGO=generate|use FP_EXACT=0 FP_AS_WRITTEN=1
 #                           how the recompiled code is built (switch/build_ppc.sh). A
 #                           program built with any of them is in a folder of its own,
 #                           out/switch-<title>-direct-lto and the like, so that

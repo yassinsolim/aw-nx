@@ -24,9 +24,9 @@
 #   --titles "<list>"     which programs: aw (campaign), awmp (multiplayer), awmp17
 #                         (multiplayer with title update 17); default all that can be built
 #   --build <kind>        how the recompiled code is built: plain, direct,
-#                         direct-lto, direct-local-vec-lto or either of the last two with
+#                         direct-lto, direct-local-vec-single-lto or either of the last two with
 #                         -pgo (switch/build_ppc.sh says what each is). Default:
-#                         direct-local-vec-lto, with -pgo for a title whose profile is in
+#                         direct-local-vec-single-lto, with -pgo for a title whose profile is in
 #                         switch/pgo/. A kind other than plain has its programs in
 #                         out/switch-<title>-<kind>/<title>.nro
 #   --jobs <n>            parallel compiles (default: by the memory there is, 2 GB each)
@@ -79,7 +79,7 @@ done
 build_as() {
     local title="$1" kind="$BUILD_KIND" options=(); shift
     if [ -z "$kind" ]; then
-        kind=direct-local-vec-lto
+        kind=direct-local-vec-single-lto
         [ ! -f "switch/pgo/$title.profdata" ] || kind=$kind-pgo
     fi
     case "$kind" in
@@ -87,15 +87,15 @@ build_as() {
         direct)         options=(DIRECT=1) ;;
         direct-lto)     options=(DIRECT=1 LTO=1) ;;
         direct-lto-pgo) options=(DIRECT=1 LTO=1 PGO=use) ;;
-        direct-local-vec-lto)     options=(AW_NX_SP_UNMARKED=1 DIRECT=1 LOCAL=1 VECTORS=1 LTO=1) ;;
-        direct-local-vec-lto-pgo) options=(AW_NX_SP_UNMARKED=1 DIRECT=1 LOCAL=1 VECTORS=1 LTO=1 PGO=use) ;;
+        direct-local-vec-single-lto)     options=(AW_NX_SP_UNMARKED=1 DIRECT=1 LOCAL=1 VECTORS=1 SINGLES=1 LTO=1) ;;
+        direct-local-vec-single-lto-pgo) options=(AW_NX_SP_UNMARKED=1 DIRECT=1 LOCAL=1 VECTORS=1 SINGLES=1 LTO=1 PGO=use) ;;
     esac
     env "${options[@]}" TITLE="$title" "$@" bash switch/build.sh
 }
 program() { build_as "$1" PRINT=folder; }
 case "$BUILD_KIND" in
-    ""|plain|direct|direct-lto|direct-lto-pgo|direct-local-vec-lto|direct-local-vec-lto-pgo) ;;
-    *) die "--build: plain, direct, direct-lto, direct-local-vec-lto or either of the last two with -pgo, not $BUILD_KIND" ;;
+    ""|plain|direct|direct-lto|direct-lto-pgo|direct-local-vec-single-lto|direct-local-vec-single-lto-pgo) ;;
+    *) die "--build: plain, direct, direct-lto, direct-local-vec-single-lto or either of the last two with -pgo, not $BUILD_KIND" ;;
 esac
 
 # ---- what there is to work from --------------------------------------------

@@ -29,6 +29,8 @@ With --locals they also have the argument registers no other function reads in l
 With --vectors the byte order of a whole vector is turned round by an operation the compiler knows instead of a
 lookup in a table it must take for a variable, and a normal packed in a word is taken apart and put together four
 components at a time (switch/ppc/guest_vector.h).
+With --singles an operation of single precision whose operands are known to be singles is one of the processor's
+(tools/single_floats.py).
 
 Which functions the runtime names: every recompiled function whose name is an identifier in the runtime's
 sources, or whose address (sub_82450EF8: 82450EF8) stands there as a hexadecimal number, with or without 0x, in
@@ -68,6 +70,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import local_registers  # noqa: E402
+import single_floats  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Where the Switch programs' own sources are, from the repository's root.
@@ -321,12 +324,14 @@ def _start(locals_):
 
 
 def _one(job):
-    source, target, functions, kept, fp_exact, vectors_ = job
-    text, moved = read(source), (0, 0)
+    source, target, functions, kept, fp_exact, vectors_, singles_ = job
+    text, moved, narrowed = read(source), (0, 0), (0, 0)
     if _LOCALS:
         title, files = _LOCALS
         text, *moved = local_registers.rewrite(text, title, files[source])
     new, counts = rewrite(text, functions, kept, source, fp_exact, vectors_)
+    if singles_:
+        new, *narrowed = single_floats.rewrite(new)
     try:
         same = read(target) == new
     except OSError:
@@ -334,11 +339,11 @@ def _one(job):
     if not same:
         with open(target, "w", encoding="utf-8", newline="") as out:
             out.write(new)
-    return counts + list(moved), not same
+    return counts + list(moved) + list(narrowed), not same
 
 
 def generate(tree, out, root=ROOT, jobs=None, quiet=False, direct=True, fp_exact=False, locals_=False,
-             vectors_=False):
+             vectors_=False, singles_=False):
     """Writes out/ppc_recomp.*.cpp and out/direct_calls.txt; only what changed is written."""
     if locals_ and not direct:
         raise Unknown("--locals needs direct calls: a call that may reach any function may read any register")
@@ -355,8 +360,8 @@ def generate(tree, out, root=ROOT, jobs=None, quiet=False, direct=True, fp_exact
     functions = frozenset(functions)
 
     os.makedirs(out, exist_ok=True)
-    work = [(os.path.join(tree, name), os.path.join(out, name), functions, kept, fp_exact, vectors_)
-            for name in files]
+    work = [(os.path.join(tree, name), os.path.join(out, name), functions, kept, fp_exact, vectors_,
+             singles_) for name in files]
     jobs = max(1, min(jobs or 6, len(work), os.cpu_count() or 1))
     title = None
     if locals_:
@@ -374,7 +379,8 @@ def generate(tree, out, root=ROOT, jobs=None, quiet=False, direct=True, fp_exact
     made_direct = sum(counts[1] for counts, _ in results)
     left = sum(counts[2] for counts, _ in results)
     negated = sum(counts[3] for counts, _ in results)
-    turned, normals, moved, mentioned = (sum(counts[n] for counts, _ in results) for n in (4, 5, 6, 7))
+    turned, normals, moved, mentioned, narrowed, singles = (sum(counts[n] for counts, _ in results)
+                                                             for n in range(4, 10))
     written = sum(1 for _, changed in results if changed)
     if aliases != len(functions):
         raise Unknown(f"{tree}: {aliases} alias lines for {len(functions)} functions: one is defined twice")
@@ -407,9 +413,11 @@ def generate(tree, out, root=ROOT, jobs=None, quiet=False, direct=True, fp_exact
               + (f"{negated} negated multiply-adds as the console computes them; " if fp_exact else "")
               + (f"{turned} vectors turned round by an operation the compiler knows, {normals} packed normals handled at once; " if vectors_ else "")
               + (f"{moved} of {mentioned} uses of an argument register are of a local; " if locals_ else "")
+              + (f"{narrowed} of {singles} operations of single precision are ones; " if singles_ else "")
               + f"{written} of {len(files)} files written")
     return {"functions": len(functions), "kept": sorted(kept) if direct else [], "direct": made_direct, "left": left,
-            "written": written, "negated": negated, "turned": turned, "normals": normals, "moved": moved, "mentioned": mentioned}
+            "written": written, "negated": negated, "turned": turned, "normals": normals, "moved": moved, "mentioned": mentioned,
+            "narrowed": narrowed, "singles": singles}
 
 
 def symbols(nm, paths):
@@ -504,6 +512,8 @@ def main():
                         help="keep in locals the argument registers no other function reads (tools/local_registers.py)")
     parser.add_argument("--vectors", action="store_true",
                         help="turn a vector's bytes round and handle its packed normals whole (switch/ppc/guest_vector.h)")
+    parser.add_argument("--singles", action="store_true",
+                        help="work out in single precision what is known to be one (tools/single_floats.py)")
     args = parser.parse_args()
     try:
         if args.objects or args.library:
@@ -546,7 +556,7 @@ def main():
         if not args.out:
             parser.error("--out, or --named")
         generate(args.tree, args.out, args.root, args.jobs, args.quiet, not args.no_direct, args.fp_exact, args.locals,
-                 args.vectors)
+                 args.vectors, args.singles)
         return 0
     except Unknown as problem:
         print(f"direct_calls: {problem}", file=sys.stderr)
