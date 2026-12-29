@@ -16,6 +16,13 @@ port's changes, which this fork shares its runtime with, are in
   OLED at stock clocks: Terrace 0.46 +- 0.07 ms a frame, Exo Zombies
   0.83 +- 0.25.
 
+- **The finished frame goes to the window once.** The display's colour table
+  is applied in the pass that writes the window, and worked out as the curve it
+  is instead of looked up three times a pixel (`MW2_CHIP_CUTS=straight`; a
+  pixel is at most one step of 255 beside the table's). In turns inside one
+  launch, the chip's time a frame at stock clocks: Terrace 16.8 to 15.8 ms,
+  Exo Zombies 19.1 to 18.1, Terminus 25.4 to 23.5.
+
 - **Pixel shaders ask the chip for a texture directly.** The renderer hands
   them the texture and sampler numbers the hardware takes, instead of a place
   in a table of the driver's to read them from (`MW2_TEXTURE_HANDLES=0` for the
