@@ -110,14 +110,33 @@ extern "C" __attribute__((visibility("hidden"))) uint8_t mw2_dirty[];
     do { simde__m128i* mw2_sp = (p);                                        \
          simde_mm_store_si128(mw2_sp, v);                                   \
          MW2_MARK_AT(mw2_sp); } while (0)
-#define PPC_CAS_U32(p, expected, wanted)                                    \
-    ({ uint32_t* mw2_cp = (p);                                              \
-       const bool mw2_ok = __sync_bool_compare_and_swap(mw2_cp, expected, wanted); \
-       MW2_MARK_AT(mw2_cp); mw2_ok; })
-#define PPC_CAS_U64(p, expected, wanted)                                    \
-    ({ uint64_t* mw2_cp = (p);                                              \
-       const bool mw2_ok = __sync_bool_compare_and_swap(mw2_cp, expected, wanted); \
-       MW2_MARK_AT(mw2_cp); mw2_ok; })
+// A conditional store of the value just loaded, which is how the title's
+// compiler ends an InterlockedCompareExchange that did not match, writes
+// nothing: it only makes sure the value is still there. The job loops do one
+// for each of their job types in every search, all on one word, and as a store
+// each takes the line from the other cores. The barrier keeps what the store
+// gave: whoever changes the word after this look sees everything written
+// before it.
+template <class T>
+static inline bool mw2_same_still(const T* p, T expected)
+{
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE) == expected;
+}
+#define MW2_CAS(type, p, expected, wanted)                                  \
+    ({ type* mw2_cp = (p);                                                  \
+       const type mw2_old = type(expected), mw2_new = type(wanted);         \
+       bool mw2_ok;                                                         \
+       if (mw2_old == mw2_new)                                              \
+           mw2_ok = mw2_same_still(mw2_cp, mw2_old);                        \
+       else                                                                 \
+       {                                                                    \
+           mw2_ok = __sync_bool_compare_and_swap(mw2_cp, mw2_old, mw2_new); \
+           MW2_MARK_AT(mw2_cp);                                             \
+       }                                                                    \
+       mw2_ok; })
+#define PPC_CAS_U32(p, expected, wanted) MW2_CAS(uint32_t, p, expected, wanted)
+#define PPC_CAS_U64(p, expected, wanted) MW2_CAS(uint64_t, p, expected, wanted)
 #define PPC_ZERO(p, value, bytes)                                           \
     do { uint8_t* mw2_zp = (p);                                             \
          memset(mw2_zp, value, bytes);                                      \

@@ -64,6 +64,19 @@ int main()
     PPC_STORE_U64(0x8018, 0x0102030405060708ull);
     Expect(0x8018, "\x01\x02\x03\x04\x05\x06\x07\x08", 8, true, "doubleword");
 
+    // A conditional store: made and marked; not made; of the value that is
+    // there, which needs neither; of a value that has gone.
+    auto* const word = reinterpret_cast<uint32_t*>(memory + 0x9000);
+    *word = 5;
+    Check(PPC_CAS_U32(word, 5, 6), "a conditional store that is made");
+    Expect(0x9000, "\x06\x00\x00\x00", 4, true, "a conditional store that is made");
+    Check(!PPC_CAS_U32(word, 5, 7), "a conditional store too late");
+    Expect(0x9000, "\x06\x00\x00\x00", 4, true, "a conditional store too late");
+    Check(PPC_CAS_U32(word, 6, 6), "the value that is there");
+    Expect(0x9000, "\x06\x00\x00\x00", 4, false, "the value that is there");
+    Check(!PPC_CAS_U32(word, 5, 5), "a value that has gone");
+    Expect(0x9000, "\x06\x00\x00\x00", 4, false, "a value that has gone");
+
     // The guard speaks with the option only, of a stack that reaches the watched
     // memory, and once.
     Check(!kernel::NoteGuestStack(0x90000000u, 0x80000), "a heap stack");
