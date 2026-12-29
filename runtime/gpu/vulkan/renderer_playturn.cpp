@@ -36,6 +36,10 @@
 //   spin     the engine's job worker scans a closed job type without a pause,
 //            as with MW2_JOB_NAP=0 (the Switch)
 //   small    a map's tiny fixed models left out, as MW2_SMALL_MODELS asks
+//   guest    the title's own code in place of this runtime's native routines,
+//            as with MW2_NATIVE_ROUTINES=0
+//   stream   what to stream worked out every second frame, or as seldom as
+//            MW2_STREAM_EVERY asks
 // Unset: base,cull,table+depth,post,all. Each second's report line names the
 // arm (`arm cull`, ...) and each turn's end writes a line, so a table can be
 // made of the seconds of each arm. With MW2_PLAY_TURN unset nothing here runs
@@ -47,8 +51,10 @@
 #include "../memory_watch.h"
 #include "../../env.h"
 #include "../../log.h"
+#include "../../native_routines.h"
 #include "../../report.h"
 #include "../../small_models.h"
+#include "../../stream_rate.h"
 #ifdef __SWITCH__
 #include "../../switch/job_nap.h"
 #endif
@@ -96,6 +102,8 @@ namespace vk::renderer::detail
             if (word == "prepass") return kPlayPrepass;
             if (word == "spin") return kPlaySpin;
             if (word == "small") return kPlaySmall;
+            if (word == "guest") return kPlayGuest;
+            if (word == "stream") return kPlayStream;
             if (word == "all") return kPlayCull | kPlayTable | kPlayDepth | kPlayPost;
             if (word == "outputs") return kPlayOutputs;
             if (word == "live") return kPlayOutputs | kPlayLive;
@@ -130,7 +138,7 @@ namespace vk::renderer::detail
                     from = plus + 1;
                 }
                 if (known) t.arms.push_back(arm);
-                else if (!name.empty()) LOGW("renderer: MW2_PLAY_ARMS: %s is not base, cull, table, depth, post, all, outputs, live, window, lean, nomerge, destroy, index, big, wide, trust, balance, prepass, spin or small, joined by +", name.c_str());
+                else if (!name.empty()) LOGW("renderer: MW2_PLAY_ARMS: %s is not base, cull, table, depth, post, all, outputs, live, window, lean, nomerge, destroy, index, big, wide, trust, balance, prepass, spin, small, guest or stream, joined by +", name.c_str());
                 at = end + 1;
             }
             if (t.arms.empty()) { t.turn = 0; return; }
@@ -162,6 +170,8 @@ namespace vk::renderer::detail
                          ((arm.levers & kPlayNothing) ? kLeanNothing : 0u));
             depth_prepass::g_titlesTurn.store((arm.levers & kPlayPrepass) != 0, std::memory_order_relaxed);
             small_models::g_leftIn.store(!(arm.levers & kPlaySmall), std::memory_order_relaxed);
+            native_routines::g_guestsTurn.store((arm.levers & kPlayGuest) != 0, std::memory_order_relaxed);
+            stream_rate::Turn((arm.levers & kPlayStream) != 0);
 #ifdef __SWITCH__
             job_nap::Set(!(arm.levers & kPlaySpin));
 #endif

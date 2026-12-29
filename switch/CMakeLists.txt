@@ -148,6 +148,8 @@ set_source_files_properties("${ROOT}/runtime/gpu/vulkan/shader_build.cpp" PROPER
 set(AW_NX_RELEASE_TAG "" CACHE STRING "The release tag the network version is made from; empty as the Android app's")
 set_source_files_properties("${ROOT}/runtime/version.cpp" PROPERTIES
     COMPILE_DEFINITIONS "MW2_RELEASE_TAG=\"${AW_NX_RELEASE_TAG}\"")
+# Its sums are to come out as the title's own code's do, each step rounded.
+set_source_files_properties("${ROOT}/runtime/box_tree_cull.cpp" PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 
 file(READ "${PLAYLISTS}" playlists_hex HEX)
 string(LENGTH "${playlists_hex}" playlists_length)

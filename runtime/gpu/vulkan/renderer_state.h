@@ -986,7 +986,7 @@ namespace vk::renderer::detail
                       kPlayOutputs = 16, kPlayWindow = 32, kPlayNothing = 64, kPlayNoMerge = 128,
                       kPlayDestroy = 256, kPlayIndex = 512, kPlayBig = 1024, kPlayWide = 2048, kPlayTrust = 4096,
                       kPlayBalance = 8192, kPlayLive = 16384, kPlayPrepass = 32768, kPlaySpin = 65536,
-                      kPlaySmall = 131072 };
+                      kPlaySmall = 131072, kPlayGuest = 262144, kPlayStream = 524288 };
     // The `nomerge` arm: every draw a hardware draw of its own for as long as
     // its turn lasts (MW2_NO_MERGE, for one comparison on one stretch of
     // play). Set between frames, on the ring consumer.

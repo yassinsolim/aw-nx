@@ -94,6 +94,19 @@
 // (shader_preload.cpp), as in the disc's multiplayer and the campaign below.
 #define T_D3D_InitPixelShader  82110F58   // the same eleven stores as the campaign's sub_820DB2B8
 #define T_D3D_PatchVertexFetches 8211F818 // the only function with the four immediates
+// The walk of a map's tree of boxes for one view (the root, the view's planes)
+// (box_tree_cull.cpp): the disc's sub_822B8258 cut into four functions.
+#define T_BoxTreeCull          822B1FD8
+#define T_BoxTreeCullLayout    { 0x8464E534, 0x8464ED54, 16, 20, 512 }
+// memcpy(to, from, bytes) (native_memcpy.cpp)
+#define T_memcpy               821F39B0
+// std::sort of two-byte ids (first, last, depth, comparison), the comparison
+// of images by priority and its table (priority_sort.cpp)
+#define T_SortImages           820FF750
+#define T_SortImagesByPriority 0x820FFE90
+#define T_ImagePriorities      0x8462D700
+// The frame's job of streaming priorities, posted (stream_rate.cpp)
+#define T_StreamPostPass       82539DD8
 // XModelGetLodForDist(model, distance for the meshes, distance for the cull)
 // -> which of the model's meshes, or -1 (model_detail.cpp). The disc's
 // sub_8235C988 in other code: bltlr and mulli where the disc branches and shifts.
@@ -396,6 +409,19 @@
 // (shader_preload.cpp), as in the campaign below.
 #define T_D3D_InitPixelShader  82105DD0   // the same eleven stores as the campaign's sub_820DB2B8
 #define T_D3D_PatchVertexFetches 821148B0 // the only function with the four immediates
+// The walk of a map's tree of boxes (box_tree_cull.cpp): the campaign's
+// sub_8259B330 but for its addresses.
+#define T_BoxTreeCull          822B8258
+#define T_BoxTreeCullLayout    { 0x844463BC, 0x84446BB4, 16, 20, 64 }
+// memcpy(to, from, bytes) (native_memcpy.cpp)
+#define T_memcpy               821E68C0
+// std::sort of two-byte ids (first, last, depth, comparison), the comparison
+// of images by priority and its table (priority_sort.cpp)
+#define T_SortImages           820F2238
+#define T_SortImagesByPriority 0x820F2AA0
+#define T_ImagePriorities      0x84429180
+// The frame's job of streaming priorities, posted (stream_rate.cpp)
+#define T_StreamPostPass       8257EC50
 // XModelGetLodForDist (model_detail.cpp): the campaign's sub_824D7188 word for word
 #define T_XModelGetLodForDist  8235C988
 // Where its calls for a map's own fixed models return to (sub_822C9928 to
@@ -682,6 +708,20 @@
 // MW2's sub_820B6B10 and MW3's sub_820A4468: the only function with their
 // four large immediates (22413312, 3145728, -1077542912, -1077936128).
 #define T_D3D_PatchVertexFetches 820E54C0
+// The walk of a map's tree of boxes for one view (the root, the view's planes)
+// (box_tree_cull.cpp), which calls itself as sub_8259AC28 when the tree is
+// deeper than its own stack.
+#define T_BoxTreeCull          8259B330
+#define T_BoxTreeCullLayout    { 0x849907C0, 0x84990DD0, 40, 44, 64 }
+// memcpy(to, from, bytes) (native_memcpy.cpp)
+#define T_memcpy               826D5300
+// std::sort of two-byte ids (first, last, depth, comparison), the comparison
+// of images by priority and its table (priority_sort.cpp)
+#define T_SortImages           822584A8
+#define T_SortImagesByPriority 0x822CA398
+#define T_ImagePriorities      0x84977100
+// The frame's job of streaming priorities, posted (stream_rate.cpp)
+#define T_StreamPostPass       822C6AA8
 // XModelGetLodForDist(model, distance for the meshes, distance for the cull)
 // -> which of the model's meshes, or -1 (model_detail.cpp). Its callers pass
 // the distance to the view times the two scales R_RegisterDvars' r_clampLodScale

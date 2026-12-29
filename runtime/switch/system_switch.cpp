@@ -1115,6 +1115,13 @@ void horizon::ApplyDefaults()
     // 510 of 2766 of them and 1.5 ms of 30.6 in a Terrace match, on the same
     // stretch of play (gpu/depth_prepass.h). MW2_DEPTH_PREPASS=near keeps it.
     setenv("MW2_DEPTH_PREPASS", "none", 0);
+    // A map's own fixed models under 24 of 720 lines tall are not drawn: 168
+    // draws and 0.8 ms of Terrace's frame, 277 and 1.4 of Exo Zombies'
+    // (small_models.h). MW2_SMALL_MODELS=0 draws them.
+    setenv("MW2_SMALL_MODELS", "24", 0);
+    // What to stream is worked out every second frame: 0.7 ms of Terrace's
+    // (stream_rate.cpp). MW2_STREAM_EVERY=1 is the console's.
+    setenv("MW2_STREAM_EVERY", "2", 0);
     // The title's 2x and 4x surfaces at one sample, as on Android; every
     // figure in docs/switches.md was taken so. MW2_NO_MSAA=0 multisamples.
     setenv("MW2_NO_MSAA", "1", 0);

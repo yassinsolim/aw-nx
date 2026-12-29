@@ -278,6 +278,29 @@ add_executable(small-models-test
 target_include_directories(small-models-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME small-models COMMAND small-models-test)
 
+# ---- how often the title decides what to stream -----------------------------
+# MW2_STREAM_EVERY (runtime/stream_rate.h).
+add_executable(stream-rate-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/stream_rate_test.cpp")
+target_include_directories(stream-rate-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME stream-rate COMMAND stream-rate-test)
+
+# ---- the walk of a map's tree of boxes ---------------------------------------
+# Which surfaces and models of a made-up map runtime/box_tree_cull.h finds in a
+# view, against the engine's own way of asking, a plane at a time.
+add_executable(box-tree-cull-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/box_tree_cull_test.cpp")
+target_include_directories(box-tree-cull-test PRIVATE "${MW2_RUNTIME}")
+target_compile_options(box-tree-cull-test PRIVATE -ffp-contract=off)
+add_test(NAME box-tree-cull COMMAND box-tree-cull-test)
+
+# The order of the streamed images by priority (runtime/priority_sort.h)
+# against std::sort with the title's own comparison.
+add_executable(priority-sort-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/priority_sort_test.cpp")
+target_include_directories(priority-sort-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME priority-sort COMMAND priority-sort-test)
+
 # ---- the least anisotropy in Advanced Warfare ------------------------------
 # MW2_ANISOTROPY as r_texFilterAnisoMin's default, in the registration's own
 # packing of an integer's value and range (runtime/texture_filtering.h).
@@ -386,7 +409,9 @@ add_test(NAME gate-job COMMAND gate-job-test)
 # where nothing hooks the callee: its rewrite on a made tree, that every way
 # the runtime's sources define a guest function is one the tool reads (a hook
 # it would miss fails here, and there does not link), and the link itself with
-# this machine's compiler. Then the counters' runtime of the build that
+# this machine's compiler. tools/local_registers.py keeps in locals the
+# registers no other function can see: by hand, and made-up titles compiled
+# both ways and run. Then the counters' runtime of the build that
 # records a profile on the console (switch/pgo/counters.cpp): llvm-profdata
 # reads what it writes and finds compiler-rt's counts in it, and
 # switch/pgo/pgo_check.py refuses a profile of other code. That one needs
@@ -396,6 +421,7 @@ if(NOT Python3_EXECUTABLE)
     set(Python3_EXECUTABLE python3)
 endif()
 add_test(NAME direct-calls COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/direct_calls_test.py")
+add_test(NAME local-registers COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/local_registers_test.py")
 add_test(NAME pgo-counters COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/pgo_counters_test.py")
 set_tests_properties(pgo-counters PROPERTIES SKIP_RETURN_CODE 77)
 

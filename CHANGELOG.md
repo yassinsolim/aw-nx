@@ -7,6 +7,41 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **The game's own code runs in fewer instructions.** The recompiler keeps a
+  guest register in memory across every instruction; where no other function
+  can see it, it is a local variable now (more than half of all their uses),
+  so the compiler keeps it in a processor register (`LOCAL=1`,
+  `tools/local_registers.py`). Turning a vector's bytes round, and packing and
+  unpacking normals, are operations the compiler knows (`VECTORS=1`,
+  `switch/ppc/guest_vector.h`), and stores to a thread's stack are not marked
+  for the write watch (`AW_NX_SP_UNMARKED=1`). Every function of the campaign
+  and of multiplayer was run in both forms on made-up memory and registers:
+  eight differ, in the sign or payload of a NaN they store. Terrace on a
+  Switch OLED at stock clocks, one launch each on the same slot: 28.8 to
+  28.0 ms a frame. `switch/setup.sh` builds so unless told `--build plain`.
+
+- **Three of the game's busiest routines are the host's own code.** The walk
+  that finds what of a map is in view, memcpy and the sort of the streamed
+  images by priority (`MW2_NATIVE_ROUTINES=0` for the title's own). The
+  results are the same bits: each was compared with the originals of all
+  three executables. The two taking turns every 45 frames inside one launch
+  on a Switch OLED at stock clocks: Terrace 27.7 to 26.6 ms a frame, Exo
+  Zombies 25.4 to 24.9.
+
+- **Small things far off are not drawn, on the Switch.** A map's own fixed
+  models (props, litter, cables, plants) that would be fewer than 24 lines
+  tall in a 720-line picture are left out. It shows: they come in as the view
+  nears them. Players, weapons, vehicles, effects and whatever a script moves
+  are never left out. `MW2_SMALL_MODELS=0` draws everything. In turns inside
+  one launch: Terrace 0.8 ms and 168 draws a frame, Exo Zombies 1.4 ms and 277.
+
+- **What to stream is worked out every second frame, on the Switch.** The title
+  gives every texture and mesh in view a priority each frame and sorts them
+  all. It leaves a pass out by itself where the last is not finished; that is
+  used for every other frame (`MW2_STREAM_EVERY=1` for every one). A surface
+  may sharpen a frame later. Terrace in turns inside one launch: 26.8 to
+  26.1 ms a frame.
+
 - **Near surfaces are drawn once a frame, not twice.** The title draws near
   opaque surfaces for their depth alone before it draws them in colour, which
   spares a console's pixels; on the Switch the extra draws cost more than the
@@ -25,10 +60,9 @@ port's changes, which this fork shares its runtime with, are in
   let it, it ran on the fourth core as well; it uses cores 0 to 2 now unless
   `MW2_CORE3=1` asks for the fourth.
 
-- **Two choices, both off.** `MW2_CLOCKS=gpu384` asks the system for its own
-  384 MHz handheld configuration (a game that asks for nothing gets
-  307.2 MHz), and gives it back at exit. `MW2_SMALL_MODELS=<lines>` leaves out
-  a map's fixed models of fewer lines than that on a 720-line picture.
+- **A choice, off.** `MW2_CLOCKS=gpu384` asks the system for its own 384 MHz
+  handheld configuration (a game that asks for nothing gets 307.2 MHz), and
+  gives it back at exit.
 
 - **The campaign's own code is compiled with what a console counted of it.**
   `switch/setup.sh` builds a title's recompiled code with its counts where
