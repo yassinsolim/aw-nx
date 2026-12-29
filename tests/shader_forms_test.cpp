@@ -117,6 +117,8 @@ namespace
           shader::PixelArena::Storage, shader::VertexConstants::Arena },
         { "texels", shader::PixelConstants::Uniform, shader::VertexOrder::Host, shader::VertexArena::Texels,
           shader::PixelArena::Texels, shader::VertexConstants::Uniform },
+        { "handles", shader::PixelConstants::Uniform, shader::VertexOrder::Host, shader::VertexArena::Texels,
+          shader::PixelArena::Handles, shader::VertexConstants::Uniform },
     };
 
     shader::Translation Make(shader::Type type, const Program& program, const Way& way, uint32_t made)

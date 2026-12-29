@@ -3,6 +3,7 @@
 #include "pipeline.h"
 #include "spirv.h"
 #include "../gpu.h"
+#include "../../diagnostics.h"
 #include "../../log.h"
 
 #ifndef MW2_HAVE_VULKAN
@@ -15,6 +16,7 @@ void vk::display::Report() {}
 #else
 
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 #include <vulkan/vulkan.h>

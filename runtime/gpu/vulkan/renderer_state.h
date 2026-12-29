@@ -169,6 +169,7 @@ namespace vk::renderer::detail
         void operator()(VkCommandBuffer command) const;
     };
 
+    struct Resolved;
     struct Target
     {
         VkImage image = VK_NULL_HANDLE;
@@ -215,6 +216,14 @@ namespace vk::renderer::detail
         // (a blit, filtered for colour), which a resolve out of a scene's
         // surface drawn smaller is.
         bool stretches = false;
+        // MW2_CHIP_CUTS=exchange: the image can take a resolve's place, and
+        // which of those images it is (Resolved::number); the sRGB view a
+        // copy has; and the copy that holds this surface's contents since the
+        // last exchange, until they are written over or asked for.
+        bool exchanges = false;
+        uint32_t number = 0;
+        VkImageView gammaView = VK_NULL_HANDLE;
+        Resolved* lent = nullptr;
     };
 
     struct Shader
@@ -316,6 +325,20 @@ namespace vk::renderer::detail
         VkDeviceMemory volumeMemory = VK_NULL_HANDLE;
         VkImageView volumeView = VK_NULL_HANDLE;
         uint32_t volumeDepth = 0;
+        // The frame of which this image itself was handed to the window
+        // (MW2_CHIP_CUTS=straight), which must have taken it before the image
+        // is written again.
+        uint64_t shown = 0;
+        // MW2_CHIP_CUTS=exchange: the image can take a surface's place. The
+        // number goes with the image, for the texture cache: an entry there
+        // keeps one view. `lentBy`: the surface whose contents are here alone.
+        bool exchanges = false;
+        uint32_t number = 0;
+        Target* lentBy = nullptr;
+        // MW2_CHIP_CUTS=parts: nothing was stretched into this image; the
+        // scene's part, kept at its own size, is what fetches of it read
+        // (renderer_postscene.cpp).
+        bool hollow = false;
     };
 
     // The size a fetch gave a resolve's copy it reads as a volume.
@@ -795,6 +818,9 @@ namespace vk::renderer::detail
         // The frame each image last held, which the window must have taken
         // before the image is drawn over.
         uint64_t presentSerial[kPresentImages]{};
+        // The display's colour table as each frame handed straight to the
+        // window goes through it, kept under the same rule.
+        uint32_t presentTable[kPresentImages][256]{};
         // The present images' size: the title's frame times the scale (Initialise).
         uint32_t presentWidth = 0, presentHeight = 0;
 
@@ -870,6 +896,10 @@ namespace vk::renderer::detail
         uint64_t passFrames = 0;
         std::vector<std::string> targetSummary;   // the report outlives the images
         uint64_t depthResolves = 0, resolveImagesMade = 0;
+        // MW2_CHIP_CUTS=exchange: numbers given to images, resolves that
+        // handed the image over, and surfaces copied back into afterwards.
+        uint32_t imagesNumbered = 0;
+        uint64_t imagesExchanged = 0, imagesCopiedBack = 0;
         // Where a frame's wall clock goes, in nanoseconds. MW2_TIME_RENDER=1.
         uint64_t drawNanoseconds = 0, submitNanoseconds = 0, fenceNanoseconds = 0,
                  resolveNanoseconds = 0, textureNanoseconds = 0;
@@ -988,7 +1018,8 @@ namespace vk::renderer::detail
                       kPlayOutputs = 16, kPlayWindow = 32, kPlayNothing = 64, kPlayNoMerge = 128,
                       kPlayDestroy = 256, kPlayIndex = 512, kPlayBig = 1024, kPlayWide = 2048, kPlayTrust = 4096,
                       kPlayBalance = 8192, kPlayLive = 16384, kPlayPrepass = 32768, kPlaySpin = 65536,
-                      kPlaySmall = 131072, kPlayGuest = 262144, kPlayStream = 524288 };
+                      kPlaySmall = 131072, kPlayGuest = 262144, kPlayStream = 524288,
+                      kPlayStraight = 1048576, kPlayExchange = 2097152, kPlayParts = 4194304 };
     // The `nomerge` arm: every draw a hardware draw of its own for as long as
     // its turn lasts (MW2_NO_MERGE, for one comparison on one stretch of
     // play). Set between frames, on the ring consumer.
@@ -1212,8 +1243,9 @@ namespace vk::renderer::detail
     void ClearNewTarget(Target& target);
     // Opens a rendering instance over the two targets (closing the one open,
     // if it is another), with the barriers a render pass's dependencies were.
-    void BeginRendering(const Target& colour, const Target& depth, uint32_t width,
-                        uint32_t height);
+    // Where nothing in it writes colour, an image lent to a copy stays lent.
+    void BeginRendering(Target& colour, const Target& depth, uint32_t width,
+                        uint32_t height, bool writesColour);
     // After a segment boundary left to the recorder: opens the instance the
     // consumer has open again, if the boundary closed it.
     void ResumeRendering();
@@ -1221,6 +1253,19 @@ namespace vk::renderer::detail
     // target is resolved into its single-sampled twin first. Outside any pass.
     VkImage BeginReadingColour(Target& target, VkOffset2D at, uint32_t width, uint32_t height);
     void EndReadingColour(Target& target);
+    // ---- MW2_CHIP_CUTS=exchange ----
+    // A resolve of the whole of a single-sampled surface is a copy of an image
+    // into another of its size and format, and the title nearly always writes
+    // all of the surface before it reads it again. The two images change
+    // places instead. Until the surface is written over, its contents are the
+    // copy's alone (Target::lent): whatever loads or reads them has them
+    // copied back first (TakeBack), and what fills all of it lets go of them.
+    // Whether images are made fit for it, for this run.
+    bool ImagesExchange();
+    // Whether it was done: `into` is then ready to be sampled. Outside any pass.
+    bool ExchangeImages(Target& source, Resolved& into);
+    void TakeBack(Target& target);   // outside any pass
+    void LetGoOf(Target& target);
     VkImage BeginReadingDepth(Target& target, VkOffset2D at, uint32_t width, uint32_t height);
     void EndReadingDepth(Target& target);
     // A multisampled target's rectangle resolved straight into a destination
@@ -1269,12 +1314,16 @@ namespace vk::renderer::detail
     void StartPostScene();
     void StopPostScene();
     void PostSceneReport();
-    // At a colour resolve, before any of its commands: the image the part
+    // At a resolve, before any of its commands: the image the part
     // of a scene surface drawn smaller is kept in, beside the copy it is
     // stretched into, or null. And the copy into it, the surface readable.
     Resolved* PostScenePartFor(uint32_t destination, const Target& source, uint32_t x, uint32_t y, uint32_t width,
                                uint32_t height);
     void PostSceneKeepPart(Resolved& part, const Target& source, VkImage sourceImage);
+    // What a fetch of a hollow copy reads, with its bits for the texture
+    // cache's key; and such a copy filled after all, outside any pass.
+    const Resolved* PostSceneOnly(uint32_t address, uint32_t ring, const Resolved& copy, uint64_t& key);
+    void PostSceneFill(uint32_t address, uint32_t ring, Resolved& copy);
     // Before a colour resolve reads `source`, and at a clear of a target.
     void PostSceneBeforeResolve(const TargetKey& source, bool clearsColour);
     void PostSceneCleared(const Target& target);
@@ -1332,7 +1381,9 @@ namespace vk::renderer::detail
     void RetireBeforeDestroy();
     // Until the GPU has finished the submission a slot holds, if it holds one.
     bool WaitForSlot(State::Slot& slot, const char* what);
-    void FinishFrame(VkImage present);
+    // With `view`, the frame's own image and not a presented one, which goes
+    // to the window through `table` (vk::ShowStraight).
+    void FinishFrame(VkImage present, VkImageView view = VK_NULL_HANDLE, const uint32_t* table = nullptr);
 
     // ---- renderer_arena.cpp ----
     // Every one of the five uniform blocks is a straight copy of a window of the

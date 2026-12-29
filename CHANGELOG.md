@@ -7,6 +7,32 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **A copy of a whole picture is handed over, not made.** Where the title
+  resolves a surface it then clears or draws over, the texture takes the
+  surface's image and the surface another (`MW2_CHIP_CUTS=exchange`), and where
+  the scene is drawn smaller than the title asked, the copies its last effects
+  read stay at that size (`parts`; not the same picture to the bit: they are
+  read with one filter instead of two). In turns inside one launch on a Switch
+  OLED at stock clocks: Terrace 0.46 +- 0.07 ms a frame, Exo Zombies
+  0.83 +- 0.25.
+
+- **Pixel shaders ask the chip for a texture directly.** The renderer hands
+  them the texture and sampler numbers the hardware takes, instead of a place
+  in a table of the driver's to read them from (`MW2_TEXTURE_HANDLES=0` for the
+  table; needs this repository's Mesa patch). 126 of the title's pixel shaders
+  compile to 414 instructions on average, from 528, together with the gamma of
+  a texture read worked out in fewer. Not measured apart.
+
+- **The words of a vertex are fetched together.** NVK checked each word of a
+  vertex against the end of its buffer with a branch of its own; one check
+  serves the whole vertex (`switch/patches/mesa-mw2nx.patch`). The world's most
+  drawn vertex shader is 231 instructions, from 291.
+
+- **A first launch shows its walls sooner.** After an update that changes the
+  shaders every pipeline is made anew, and on the console one draws without
+  colour until its final link is in. That work had only what time the title's
+  threads left; it takes its share now once a link is a second late.
+
 - **The game's own code runs in fewer instructions.** The recompiler keeps a
   guest register in memory across every instruction; where no other function
   can see it, it is a local variable now (more than half of all their uses),

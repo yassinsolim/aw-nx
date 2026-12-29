@@ -40,6 +40,13 @@
 //            as with MW2_NATIVE_ROUTINES=0
 //   stream   what to stream worked out every second frame, or as seldom as
 //            MW2_STREAM_EVERY asks
+// and the chip's again, not in `all`:
+//   straight   the frame goes to the window in the pass `table` is made in
+//              (MW2_CHIP_CUTS=straight)
+//   exchange   a resolve of a whole surface hands its image over
+//              (MW2_CHIP_CUTS=exchange)
+//   parts      a smaller scene's copies are kept at its size
+//              (MW2_CHIP_CUTS=parts, with `post`)
 // Unset: base,cull,table+depth,post,all. Each second's report line names the
 // arm (`arm cull`, ...) and each turn's end writes a line, so a table can be
 // made of the seconds of each arm. With MW2_PLAY_TURN unset nothing here runs
@@ -104,6 +111,9 @@ namespace vk::renderer::detail
             if (word == "small") return kPlaySmall;
             if (word == "guest") return kPlayGuest;
             if (word == "stream") return kPlayStream;
+            if (word == "straight") return kPlayStraight;
+            if (word == "exchange") return kPlayExchange;
+            if (word == "parts") return kPlayParts;
             if (word == "all") return kPlayCull | kPlayTable | kPlayDepth | kPlayPost;
             if (word == "outputs") return kPlayOutputs;
             if (word == "live") return kPlayOutputs | kPlayLive;
@@ -138,7 +148,7 @@ namespace vk::renderer::detail
                     from = plus + 1;
                 }
                 if (known) t.arms.push_back(arm);
-                else if (!name.empty()) LOGW("renderer: MW2_PLAY_ARMS: %s is not base, cull, table, depth, post, all, outputs, live, window, lean, nomerge, destroy, index, big, wide, trust, balance, prepass, spin, small, guest or stream, joined by +", name.c_str());
+                else if (!name.empty()) LOGW("renderer: MW2_PLAY_ARMS: %s is not base, cull, table, depth, post, all, outputs, live, window, lean, nomerge, destroy, index, big, wide, trust, balance, prepass, spin, small, guest, stream, straight, exchange or parts, joined by +", name.c_str());
                 at = end + 1;
             }
             if (t.arms.empty()) { t.turn = 0; return; }
@@ -162,7 +172,10 @@ namespace vk::renderer::detail
             // After the arm's own: a balance turn takes its side's.
             BalanceTurn((arm.levers & kPlayBalance) != 0);
             gpu::chip_cuts::g_now.store(((arm.levers & kPlayTable) ? gpu::chip_cuts::kTable : 0u) |
-                                        ((arm.levers & kPlayDepth) ? gpu::chip_cuts::kDepth : 0u),
+                                        ((arm.levers & kPlayDepth) ? gpu::chip_cuts::kDepth : 0u) |
+                                        ((arm.levers & kPlayStraight) ? gpu::chip_cuts::kStraight : 0u) |
+                                        ((arm.levers & kPlayExchange) ? gpu::chip_cuts::kExchange : 0u) |
+                                        ((arm.levers & kPlayParts) ? gpu::chip_cuts::kParts : 0u),
                                         std::memory_order_relaxed);
             LeanFormsSet(((arm.levers & kPlayOutputs) ? kLeanOutputs : 0u) |
                          ((arm.levers & kPlayLive) ? kLeanLive : 0u) |

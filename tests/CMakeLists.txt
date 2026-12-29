@@ -278,6 +278,12 @@ add_executable(small-models-test
 target_include_directories(small-models-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME small-models COMMAND small-models-test)
 
+# The display's colour table as a curve (runtime/gpu/vulkan/colour_curve.h).
+add_executable(colour-curve-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/colour_curve_test.cpp")
+target_include_directories(colour-curve-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME colour-curve COMMAND colour-curve-test)
+
 # ---- how often the title decides what to stream -----------------------------
 # MW2_STREAM_EVERY (runtime/stream_rate.h).
 add_executable(stream-rate-test

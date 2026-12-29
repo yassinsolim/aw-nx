@@ -267,15 +267,20 @@ namespace vk::renderer::detail
                 // A draw in the frame's scene part reads the scene's part
                 // itself where its fetch names the copy the part was
                 // stretched into (renderer_postscene.cpp): another view, and
-                // so another entry.
+                // so another entry. Every draw does where the part is all
+                // there is (Resolved::hollow).
                 uint64_t key = ResolveKey(fetch.BaseAddress(), newest->depth) |
                                (uint64_t(ring->newest + 1) << 32) |
                                (uint64_t(volume ? 1 : 0) << 35);
-                const Resolved* const part = volume || newest->depth
-                    ? nullptr : PostSceneReads(fetch.BaseAddress(), ring->newest, *newest, key);
+                const Resolved* const part = volume ? nullptr
+                    : newest->hollow ? PostSceneOnly(fetch.BaseAddress(), ring->newest, *newest, key)
+                    : newest->depth ? nullptr : PostSceneReads(fetch.BaseAddress(), ring->newest, *newest, key);
                 const Resolved& read = part ? *part : *newest;
                 const bool linearise = !volume && !newest->depth && fetch.Linearises() && read.gammaView;
                 key |= uint64_t(linearise ? 1 : 0) << 34;
+                // An image that changes places with a surface's takes its
+                // number along (ExchangeImages), so its entry keeps its view.
+                key |= uint64_t(read.number) << 40;
                 ids[slot] = volume
                     ? vk::textures::Adopt(key, newest->volumeView, fetch, fetch.Width() * newest->scale,
                                           fetch.Height() * newest->scale, newest->volumeDepth)
@@ -300,6 +305,7 @@ namespace vk::renderer::detail
             if (g.drawRecord) NoteDrawTexture(slot, fetch, ids[slot], false);
         }
         const bool texels = vk::pipeline::PixelTexels();
+        const bool handles = vk::pipeline::HardwareHandles();
         uint32_t* texel = record + bindings::kRecordPixelTexels;
         for (uint32_t bits = pixel.textureMask; bits; bits &= bits - 1)
         {
@@ -311,7 +317,8 @@ namespace vk::renderer::detail
                 continue;
             }
             const float* perTexel = nullptr;
-            texel[0] = vk::textures::Handle(ids[slot], kind, &perTexel);
+            texel[0] = handles ? vk::textures::HardwareHandle(ids[slot], kind, &perTexel)
+                               : vk::textures::Handle(ids[slot], kind, &perTexel);
             // The fetch constant's LOD bias, ten bits of 32nds, and its
             // exponent adjust, six bits, both signed, as the title has them
             // whether or not it names a texture; in a scene surface drawn
@@ -319,8 +326,9 @@ namespace vk::renderer::detail
             // (MW2_SCENE_TEXTURE_LOD, g.sceneLodBias).
             const int32_t bias = (int32_t(r[gpu::kConstantBaseFetch + slot * 6 + 4] << 10) >> 22) + g.sceneLodBias;
             const int32_t exponent = int32_t(r[gpu::kConstantBaseFetch + slot * 6 + 3] << 13) >> 26;
-            texel[1] = std::bit_cast<uint32_t>(float(bias) * (1.0f / 32.0f)) |
-                       uint32_t(exponent + int32_t(bindings::kTexelExponentBias));
+            const uint32_t lod = std::bit_cast<uint32_t>(float(bias) * (1.0f / 32.0f));
+            texel[1] = handles ? uint32_t(exponent + 127) << 23 | lod >> bindings::kHandleScaleBits
+                               : lod | uint32_t(exponent + int32_t(bindings::kTexelExponentBias));
             // The size the title gave the texture: a resolve's copy is its
             // surface's scale times that each way.
             const float larger = (scaled[0] >> slot & 1) ? float(g.scale)
@@ -975,7 +983,12 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
                          depthTarget->stretches;
     colourTarget->drawnWidth = depthTarget->drawnWidth = ofScene ? g.scene.drawnWidth : 0;
     colourTarget->drawnHeight = depthTarget->drawnHeight = ofScene ? g.scene.drawnHeight : 0;
-    if (colourTarget->view != g.currentColour || depthTarget->view != g.currentDepth)
+    // A surface whose image went to its last resolve's copy has its contents
+    // copied back for a draw that writes its colour, not for the title's draws
+    // without a colour mask at the head of a frame (ExchangeImages).
+    const bool writesColour = r[gpu::RB_COLOR_MASK] & 0xF;
+    if (colourTarget->view != g.currentColour || depthTarget->view != g.currentDepth ||
+        (writesColour && colourTarget->lent))
     {
         gpu::detail::SetCurrentDrawStage("Draw_BeginRendering");
         if (diag::kOn && TracePasses() && DiagnoseHere() && g.passFrames <= TracePasses())
@@ -996,7 +1009,7 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         // (below), since a pass loads and stores and writes nothing itself.
         if (!gpu::chip_cuts::Depth()) depthTarget->depthEmpty = false;
         depthTarget->depthOpened = true;
-        BeginRendering(*colourTarget, *depthTarget, passWidth, passHeight);
+        BeginRendering(*colourTarget, *depthTarget, passWidth, passHeight, writesColour);
     }
     else if (g.passUnsure) ResumeRendering();
     // The pass's size in the title's pixels, which its scissor and a draw
@@ -1480,9 +1493,16 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
                 offset = asFloat(gpu::PA_SU_POLY_OFFSET_FRONT_OFFSET);
                 if (scale)
                 {
-                    // To the nearest order of magnitude, as Xenia does.
-                    const double order = std::pow(10.0, std::floor(std::log10(std::fabs(scale))));
-                    scale = float(std::round(scale / order) * order);
+                    // To the nearest order of magnitude, as Xenia does. A
+                    // title has a few scales and draws with each in a row.
+                    static float s_given = 0.0f, s_rounded = 0.0f;
+                    if (scale != s_given)
+                    {
+                        const double order = std::pow(10.0, std::floor(std::log10(std::fabs(scale))));
+                        s_given = scale;
+                        s_rounded = float(std::round(scale / order) * order);
+                    }
+                    scale = s_rounded;
                 }
             }
             if (mode.PolyOffsetBack() && !mode.CullBack() && !scale && !offset)

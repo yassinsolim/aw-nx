@@ -416,6 +416,39 @@ or, where the pixel shaders read the arena as texels, from 20 on:
   dust. On the Retroid Pocket Flip 2 Team Player's heavy views went from
   50 frames a second to 59.5 or more, the frame's GPU time from 18.5 ms to
   15.4 ([android.md](android.md#modern-warfare-2-there-60-frames-a-second)).
+- **The hardware's own texture handles, for a pixel shader under NVK**
+  (`shader::PixelArena::Handles`). What NVK compiles for a Maxwell chip
+  loads two descriptors a texture, the view's and the sampler's, after the
+  arithmetic of two indices into a set, to make one word: the place of each
+  in the driver's own tables, which is all the texture instruction takes.
+  `vkGetImageViewHandleNVX` gives that word beforehand. So with the driver
+  as `switch/build_mesa.sh` builds it, the renderer puts it into the slot's
+  texel in the place of the slot's word (`vk::textures::HardwareHandle`),
+  the exponent adjust goes in as the float it multiplies by, and the pixel
+  shader declares its arrays in set 31 (`bindings::kHandleSet`), which no
+  pipeline layout has: this repository's patch makes the driver's compiler
+  take an index into that set as the handle, and load nothing. It needs the
+  waterfall (`shader::PixelRecord::Subgroup`), since a handle has to be the
+  same all over a subgroup. The driver says that it knows the set by a
+  symbol the program links to (`nvk_raw_handle_set`); one built without the
+  patch has none, and there, on every other driver and with
+  `MW2_TEXTURE_HANDLES=0` the modules are the texel form's. Together with
+  the shorter gamma curve below, the 126 pixel shaders kept from Advanced
+  Warfare went from 528 instructions to 414 on average, the frame's last
+  post effect from 202 to 135.
+- **A vertex's words fetched together, under NVK.** Maxwell has no load that
+  tests a buffer's bounds, so Mesa put a compare and a branch of its own
+  round every word of a vertex, each with its own 64-bit address: of the 291
+  instructions of Advanced Warfare's commonest world shader (38 of the
+  title's) most were that. This repository's patch
+  (`nak_nir_lower_bounded_loads`) gives loads that differ by a constant one
+  address, clamped so that the last of them ends inside the buffer, and no
+  branch: robust buffer access lets a read past the end return anything the
+  buffer holds. An integer conversion takes its byte or half out of the word
+  itself, and an index times a stride such as 20 is two shifts and an add
+  (Maxwell's 32-bit multiply is slow). That shader is 231 instructions now
+  and its static cycle count went from 2684 to 1541. Modules are the same on
+  every driver; only what NVK makes of them differs, so there is no switch.
 - The translator records the highest float constant a program reads
   (`Translation::constantsRead`) so the renderer copies only that much, unless
   the program addresses constants through a0/aL (`addressedConstants`), where
@@ -623,6 +656,14 @@ the close-up again the same as without forms. The end of a run says how
 long fast links were drawn with (`renderer: ... the fast link drawn N ms on
 average and M ms at the most until then`).
 
+A link that is late stops giving way: once a draw has gone without its
+colours for more than a second, the optimiser takes its share of the cores
+with the title's threads until it has caught up (`order::TakesItsShare`,
+the console only). With a full pipeline cache that never comes about. The
+first launch after the shaders or the driver changed links everything anew,
+and got about half a core for it: walls and ground stayed away for minutes,
+119 s a fast link on average (`n27a`, 29 Dec 2026).
+
 ### Vertex fetch
 
 Xenos has no vertex input stage. The sequencer writes the vertex index into
@@ -730,7 +771,11 @@ the sampler comes from the fetch constant alone.
   alpha.
 - **Gamma targets.** Output to an `8_8_8_8_GAMMA` target goes through Xenos'
   piecewise-linear gamma curve (Xenia's `LinearToPWLGamma`); alpha is not
-  converted.
+  converted. Each of the curve's four lines is flatter than the one before,
+  so the curve is the least of the four, which is seven operations where
+  choosing a line by comparisons was eighteen. Of all the floats from 0 to 1,
+  96 come out one eight-bit step away, each within a last bit of a step's
+  edge.
 - **Pre-transformed vertices.** With the viewport transform off, a program
   emits window coordinates (D3D9 XYZRHW); Vulkan would clip those away. The
   vertex shader applies `xy = xy * scale + offset * w` from the draw's record —

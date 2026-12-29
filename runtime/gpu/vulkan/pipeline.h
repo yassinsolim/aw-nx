@@ -163,6 +163,14 @@ namespace vk::pipeline
     // Adreno under Turnip and under NVK, and as MW2_PIXEL_TEXELS says where
     // the device has such views.
     bool     PixelTexels();
+    // Whether those texels hold the hardware's own texture handles
+    // (shader::PixelArena::Handles): with this repository's build of NVK, the
+    // console's driver, unless MW2_TEXTURE_HANDLES=0.
+    bool     HardwareHandles();
+    // Such a handle of a VkImageView and a VkSampler: each one's place in the
+    // driver's own tables, the view's in the low bits and the sampler's above
+    // them, which are nought without one.
+    uint32_t TextureHandle(void* view, void* sampler);
     // Whether a sampler may be made with the mirror-once address mode
     // (VK_KHR_sampler_mirror_clamp_to_edge).
     bool     MirrorClampToEdge();

@@ -50,13 +50,17 @@ namespace vk::renderer::detail
             // then takes over the frame (MW2_SCENE_SHARPEN); made at its
             // first sharpening, and drawn over whole each time.
             Target sharp;
-            // The scene's part as a colour resolve of the whole scene found
-            // it, beside the copy that resolve stretched it into: the copy's
-            // address, and a part for each of the address's frame copies (a
-            // frame's draws sample its own while the next frame's resolve
-            // writes another: ResolveRing).
-            Resolved parts[kFrameSlots];
-            uint32_t partsOf = 0;
+            // The scene's part as a resolve of the whole scene found it, its
+            // colour [0] and its depth [1], beside the copy that resolve
+            // stretched it into or left without (Resolved::hollow): the
+            // copy's address, and a part for each of the address's frame
+            // copies (a frame's draws sample its own while the next frame's
+            // resolve writes another: ResolveRing).
+            struct Kept
+            {
+                Resolved parts[kFrameSlots];
+                uint32_t of = 0;
+            } kept[2];
             // The command buffer that last named one of the images: the
             // frame slot it is recorded in, and its submission's serial.
             uint32_t usedSlot = 0;
@@ -329,7 +333,8 @@ namespace vk::renderer::detail
         // With the graphics chip done with them.
         void Destroy(Held& held)
         {
-            for (Resolved& part : held.parts)
+            for (Held::Kept& kept : held.kept)
+            for (Resolved& part : kept.parts)
             {
                 if (!part.image) continue;
                 // The texture cache's entries hold the part's views.
@@ -361,6 +366,10 @@ namespace vk::renderer::detail
             const post_scene::Stretch over = post_scene::Over(
                 { aside.width, aside.height },
                 { std::min(p.run.frame.width, frame->width), std::min(p.run.frame.height, frame->height) });
+            // Nothing of what the surface held is left where all of it is covered.
+            if (!over.to.x && !over.to.y && over.to.width >= frame->width && over.to.height >= frame->height)
+                LetGoOf(*frame);
+            else TakeBack(*frame);
             // Sharpened where the chip has room for it, by the scene's last
             // windows (State::Scene::sharpenRoom), or where its share is fixed.
             const bool room = !g.scene.stepping || g.scene.sharpenRoom;
@@ -411,6 +420,21 @@ namespace vk::renderer::detail
             }
         }
 
+        // A part of these is all there is of an address's newest copy.
+        bool HasTheOnly(const Held& held)
+        {
+            for (const Held::Kept& kept : held.kept)
+            {
+                const auto ring = kept.of ? g.resolvedTo.find(ResolveKey(kept.of, &kept == &held.kept[1]))
+                                          : g.resolvedTo.end();
+                if (ring == g.resolvedTo.end()) continue;
+                const uint32_t newest = ring->second.newest;
+                const Resolved& copy = ring->second.copies[newest];
+                if (copy.hollow && kept.parts[newest].writtenFrame == copy.writtenFrame) return true;
+            }
+            return false;
+        }
+
         // More sizes are held than are kept: the one longest unused goes,
         // once the chip is done with the last commands that named it. Never
         // `current`'s, nor the open run's. Asked before any command of a
@@ -424,7 +448,7 @@ namespace vk::renderer::detail
                 {
                     if (!p.held[index].size.width) continue;
                     held++;
-                    if (index == current || (p.run.open && index == p.drawing)) continue;
+                    if (index == current || (p.run.open && index == p.drawing) || HasTheOnly(p.held[index])) continue;
                     if (oldest == kPlaces || p.held[index].usedSerial < p.held[oldest].usedSerial) oldest = index;
                 }
                 if (held <= p.kept || oldest == kPlaces) return;
@@ -523,9 +547,9 @@ namespace vk::renderer::detail
         // The part a copy's last resolve kept, in a size's images.
         const Resolved* PartIn(uint32_t index, uint32_t address, uint32_t ring, const Resolved& copy)
         {
-            const Held& held = p.held[index];
-            const Resolved& part = held.parts[ring];
-            return part.view && held.partsOf == address && part.writtenFrame == copy.writtenFrame ? &part : nullptr;
+            const Held::Kept& kept = p.held[index].kept[copy.depth];
+            const Resolved& part = kept.parts[ring];
+            return part.view && kept.of == address && part.writtenFrame == copy.writtenFrame ? &part : nullptr;
         }
 
         // What the registers and the bindings say of a draw into the frame's
@@ -627,13 +651,21 @@ namespace vk::renderer::detail
                                uint32_t height)
     {
         if (!p.on) return nullptr;
-        const auto ring = g.resolvedTo.find(ResolveKey(destination, false));
+        const auto ring = g.resolvedTo.find(ResolveKey(destination, source.depth));
         if (ring == g.resolvedTo.end()) return nullptr;
-        const uint32_t newest = ring->second.newest;
-        // What this resolve puts into the copy, a part kept of it before
-        // does not have.
+        const uint32_t newest = ring->second.newest, last = (newest + kFrameSlots - 1) % kFrameSlots;
         for (Held& held : p.held)
-            if (held.partsOf == destination) held.parts[newest].writtenFrame = UINT64_MAX;
+        {
+            Held::Kept& kept = held.kept[source.depth];
+            if (kept.of != destination) continue;
+            // The draws up to here may have sampled the last frame's part.
+            if (ring->second.copies[last].hollow &&
+                kept.parts[last].writtenFrame == ring->second.copies[last].writtenFrame)
+                Use(held);
+            // What this resolve puts into the copy, a part kept of it before
+            // does not have.
+            kept.parts[newest].writtenFrame = UINT64_MAX;
+        }
         const bool whole = !p.resting && DrawnSmaller(source) && source.scale == 1 && !x && !y &&
                            width == g.scene.width && height == g.scene.height;
         if (!whole) return nullptr;
@@ -644,14 +676,17 @@ namespace vk::renderer::detail
             p.noPlace++;
             return nullptr;
         }
-        if (held->partsOf != destination)
+        Held::Kept& kept = held->kept[source.depth];
+        if (kept.of != destination)
         {
             // The parts of another address's copies until now.
-            for (Resolved& other : held->parts) other.writtenFrame = UINT64_MAX;
-            held->partsOf = destination;
+            if (const auto other = g.resolvedTo.find(ResolveKey(kept.of, source.depth)); other != g.resolvedTo.end())
+                PostSceneFill(kept.of, other->second.newest, other->second.copies[other->second.newest]);
+            for (Resolved& other : kept.parts) other.writtenFrame = UINT64_MAX;
+            kept.of = destination;
         }
-        Resolved& part = held->parts[newest];
-        if (!MakeResolveImage(part, held->size.width, held->size.height, 1, source.format, false, true))
+        Resolved& part = kept.parts[newest];
+        if (!MakeResolveImage(part, held->size.width, held->size.height, 1, source.format, source.depth, true))
         {
             GiveUp("no memory for the scene's part");
             return nullptr;
@@ -665,12 +700,14 @@ namespace vk::renderer::detail
 
     void PostSceneKeepPart(Resolved& part, const Target& source, VkImage sourceImage)
     {
+        const VkImageAspectFlags all = source.depth ? kDepthAspects : VK_IMAGE_ASPECT_COLOR_BIT;
         // After the draws that sampled this part's last contents.
-        RecordBarrier(part.image, VK_IMAGE_ASPECT_COLOR_BIT,
+        RecordBarrier(part.image, all,
                       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                       0, VK_ACCESS_TRANSFER_WRITE_BIT, kShaderStages, VK_PIPELINE_STAGE_TRANSFER_BIT);
         VkImageCopy copy{};
-        copy.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        copy.srcSubresource = { VkImageAspectFlags(source.depth ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                                                : VK_IMAGE_ASPECT_COLOR_BIT), 0, 0, 1 };
         copy.dstSubresource = copy.srcSubresource;
         copy.extent = { source.drawnWidth, source.drawnHeight, 1 };
         const VkImage into = part.image;
@@ -678,14 +715,66 @@ namespace vk::renderer::detail
             vkCmdCopyImage(command, sourceImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                            into, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
         });
-        RecordBarrier(part.image, VK_IMAGE_ASPECT_COLOR_BIT,
+        RecordBarrier(part.image, all,
                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                       VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                       VK_PIPELINE_STAGE_TRANSFER_BIT, kShaderStages);
         part.writtenFrame = g.frames;
         p.partsKept++;
-        PassTimesMark("the scene's part kept for the frame's scene draws %ux%u", source.drawnWidth,
+        PassTimesMark(source.depth ? "the scene's depth kept %ux%u"
+                                   : "the scene's part kept for the frame's scene draws %ux%u", source.drawnWidth,
                       source.drawnHeight);
+    }
+
+    const Resolved* PostSceneOnly(uint32_t address, uint32_t ring, const Resolved& copy, uint64_t& key)
+    {
+        for (uint32_t index = 0; index < kPlaces; index++)
+            if (const Resolved* const part = PartIn(index, address, ring, copy))
+            {
+                key |= uint64_t(index + 1) << 36;
+                return part;
+            }
+        return nullptr;
+    }
+
+    void PostSceneFill(uint32_t address, uint32_t ring, Resolved& copy)
+    {
+        if (!copy.hollow) return;
+        copy.hollow = false;
+        uint64_t key = 0;
+        const Resolved* const part = PostSceneOnly(address, ring, copy, key);
+        if (!part) return;
+        const VkImageAspectFlags all = copy.depth ? kDepthAspects : VK_IMAGE_ASPECT_COLOR_BIT;
+        RecordBarrier(part->image, all,
+                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                      kShaderStages | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        RecordBarrier(copy.image, all,
+                      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                      0, VK_ACCESS_TRANSFER_WRITE_BIT, kShaderStages, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        // As a resolve stretches it (SceneBlit).
+        VkImageBlit blit{};
+        blit.srcSubresource = { VkImageAspectFlags(copy.depth ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                                              : VK_IMAGE_ASPECT_COLOR_BIT), 0, 0, 1 };
+        blit.dstSubresource = blit.srcSubresource;
+        blit.srcOffsets[1] = { int32_t(part->width) - 1, int32_t(part->height) - 1, 1 };
+        blit.dstOffsets[1] = { int32_t(copy.width), int32_t(copy.height), 1 };
+        const VkImage from = part->image, to = copy.image;
+        const VkFilter filter = copy.depth ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+        Record([=](VkCommandBuffer command) {
+            vkCmdBlitImage(command, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, filter);
+        });
+        for (const VkImage image : { from, to })
+        {
+            const bool read = image == from;
+            RecordBarrier(image, all,
+                          read ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                          read ? 0 : VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, kShaderStages);
+        }
+        PassTimesMark("a scene's copy filled from its part %ux%u", copy.width, copy.height);
     }
 
     void PostSceneBeforeResolve(const TargetKey& source, bool clearsColour)

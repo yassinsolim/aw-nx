@@ -80,6 +80,7 @@ void vk::textures::BeginUploads(uint32_t) {}
 #include <deque>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -179,6 +180,7 @@ namespace
         // of its own is sampled with, and its place in the bindless set.
         VkSampler sampler = VK_NULL_HANDLE;
         uint32_t samplerSlot = 0;
+        uint32_t hardware = 0;      // the written view's place in the driver's table (HardwareHandle)
         // The view the bindless set holds at this id; null when it holds none
         // that is still good.
         VkImageView written = VK_NULL_HANDLE;
@@ -422,6 +424,10 @@ namespace
         // A sampler and its slot in the bindless set.
         struct Sampler { VkSampler sampler = VK_NULL_HANDLE; uint32_t slot = 0; };
         std::vector<Sampler> samplerList;             // an id's sampler, by its index less one
+        // A slot's sampler, and its place in the driver's table as a handle
+        // holds it once a draw has asked (HardwareHandle).
+        struct SlotSampler { VkSampler sampler; std::optional<uint32_t> hardware; };
+        std::vector<SlotSampler> slotSamplers;
         std::map<uint64_t, uint32_t> samplerIndex;    // sampler key -> that index
         std::map<uint64_t, uint64_t> adopted;         // caller's key -> id
         std::map<uint64_t, Sampler> samplers;
@@ -1175,6 +1181,7 @@ namespace
     {
         WriteView(element, image.view);
         image.written = image.view;
+        if (vk::pipeline::HardwareHandles()) image.hardware = vk::pipeline::TextureHandle(image.view, nullptr);
     }
 
     // One sampler per distinct state, keyed on the fetch constant's own bits
@@ -1236,6 +1243,7 @@ namespace
         write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
         write.pImageInfo = &image;
         vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
+        g.slotSamplers.push_back({ sampler, std::nullopt });
         return g.samplers[key] = { sampler, slot };
     }
 
@@ -1756,6 +1764,7 @@ void vk::textures::Shutdown()
     DestroyImage(g.fallback3D);
     for (auto& [key, sampler] : g.samplers) vkDestroySampler(g.device, sampler.sampler, nullptr);
     g.samplers.clear();
+    g.slotSamplers.clear();
     if (g.bindlessPool) vkDestroyDescriptorPool(g.device, g.bindlessPool, nullptr);
     g.bindlessPool = VK_NULL_HANDLE;
     g.bindless = VK_NULL_HANDLE;
@@ -3871,28 +3880,51 @@ void vk::textures::ForgetView(void* view)
         if (image.borrowed && image.written == static_cast<VkImageView>(view)) image.written = VK_NULL_HANDLE;
 }
 
+namespace
+{
+    // The image a draw samples for the id: its own, or null where the kind's
+    // stand-in takes its place.
+    const Image* SampledBy(uint64_t id, uint8_t kind)
+    {
+        const Image* image = Find(id);
+        if (image && !image->written)   // released
+        {
+            if constexpr (diag::kOn)
+                if (!image->image && !image->borrowed)
+                {
+                    if (g.letGoAskedTotal < 100)
+                        LOGI("textures: frame %llu: a draw asked for id %llu, let go %llu frames before; it samples"
+                             " the stand-in", (unsigned long long)g.frame, (unsigned long long)(id & kImageBits),
+                             (unsigned long long)(g.frame - image->letGoAt));
+                    g.letGoAsked++;
+                    g.letGoAskedTotal++;
+                }
+            image = nullptr;
+        }
+        if (image && KindOf(*image) != kind) { image = nullptr; g.kindMismatches++; }
+        return image;
+    }
+}
+
 uint32_t vk::textures::Handle(uint64_t id, uint8_t kind, const float** perTexel)
 {
-    const Image* image = Find(id);
-    if (image && !image->written)   // released
-    {
-        if constexpr (diag::kOn)
-            if (!image->image && !image->borrowed)
-            {
-                if (g.letGoAskedTotal < 100)
-                    LOGI("textures: frame %llu: a draw asked for id %llu, let go %llu frames before; it samples"
-                         " the stand-in", (unsigned long long)g.frame, (unsigned long long)(id & kImageBits),
-                         (unsigned long long)(g.frame - image->letGoAt));
-                g.letGoAsked++;
-                g.letGoAskedTotal++;
-            }
-        image = nullptr;
-    }
-    if (image && KindOf(*image) != kind) { image = nullptr; g.kindMismatches++; }
+    const Image* image = SampledBy(id, kind);
     const Image& sampled = image ? *image : FallbackOf(kind);
     if (perTexel) *perTexel = sampled.perTexel;
     const uint32_t sampler = SamplerSlotOf(id, sampled);
     return (image ? ElementOf(id) : uint32_t(kind)) | (sampler << vk::bindings::kHandleImageBits);
+}
+
+uint32_t vk::textures::HardwareHandle(uint64_t id, uint8_t kind, const float** perTexel)
+{
+    const Image* image = SampledBy(id, kind);
+    const Image& sampled = image ? *image : FallbackOf(kind);
+    *perTexel = sampled.perTexel;
+    State::SlotSampler& sampler = g.slotSamplers[SamplerSlotOf(id, sampled)];
+    // The call wants a view next to the sampler, so it is asked at the first
+    // draw with one, and the view's half is taken off again.
+    if (!sampler.hardware) sampler.hardware = vk::pipeline::TextureHandle(sampled.view, sampler.sampler) ^ sampled.hardware;
+    return sampled.hardware | *sampler.hardware;
 }
 
 void* vk::textures::Set() { return g.bindless; }

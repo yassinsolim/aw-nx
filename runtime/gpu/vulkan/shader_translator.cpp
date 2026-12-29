@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <utility>
 
 using namespace spirv;
 using namespace xenos;
@@ -61,7 +62,8 @@ namespace
                                        vertexConstants == shader::VertexConstants::Uniform),
               m_exchange(order == shader::VertexOrder::Guest),
               m_texels(type == shader::Type::Vertex && arena == shader::VertexArena::Texels),
-              m_pixelTexels(pixels == shader::PixelArena::Texels), m_made(made) {}
+              m_pixelTexels(pixels != shader::PixelArena::Storage),
+              m_handles(pixels == shader::PixelArena::Handles), m_made(made) {}
 
         // Whether a module of form `made` has the part `bit` names
         // (shader::form): the module that fits everything has every part.
@@ -196,6 +198,7 @@ namespace
         // program then finds its own slots' words further on in the record
         // (bindings::kRecordTexelVertexTextures).
         bool m_pixelTexels;
+        bool m_handles;                  // the slots' words are the hardware's own (PixelArena::Handles)
         // The module's form (shader::form), 0 for the one that fits
         // everything.
         uint32_t m_made;
@@ -819,7 +822,9 @@ namespace
                 Module::Emit(m_module.Declarations(), Op::Variable,
                              { pointer, variable, uint32_t(StorageClass::UniformConstant) });
                 Module::Emit(m_module.Decorations(), Op::Decorate,
-                             { variable, uint32_t(Decoration::DescriptorSet), bindings::kTextureSet });
+                             { variable, uint32_t(Decoration::DescriptorSet),
+                               m_handles && m_type == shader::Type::Pixel ? bindings::kHandleSet
+                                                                          : bindings::kTextureSet });
                 Module::Emit(m_module.Decorations(), Op::Decorate,
                              { variable, uint32_t(Decoration::Binding), binding });
                 Module::EmitString(m_module.Debug(), Op::Name, { variable }, name);
@@ -2153,17 +2158,30 @@ namespace
             const auto word = [&](Id of, uint32_t i) { return Emit(Op::CompositeExtract, m_uint, { of, i }); };
             handle = word(texel, 0);
             const Id packed = word(texel, 1);
-            const uint32_t exponent = (1u << bindings::kTexelExponentBits) - 1;
-            constantLod = Emit(Op::Bitcast, m_float,
-                               { Emit(Op::BitwiseAnd, m_uint, { packed, m_module.ConstantU(~exponent) }) });
-            // Two to the power of the exponent adjust, made as the bits of
-            // the float: its exponent field, and nothing below it.
-            scale = Emit(Op::Bitcast, m_float,
-                         { Emit(Op::ShiftLeftLogical, m_uint,
-                                { Emit(Op::IAdd, m_uint,
-                                       { Emit(Op::BitwiseAnd, m_uint, { packed, m_module.ConstantU(exponent) }),
-                                         m_module.ConstantU(127 - bindings::kTexelExponentBias) }),
-                                  m_module.ConstantU(23) }) });
+            if (m_handles)
+            {
+                // The two floats side by side (bindings::kHandleScaleBits).
+                constantLod = Emit(Op::Bitcast, m_float,
+                                   { Emit(Op::ShiftLeftLogical, m_uint,
+                                          { packed, m_module.ConstantU(bindings::kHandleScaleBits) }) });
+                scale = Emit(Op::Bitcast, m_float,
+                             { Emit(Op::BitwiseAnd, m_uint,
+                                    { packed, m_module.ConstantU(~0u << (32 - bindings::kHandleScaleBits)) }) });
+            }
+            else
+            {
+                const uint32_t exponent = (1u << bindings::kTexelExponentBits) - 1;
+                constantLod = Emit(Op::Bitcast, m_float,
+                                   { Emit(Op::BitwiseAnd, m_uint, { packed, m_module.ConstantU(~exponent) }) });
+                // Two to the power of the exponent adjust, made as the bits of
+                // the float: its exponent field, and nothing below it.
+                scale = Emit(Op::Bitcast, m_float,
+                             { Emit(Op::ShiftLeftLogical, m_uint,
+                                    { Emit(Op::IAdd, m_uint,
+                                           { Emit(Op::BitwiseAnd, m_uint, { packed, m_module.ConstantU(exponent) }),
+                                             m_module.ConstantU(127 - bindings::kTexelExponentBias) }),
+                                      m_module.ConstantU(23) }) });
+            }
             perTexel[0] = Emit(Op::Bitcast, m_float, { word(texel, 2) });
             perTexel[1] = Emit(Op::Bitcast, m_float, { word(texel, 3) });
             if (axes == 3) perTexel[2] = Emit(Op::Bitcast, m_float, { word(RecordTexel(first + 1), 0) });
@@ -2199,10 +2217,15 @@ namespace
                              { id, uint32_t(Decoration::NonUniform) });
             return id;
         };
-        Id imageIndex = Emit(Op::BitwiseAnd, m_uint,
-                             { handle, m_module.ConstantU((1u << bindings::kHandleImageBits) - 1) });
-        Id samplerIndex = Emit(Op::ShiftRightLogical, m_uint,
-                               { handle, m_module.ConstantU(bindings::kHandleImageBits) });
+        // The hardware's own handle names both, and is the index as it stands
+        // (bindings::kHandleSet).
+        const bool whole = m_handles && m_type == shader::Type::Pixel;
+        Id imageIndex = whole ? handle
+                              : Emit(Op::BitwiseAnd, m_uint,
+                                     { handle, m_module.ConstantU((1u << bindings::kHandleImageBits) - 1) });
+        Id samplerIndex = whole ? handle
+                                : Emit(Op::ShiftRightLogical, m_uint,
+                                       { handle, m_module.ConstantU(bindings::kHandleImageBits) });
         const uint32_t kind = m_result.textureKinds[slot];
         Id bare = nonUniform(Emit(Op::Load, m_textureImageTypes[slot],
                        { nonUniform(Emit(Op::AccessChain,
@@ -3206,28 +3229,19 @@ namespace
                 // Saturate first; NClamp puts a NaN at zero rather than leaving
                 // it to the driver, which is how the alpha test got caught out.
                 Id linear = Glsl450(Glsl::NClamp, float3, { rgb, splat(0.0f), splat(1.0f) });
-                auto atLeast = [&](float edge) {
-                    return Emit(Op::FOrdGreaterThanEqual, bool3, { linear, splat(edge) });
-                };
-                Id high  = atLeast(512.0f / 1023.0f);
-                Id mid   = atLeast(128.0f / 1023.0f);
-                Id low   = atLeast(64.0f / 1023.0f);
-                Id scaleHigh  = Emit(Op::Select, float3, { high, splat(1023.0f / 8.0f),
-                                                                 splat(1023.0f / 4.0f) });
-                Id offsetHigh = Emit(Op::Select, float3, { high, splat(128.0f / 255.0f),
-                                                                 splat(64.0f / 255.0f) });
-                Id scaleLow   = Emit(Op::Select, float3, { low, splat(1023.0f / 2.0f),
-                                                                splat(1023.0f) });
-                Id offsetLow  = Emit(Op::Select, float3, { low, splat(32.0f / 255.0f),
-                                                                splat(0.0f) });
-                Id scaleOf    = Emit(Op::Select, float3, { mid, scaleHigh, scaleLow });
-                Id offsetOf   = Emit(Op::Select, float3, { mid, offsetHigh, offsetLow });
-                Id stepped = Glsl450(Glsl::Trunc, float3,
-                                     { Emit(Op::FMul, float3, { linear, scaleOf }) });
-                Id encoded = Emit(Op::FAdd, float3,
-                                  { Emit(Op::VectorTimesScalar, float3,
-                                         { stepped, m_module.ConstantF(1.0f / 255.0f) }),
-                                    offsetOf });
+                // The curve's four lines, each flatter than the one before and
+                // meeting it at an edge (64, 128 and 512 of 1023), so the
+                // curve is the least of them at every point: seven operations
+                // where picking the line's slope and offset by comparisons
+                // was eighteen.
+                Id curve = Emit(Op::FMul, float3, { linear, splat(1023.0f) });
+                for (const auto& [slope, offset] : { std::pair{ 1023.0f / 2.0f, 32.0f },
+                                                     std::pair{ 1023.0f / 4.0f, 64.0f },
+                                                     std::pair{ 1023.0f / 8.0f, 128.0f } })
+                    curve = Glsl450(Glsl::FMin, float3,
+                                    { curve, Glsl450(Glsl::Fma, float3, { linear, splat(slope), splat(offset) }) });
+                Id encoded = Emit(Op::VectorTimesScalar, float3,
+                                  { Glsl450(Glsl::Trunc, float3, { curve }), m_module.ConstantF(1.0f / 255.0f) });
                 Id chosen = Emit(Op::Select, float3, { wanted3, encoded, rgb });
                 Id alpha = Emit(Op::CompositeExtract, m_float, { value, 3 });
                 Module::Emit(m_module.Code(), Op::Store,

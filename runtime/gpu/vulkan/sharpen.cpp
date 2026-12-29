@@ -254,6 +254,8 @@ void vk::sharpen::Set(uint32_t percent)
     g_percent.store(std::min(percent, 100u), std::memory_order_relaxed);
 }
 
+bool vk::sharpen::Asked() { return Percent() || Smoothing(); }
+
 bool vk::sharpen::Record(const Draw& draw)
 {
     const uint32_t percent = Percent();

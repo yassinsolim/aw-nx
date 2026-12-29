@@ -21,6 +21,14 @@ namespace vk
     // blank each; the renderer draws into the image again only after
     // WaitUntilTaken(serial) has returned.
     void ShowImage(void* image, uint32_t width, uint32_t height, uint64_t serial);
+    // The same for a frame that has not been through the display's colour
+    // table: the image is in SHADER_READ_ONLY layout and left so, `view` its
+    // view, and the window draws it through `table` (gpu::DisplayColourTable),
+    // which stays as it is until the frame is taken. Only for frames of a size
+    // TakesStraight has said yes to.
+    void ShowStraight(void* image, void* view, const uint32_t* table, uint32_t width, uint32_t height,
+                      uint64_t serial);
+    bool TakesStraight(uint32_t width, uint32_t height);
     // Returns once the window has copied frame `serial` out (or let it go),
     // at once without a window. `meanwhile` is called every quarter of a
     // millisecond of the wait until it returns false.

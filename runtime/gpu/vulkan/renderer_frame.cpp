@@ -624,7 +624,7 @@ namespace vk::renderer::detail
 
     // The frame's image is complete in `present`: submit it, move the frame
     // counters on, look at it if asked to, and hand it to the window.
-    void FinishFrame(VkImage present)
+    void FinishFrame(VkImage present, VkImageView view, const uint32_t* table)
     {
         // The frame is queued, not waited for: the window thread's blit goes into
         // the same queue behind it. Only a frame something reads back has to be
@@ -698,7 +698,10 @@ namespace vk::renderer::detail
         g.presentIndex = (g.presentIndex + 1) % kPresentImages;
         ExamineFrame(worldDrawn, plan);
         const uint32_t width = g.presentWidth, height = g.presentHeight;
-        vk::record::Host([=] { vk::ShowImage(present, width, height, frame); });
+        vk::record::Host([=] {
+            if (view) vk::ShowStraight(present, view, table, width, height, frame);
+            else vk::ShowImage(present, width, height, frame);
+        });
     }
 }
 

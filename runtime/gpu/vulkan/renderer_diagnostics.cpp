@@ -1213,6 +1213,10 @@ void vk::renderer::Report()
     if (g.resolveImagesMade)
         LOGI("renderer: %llu resolve destination images made (each after the first costs"
              " a device wait)", (unsigned long long)g.resolveImagesMade);
+    if (g.imagesExchanged)
+        LOGI("renderer: %llu resolves handed the surface's image over rather than copy it, and %llu of those"
+             " surfaces were copied back into (MW2_CHIP_CUTS=exchange)",
+             (unsigned long long)g.imagesExchanged, (unsigned long long)g.imagesCopiedBack);
     if (g.luminanceWrites)
         LOGI("renderer: the scene's luminance was written back %llu times, %.1f frames after its"
              " resolve on average, with no wait",

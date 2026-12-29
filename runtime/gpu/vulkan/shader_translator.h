@@ -180,8 +180,15 @@ namespace shader
     // is for: a lit surface's pixel shader in Team Player ran 26 to 44 such
     // fetches for seven to thirteen textures. It applies to both stages:
     // a vertex shader that samples finds its own slots' words elsewhere in
-    // the record (bindings::kRecordTexelVertexTextures).
-    enum class PixelArena { Storage, Texels };
+    // the record (bindings::kRecordTexelVertexTextures). Handles: the
+    // same texels, whose word for a slot is the one the hardware's texture
+    // instruction takes (bindings::kHandleSet), so sampling loads no
+    // descriptor either. Only for Mesa's NVK with this repository's patch,
+    // and only where the waterfall keeps one record to a subgroup: on the
+    // Switch each texture cost a pixel two descriptor loads and the
+    // arithmetic of two indices, 80 of a surface's 510 instructions. A vertex
+    // shader keeps to its descriptors.
+    enum class PixelArena { Storage, Texels, Handles };
 
     // Where a vertex shader loads its float constants from. Arena: the frame
     // arena, as a vec4 of the storage buffer or a texel (VertexArena), at the
