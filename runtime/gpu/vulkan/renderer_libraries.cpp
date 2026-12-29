@@ -461,11 +461,7 @@ namespace vk::renderer::detail
     VkPipeline FormPipeline(const PipelineKey& key, const Shader& vertex, const Shader& pixel, uint32_t indices)
     {
         TakeOptimisedPipelines();
-        {
-            std::lock_guard lock(g_pipelinesMutex);
-            auto found = g.pipelines.find(key);
-            if (found != g.pipelines.end()) return found->second;
-        }
+        if (const VkPipeline made = PipelineMade(key)) return made;
         const auto [asked, first] = g.formsAsked.try_emplace(key);
         State::FormAsked& form = asked->second;
         if (first)

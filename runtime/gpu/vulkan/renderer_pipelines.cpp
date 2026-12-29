@@ -426,28 +426,53 @@ namespace vk::renderer::detail
         return built;
     }
 
+    State::RecentPipeline& RecentPlace(const PipelineKey& key)
+    {
+        static_assert(State::kRecentPipelines == 1u << 8, "the place is the hash's top eight bits");
+        return g.recentPipelines[
+            ((key.vertexShader ^ std::rotl(key.pixelShader, 21) ^ key.blendControl ^ (uint64_t(key.colourMask) << 32) ^
+              (uint64_t(key.topology) << 40) ^ (uint64_t(key.colourFormat) << 44) ^ (uint64_t(key.samples) << 52) ^
+              (uint64_t(key.forms) << 23)) *
+             0x9E3779B97F4A7C15ull) >> 56];
+    }
+
+    // The pipeline of a key where one is made, null where none is. The ring
+    // consumer's alone. A scene's draws take turns with some hundred
+    // pipelines, and the map's search and its lock for each draw were over 2% of
+    // the consumer's time on the Switch.
+    VkPipeline PipelineMade(const PipelineKey& key)
+    {
+        State::RecentPipeline& recent = RecentPlace(key);
+        if (recent.pipeline && recent.swaps == g.pipelinesOptimised && recent.key == key) return recent.pipeline;
+        std::lock_guard lock(g_pipelinesMutex);
+        const auto found = g.pipelines.find(key);
+        if (found == g.pipelines.end()) return VK_NULL_HANDLE;
+        recent = { key, found->second, g.pipelinesOptimised };
+        return found->second;
+    }
+
     VkPipeline EnsurePipeline(const PipelineKey& key, const Shader& vertex, const Shader& pixel,
                               bool* made)
     {
         TakeOptimisedPipelines();
         // The last answer is the consumer's alone: the warm-up worker neither
         // reads nor replaces it.
-        if (!t_warmupThread && g.lastPipeline && g.lastPipelineSwaps == g.pipelinesOptimised &&
-            key == g.lastPipelineKey)
-            return g.lastPipeline;
+        if (!t_warmupThread)
+        {
+            if (g.lastPipeline && g.lastPipelineSwaps == g.pipelinesOptimised && key == g.lastPipelineKey)
+                return g.lastPipeline;
+            if (const VkPipeline found = PipelineMade(key))
+            {
+                g.lastPipelineKey = key;
+                g.lastPipeline = found;
+                g.lastPipelineSwaps = g.pipelinesOptimised;
+                return found;
+            }
+        }
         {
             std::lock_guard lock(g_pipelinesMutex);
-            auto found = g.pipelines.find(key);
-            if (found != g.pipelines.end())
-            {
-                if (!t_warmupThread)
-                {
-                    g.lastPipelineKey = key;
-                    g.lastPipeline = found->second;
-                    g.lastPipelineSwaps = g.pipelinesOptimised;
-                }
-                return found->second;
-            }
+            const auto found = g.pipelines.find(key);
+            if (found != g.pipelines.end()) return found->second;
         }
         if (made) *made = true;
         LOGI("renderer: pipeline miss for %016llX/%016llX (c=%d, d=%d, topo=%u, blend=%08X, mask=%X, depth=%08X, mode=%08X)",
@@ -991,11 +1016,7 @@ namespace vk::renderer::detail
         TakeOptimisedPipelines();
         if (g.lastPipeline && g.lastPipelineSwaps == g.pipelinesOptimised && key == g.lastPipelineKey)
             return g.lastPipeline;
-        State::RecentPipeline& recent = g.recentPipelines[
-            ((key.vertexShader ^ std::rotl(key.pixelShader, 21) ^ key.blendControl ^ (uint64_t(key.colourMask) << 32) ^
-              (uint64_t(key.topology) << 40) ^ (uint64_t(key.colourFormat) << 44) ^ (uint64_t(key.samples) << 52)) *
-             0x9E3779B97F4A7C15ull) >> 57];
-        static_assert(State::kRecentPipelines == 1u << 7, "the place is the hash's top seven bits");
+        State::RecentPipeline& recent = RecentPlace(key);
         if (recent.pipeline && recent.swaps == g.pipelinesOptimised && recent.key == key)
         {
             g.lastPipelineKey = key;

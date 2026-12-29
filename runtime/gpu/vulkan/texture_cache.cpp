@@ -405,17 +405,19 @@ namespace
         // In front of byFetch, which was 3.6% of the ring consumer on its own:
         // a segment asks for the same few hundred constants over and over, so
         // most lookups are answered here by one multiply and a compare of the
-        // six dwords. An entry is good while `fetchGeneration` is the one it
-        // was written under; that moves whenever byFetch loses an entry
-        // (Release, Shutdown), the only way a key's id there ever changes.
+        // six dwords. An entry goes when byFetch loses its key (Unname,
+        // Shutdown), the only way a key's id there ever changes. All of them
+        // went with any one, and there were a quarter as many places: with
+        // textures streamed in all the time and near a thousand constants to
+        // a frame, 1.4% of the consumer still went on byFetch.
         struct RecentFetch
         {
             std::array<uint32_t, 6> key{};
-            uint64_t id = 0, generation = 0;
+            uint64_t id = 0;
+            bool held = false;
         };
-        static constexpr size_t kRecentFetches = 1024;
+        static constexpr size_t kRecentFetches = 4096;
         RecentFetch recentFetches[kRecentFetches];
-        uint64_t fetchGeneration = 1;
         std::vector<uint64_t> freeIds;                // slots of g.images to use again
         // A sampler and its slot in the bindless set.
         struct Sampler { VkSampler sampler = VK_NULL_HANDLE; uint32_t slot = 0; };
@@ -1745,7 +1747,7 @@ void vk::textures::Shutdown()
     g.images.clear();
     g.freeIds.clear();
     g.byFetch.clear();
-    g.fetchGeneration++;
+    for (State::RecentFetch& recent : g.recentFetches) recent = {};
     g.byContent.clear();
     g.samplerList.clear();
     g.samplerIndex.clear();
@@ -1992,16 +1994,31 @@ namespace
         if (!image.emptySince) image.emptySince = g.frame ? g.frame : 1;
     }
 
+    // Where a fetch constant's answer goes in State::recentFetches. The words
+    // that tell two textures apart are spread over all six, so each is folded
+    // in before the one multiply.
+    size_t RecentFetchOf(const std::array<uint32_t, 6>& key)
+    {
+        static_assert(State::kRecentFetches == size_t(1) << 12, "the index is the hash's top twelve bits");
+        uint64_t words[3];
+        std::memcpy(words, key.data(), sizeof words);
+        const uint64_t mixed = words[0] ^ std::rotl(words[1], 23) ^ std::rotl(words[2], 47);
+        return size_t((mixed * 0x9E3779B97F4A7C15ull) >> 52);
+    }
+
     // Every name the cache knows the image by, forgotten: the next bind of
     // any of its fetch constants makes an image anew (Upload).
     void Unname(uint64_t id, const Image& image)
     {
         g.epoch++;
-        g.fetchGeneration++;
         for (const auto& name : image.names)
             if (auto entry = g.byFetch.find(name);
                 entry != g.byFetch.end() && (entry->second & kImageBits) == id)
+            {
                 g.byFetch.erase(entry);
+                State::RecentFetch& recent = g.recentFetches[RecentFetchOf(name)];
+                if (recent.key == name) recent.held = false;
+            }
         if (auto entry = g.byContent.find(image.content);
             entry != g.byContent.end() && entry->second == id)
             g.byContent.erase(entry);
@@ -3383,18 +3400,6 @@ namespace
         return words;
     }
 
-    // Where a fetch constant's answer goes in State::recentFetches. The words
-    // that tell two textures apart are spread over all six, so each is folded
-    // in before the one multiply.
-    size_t RecentFetchOf(const std::array<uint32_t, 6>& key)
-    {
-        static_assert(State::kRecentFetches == size_t(1) << 10, "the index is the hash's top ten bits");
-        uint64_t words[3];
-        std::memcpy(words, key.data(), sizeof words);
-        const uint64_t mixed = words[0] ^ std::rotl(words[1], 23) ^ std::rotl(words[2], 47);
-        return size_t((mixed * 0x9E3779B97F4A7C15ull) >> 54);
-    }
-
     // An upload that found no room (FailForRoom): nothing is kept as its
     // answer, it waits before it is made again, longer after each refusal
     // (texture_room.h), and the heap is looked at soon (LookAtTheHeap).
@@ -3416,11 +3421,11 @@ uint64_t vk::textures::Upload(const gpu::TextureFetch& fetch, const char** error
     std::array<uint32_t, 6> key{};
     for (uint32_t i = 0; i < 6; i++) key[i] = fetch.d[i];
     State::RecentFetch& recent = g.recentFetches[RecentFetchOf(key)];
-    bool known = recent.generation == g.fetchGeneration && recent.key == key;
+    bool known = recent.held && recent.key == key;
     if (!known)
         if (auto found = g.byFetch.find(key); found != g.byFetch.end())
         {
-            recent = { key, found->second, g.fetchGeneration };
+            recent = { key, found->second, true };
             known = true;
         }
     if (known)

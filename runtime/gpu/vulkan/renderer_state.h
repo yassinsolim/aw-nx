@@ -599,7 +599,7 @@ namespace vk::renderer::detail
         // is not the last one's: good while no pipeline has been replaced
         // by its optimised form since (pipelinesOptimised).
         struct RecentPipeline { PipelineKey key{}; VkPipeline pipeline = VK_NULL_HANDLE; uint64_t swaps = 0; };
-        static constexpr uint32_t kRecentPipelines = 128;
+        static constexpr uint32_t kRecentPipelines = 256;
         RecentPipeline recentPipelines[kRecentPipelines];
         // MW2_ASYNC_PIPELINES: the pipelines draws are being skipped for
         // while the workers build them (PipelineWhenReady). The consumer's
@@ -633,8 +633,10 @@ namespace vk::renderer::detail
         // their hash: draws come in runs with the same pair, a pass goes
         // round a few dozen pairs, and an entry stays where it is until the
         // map is cleared. With the last one alone remembered, every change
-        // of shader took the lock and walked the map.
-        static constexpr uint32_t kRecentShaders = 64;
+        // of shader took the lock and walked the map; and so did one draw in
+        // four with 64 places, a scene's vertex shaders being there in their
+        // forms too (MW2_LEAN_VS).
+        static constexpr uint32_t kRecentShaders = 1024;
         struct { uint64_t hash; const Shader* shader; } lastShader[2][kRecentShaders]{};
         // The state-only libraries: the input assembly for each topology, and
         // the output stage for each OutputKey.
@@ -1485,6 +1487,7 @@ namespace vk::renderer::detail
     DepthTests DepthTestsFor(uint32_t depthControl);
     // The culling and winding PA_SU_SC_MODE_CNTL asks for.
     void FacesFor(uint32_t modeCntl, VkCullModeFlags& cull, VkFrontFace& front);
+    VkPipeline PipelineMade(const PipelineKey& key);
     VkPipeline EnsurePipeline(const PipelineKey& key, const Shader& vertex, const Shader& pixel,
                               bool* made = nullptr);
     // The pipeline of a draw that can wait for it (renderer_pipelines.cpp).

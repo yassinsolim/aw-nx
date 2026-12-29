@@ -95,6 +95,10 @@ namespace
     // "watched" can be asked as "watched since" -- a page written and copied
     // again in between reads Watched with a later stamp.
     uint64_t g_armedAt[kPages];
+    // The latest stamp of each sixteen pages: where it is no later than the
+    // stamp asked about none of the sixteen is, and their stamps -- eight
+    // bytes a page, three quarters of what Unwritten read -- stay unread.
+    uint64_t g_latestArmed[kPages / 16 + 1];
     uint64_t g_stamp = 0;
 
     uint8_t* g_shadow = nullptr;
@@ -220,6 +224,7 @@ namespace
         g_arms++;
         g_stamp++;
         for (uint32_t p = first; p < first + count; p++) g_armedAt[p] = g_stamp;
+        for (uint32_t b = first / 16; b <= (first + count - 1) / 16; b++) g_latestArmed[b] = g_stamp;
         if (!Protect(first, count, false))
         {
             // Out of mappings, most likely. Nothing is watched, nothing is served.
@@ -544,6 +549,7 @@ bool gpu::watch::Unwritten(uint32_t physical, uint32_t bytes, uint64_t since)
             uint8x16_t bad = vmvnq_u8(vceqq_u8(state, watched));
             bad = vorrq_u8(bad, vceqzq_u8(physicalBytes));
             bad = vorrq_u8(bad, vceqzq_u8(apertureBytes));
+            if (g_latestArmed[at / 16] <= since && g_latestArmed[(at + 15) / 16] <= since) return !vmaxvq_u8(bad);
             uint64x2_t late = vcgtq_u64(vld1q_u64(&g_armedAt[at]), stamp);
             for (uint32_t k = 2; k < 16; k += 2) late = vorrq_u64(late, vcgtq_u64(vld1q_u64(&g_armedAt[at + k]), stamp));
             return !(vmaxvq_u8(bad) | vmaxvq_u32(vreinterpretq_u32_u64(late)));
