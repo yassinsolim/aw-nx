@@ -1299,11 +1299,11 @@ void horizon::ApplyDefaults()
     // The answers are the same ones. What it gives here is not measured. 0
     // in .env turns it off.
     setenv("MW2_WATCH_WIDE", "1", 0);
-    // Left off: MW2_VIEW_CULL leaves draws out, and MW2_TEXTURE_TRUST_WATCH
-    // is not measured here on its own. In play in the hand (the chip's 18.9
-    // ms of the frame's 21.4) all of the thread's levers and the cull with
-    // the balance made no difference to the frame (+0.1 +- 0.8 and +0.2 +-
-    // 0.9 ms, the same Terrace twice, 14 December 2026).
+    // Left off, measured in turns of 45 frames inside one launch at stock
+    // clocks (29 December 2026): MW2_TEXTURE_TRUST_WATCH made no difference
+    // (+0.06 +- 0.05 ms a frame at the Terrace, -0.13 +- 0.14 in Exo
+    // Zombies), and MW2_VIEW_CULL over it cost the renderer's thread 1.6 ms
+    // at the Terrace (Zombies +0.3 +- 0.2).
 #endif
     LOGI("switch: pipeline cache %s, shader cache %s, async pipelines %s, post effects %s, no MSAA %s, no shadow %s,"
          " host-order vertices %s, adaptive %s, detail bias %s",
