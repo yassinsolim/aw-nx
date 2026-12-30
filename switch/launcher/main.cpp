@@ -257,10 +257,11 @@ namespace
                 const launch_data::Next next = launch_data::ParseNextFile(std::string(line, used));
                 if (next.xex == "default.xex") { pending = Program::Campaign; continuing = true; }
                 else if (next.xex == "default_mp.xex") { pending = MultiplayerProgram(); continuing = true; }
-                if (continuing) stoppedWith = next.error;
+                else if (next.xex == launch_data::kStayInLauncher) screen = Screen::Stopped;
+                stoppedWith = next.error;
                 std::fclose(file);
                 if (continuing) deadline = armGetSystemTick() + armNsToTicks(kContinueSeconds * 1000000000ull);
-                else std::remove(NextFile());
+                else if (screen != Screen::Stopped) std::remove(NextFile());
             }
             dirty = true;
         }
@@ -273,6 +274,7 @@ namespace
             else if (screen == Screen::Settings) StepSettings(down);
             else if (screen == Screen::Tools) StepTools(down);
             else if (screen == Screen::Report) StepReport(down);
+            else if (screen == Screen::Stopped) StepStopped(down);
             else StepHome(down);
             if (dirty)
             {
@@ -282,13 +284,14 @@ namespace
                 else if (screen == Screen::Settings) DrawSettings();
                 else if (screen == Screen::Tools) DrawTools();
                 else if (screen == Screen::Report) DrawReport();
+                else if (screen == Screen::Stopped) DrawStopped();
                 else DrawHome();
             }
             return leaving;
         }
 
     private:
-        enum class Screen { Home, Settings, Tools, Report };
+        enum class Screen { Home, Settings, Tools, Report, Stopped };
         enum class Action { Campaign, Multiplayer, Zombies, Bots, Settings, Tools, Quit, Install, Upload, Report, Back };
         struct Entry
         {
@@ -658,7 +661,14 @@ namespace
             {
             case Action::Campaign: Start(Program::Campaign, nullptr); break;
             case Action::Multiplayer: Start(MultiplayerProgram(), nullptr); break;
-            case Action::Zombies: Start(Program::Updated, &zombies); break;
+            case Action::Zombies:
+                // "Title update 17" chosen in Settings offers it whatever is
+                // there; without all of it the title loads, stops and asks for
+                // the campaign.
+                if (found.UpdateReady()) Start(Program::Updated, &zombies);
+                else Say(kBad, "Exo Zombies cannot start. Missing or incomplete in sdmc:/aw-nx/dlc: " +
+                                   found.Missing() + ".");
+                break;
             case Action::Bots:
                 if (Setting* bots = Find("MW2_BOTS")) Change(*bots, 1);
                 break;
@@ -703,6 +713,14 @@ namespace
             case Action::Back: screen = Screen::Home; status.clear(); dirty = true; break;
             default: break;
             }
+        }
+
+        void StepStopped(u64 down)
+        {
+            if (!(down & (HidNpadButton_A | HidNpadButton_B | HidNpadButton_Plus))) return;
+            std::remove(NextFile());
+            screen = Screen::Home;
+            dirty = true;
         }
 
         void StepReport(u64 down)
@@ -1031,6 +1049,14 @@ namespace
             Print(14, 5, kTitle, campaign ? "CARRYING ON IN THE CAMPAIGN" : "CARRYING ON IN MULTIPLAYER");
             Wrapped(16, 5, kWidth - 10, kNormal, launch_data::ContinueText(campaign, stoppedWith, shownSeconds));
             DrawFooter("A Start now    B Stay in the launcher");
+        }
+
+        void DrawStopped()
+        {
+            DrawHeader("");
+            Print(14, 5, kTitle, "THE GAME STOPPED WITH AN ERROR");
+            Wrapped(16, 5, kWidth - 10, kNormal, launch_data::StoppedText(stoppedWith, found.Missing()));
+            DrawFooter("A Go to the launcher");
         }
     };
 }

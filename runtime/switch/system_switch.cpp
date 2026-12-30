@@ -1722,7 +1722,9 @@ void horizon::HandOver(const char* xex, const char* error)
     const bool same = std::strcmp(xex, "default.xex") == 0;
 #endif
     const bool multiplayer = std::strcmp(xex, "default_mp.xex") == 0;
-    const launch_data::Notice notice = launch_data::HandOverNotice(same, multiplayer, error);
+    const launch_data::Notice notice = std::strcmp(xex, launch_data::kStayInLauncher) == 0
+                                           ? launch_data::StoppedNotice(error)
+                                           : launch_data::HandOverNotice(same, multiplayer, error);
     ErrorApplicationConfig config;
     if (R_SUCCEEDED(errorApplicationCreate(&config, notice.dialog.c_str(), notice.details.c_str())))
         errorApplicationShow(&config);

@@ -1263,18 +1263,24 @@ void install::StartNextTitle()
     // title that is. A title asking for itself again does so to say something
     // at its next start -- Com_Error's "e<message>" -- and an installed title
     // is restarted; under hbloader, and for the other title, the launcher
-    // carries on with it when the player opens the game again (HandOver).
+    // carries on with it when the player opens the game again (HandOver). The
+    // multiplayer stopped by an error that names the campaign has no next
+    // title, and leaves no launch data for whatever is started then.
+    const std::string error = launch_data::ErrorMessage(LaunchData().data(), LaunchData().size());
+    const std::string next = launch_data::Following(kXex, g_nextTitle, error);
+    const bool stays = next == launch_data::kStayInLauncher;
+    if (!stays)
     {
         const std::vector<uint8_t>& bytes = LaunchData();
         std::ofstream out(kLaunchDataFile, std::ios::binary | std::ios::trunc);
         out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
         if (!out) LOGW("launch data: cannot write %s", kLaunchDataFile);
     }
-    const std::string error = launch_data::ErrorMessage(LaunchData().data(), LaunchData().size());
-    LOGI("the title asked for %s: %zu bytes of launch data in %s%s%s", g_nextTitle.c_str(), LaunchData().size(),
-         kLaunchDataFile, error.empty() ? "" : "; it is stopping with the error: ", error.c_str());
+    LOGI("the title asked for %s: %zu bytes of launch data %s%s%s%s", g_nextTitle.c_str(), LaunchData().size(),
+         stays ? "not kept, the launcher tells the player" : "in ", stays ? "" : kLaunchDataFile,
+         error.empty() ? "" : "; it is stopping with the error: ", error.c_str());
     if (g_nextTitle == kXex) horizon::RestartProgram();
-    horizon::HandOver(g_nextTitle.c_str(), error.c_str());
+    horizon::HandOver(next.c_str(), error.c_str());
     return;
 #endif
     const char* program = ProgramFor(g_nextTitle);

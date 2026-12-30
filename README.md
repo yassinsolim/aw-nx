@@ -284,6 +284,7 @@ default), make it happen, then make the report.
 | "... default.xex is missing" | The game's files are not in `sdmc:/aw-nx/game/`: copy `out/sd/` again, or **Install from disc images**. |
 | "sdmc:/aw-nx/bin/aw.nro is missing" | The programs are not built or not copied: `setup.sh`, or the online builder's `aw-nx-sd.zip`. |
 | Multiplayer says DISC, and there is no Exo Zombies | Title update 17 needs the update, all six Compatibility Packs (in `sdmc:/aw-nx/dlc/`) and `awmp17.nro`: **Report a problem** lists what is there. |
+| Exo Zombies loads, then "A downloadable content package was removed or all profiles are signed out" | The updated game cannot use one of the six Compatibility Packs or the title update: the launcher's next start names what is missing or incomplete in `sdmc:/aw-nx/dlc/`. Copy that package again. |
 | A level takes long to load the first time | Its shaders are being compiled; the next time is quick. |
 | A and B do the opposite of what you are used to | **Settings, Buttons**: *Xbox positions* puts confirm where the Xbox's A is (the Switch's B). |
 | No rumble | The game's **Options, Vibration**: a profile made before 0.2.0 has it off. |

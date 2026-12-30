@@ -186,6 +186,18 @@ int content::Found::MissingCompatibilityPacks() const
     return missing;
 }
 
+std::string content::Found::Missing() const
+{
+    std::string packs;
+    for (int n = 1; n <= 6; n++)
+        if (!compatibility[n]) packs += (packs.empty() ? "" : ", ") + std::to_string(n);
+    std::string text = titleUpdate.empty() ? "title update 17" : "";
+    if (!packs.empty())
+        text += (text.empty() ? "" : ", ") + std::string("Compatibility Pack") +
+                (MissingCompatibilityPacks() > 1 ? "s " : " ") + packs;
+    return text;
+}
+
 content::Found content::Scan(const char* gameFolder, const char* dlcFolder)
 {
     Found found;

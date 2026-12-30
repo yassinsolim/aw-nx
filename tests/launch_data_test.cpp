@@ -116,6 +116,35 @@ int main()
         Check(launch_data::HandOverNotice(false, false, "").dialog == "Advanced Warfare closes to start its campaign.", "to campaign");
     }
 
+    // ---- Exo Zombies without a Compatibility Pack ------------------------------
+    // The launch data awmp17 left on a PC run with pack 6 taken away: the
+    // message, byte 904 set, mode 0, and the campaign asked for.
+    {
+        const std::string mp = "default_mp.xex", sp = "default.xex", stay = launch_data::kStayInLauncher;
+        std::vector<uint8_t> block =
+            SysError("A downloadable content package was removed or all profiles are signed out.");
+        block[904] = 1;
+        const std::string removed = Message(block);
+        const std::string next = launch_data::Following(mp, sp, removed);
+        Check(next != sp, "zombies stopped by a missing pack does not open the campaign");
+        const launch_data::Next read = launch_data::ParseNextFile(launch_data::NextFileText(next, removed));
+        Check(read.xex == stay && read.error == removed, "the launcher is told to stay, and why");
+        Check(launch_data::Following(mp, sp, "Un contenu a ete supprime") == stay, "in any language");
+
+        const std::string dialog = launch_data::StoppedNotice(removed).details;
+        Check(dialog.find(removed) != std::string::npos && dialog.find("carries on") == std::string::npos,
+              "the dialog gives the message and promises no carrying on");
+        Check(launch_data::StoppedText(removed, "Compatibility Pack 6").find("Compatibility Pack 6.") != std::string::npos,
+              "the launcher names the missing pack");
+        Check(launch_data::StoppedText(removed, "").find("Missing") == std::string::npos,
+              "with every pack there, none is called missing");
+
+        Check(launch_data::Following(mp, sp, "") == sp, "leaving multiplayer for the campaign still does");
+        Check(launch_data::Following(mp, mp, "Could not find zone") == mp, "the multiplayer's own errors restart it");
+        Check(launch_data::Following(sp, sp, "Could not find zone") == sp, "so do the campaign's");
+        Check(launch_data::Following(sp, mp, "") == mp, "the campaign still starts multiplayer");
+    }
+
     // ---- the plain sentence for the game's own keys ---------------------------
     {
         const std::string known = "MENU_CONTENT_NOT_AVAILABLE";

@@ -27,6 +27,9 @@ namespace content
         // The updated multiplayer (awmp17) plays: the update and all six
         // Compatibility Packs. With one missing the title stops at its menu.
         bool UpdateReady() const { return !titleUpdate.empty() && MissingCompatibilityPacks() == 0; }
+        // What it lacks, for the player: "title update 17, Compatibility Pack
+        // 6"; empty when it is ready.
+        std::string Missing() const;
     };
 
     // Reads the game folder and every package under the dlc folder: their

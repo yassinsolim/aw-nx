@@ -7,6 +7,15 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **Exo Zombies that cannot start says why, instead of opening the
+  campaign.** With a Compatibility Pack missing or damaged, title update 17
+  stops while Exo Zombies loads and asks for the campaign, and the launcher
+  went along with it. It now stays, with the game's message and the names of
+  the packages missing from `sdmc:/aw-nx/dlc`, and leaves nothing behind for
+  the next game started, from the launcher or from a forwarder. With
+  Multiplayer version set to the title update, Exo Zombies is not started
+  while a package is missing.
+
 - **A copy of a whole picture is handed over, not made.** Where the title
   resolves a surface it then clears or draws over, the texture takes the
   surface's image and the surface another (`MW2_CHIP_CUTS=exchange`), and where
