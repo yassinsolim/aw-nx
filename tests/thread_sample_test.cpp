@@ -200,6 +200,14 @@ namespace
         return strcmp(info.dli_sname, name) == 0;
     }
 
+    // True if both addresses are in the same function (as far as dladdr can tell).
+    bool SameFunction(uintptr_t a, uintptr_t b)
+    {
+        Dl_info x, y;
+        if (!dladdr(reinterpret_cast<void*>(a), &x) || !dladdr(reinterpret_cast<void*>(b), &y)) return false;
+        return x.dli_saddr && x.dli_saddr == y.dli_saddr;
+    }
+
     void Show(const thread_sample::Frames& f)
     {
         for (int i = 0; i < f.count; ++i)
@@ -308,6 +316,14 @@ namespace
         __atomic_store_n(&g_spin, false, __ATOMIC_RELEASE);
         Check(JoinWithin(thread, 1000), "the sampled thread ran on");
         Check(result == thread_sample::Result::Taken, "the spinning thread answered");
+        // The dump lists the frames after dropping a caller the link register
+        // only repeats (crash.cpp does the same before it prints). On arm64 a
+        // function that has made a call holds that call's return address in x30,
+        // which points into the function itself; it must not show as frame #01.
+        // (x86-64 has no link register, so this cannot fail there.)
+        thread_sample::DropRepeatedCaller(frames);
+        Check(frames.count < 2 || !SameFunction(frames.pc[0], frames.pc[1] - 1),
+              "the function interrupted is not listed again as its own caller");
         const int inner = Find(frames, "SampleInner");
         const int middle = Find(frames, "SampleMiddle", inner + 1);
         const int outer = Find(frames, "SampleOuter", middle + 1);
@@ -399,12 +415,80 @@ namespace
         Check(Find(frames, "SampleInner") == 0, "with its own stack");
     }
 
+    // Thread A cannot answer in time (the signal is blocked), so its question
+    // is withdrawn; the moment A unblocks it, its late answer arrives while the
+    // dump is asking thread B. The late answer must not use up B's question:
+    // B has to be told its own stack every time.
+    int g_lateIter = -1, g_lateReady = -1, g_lateStop = 0, g_lateHave = 0;
+    thread_sample::Target g_lateA, g_lateB;
+
+    void* RunLateA(void*)
+    {
+        g_lateA = thread_sample::Self();
+        __atomic_add_fetch(&g_lateHave, 1, __ATOMIC_RELEASE);
+        sigset_t usr1;
+        sigemptyset(&usr1);
+        sigaddset(&usr1, SIGUSR1);
+        for (int seen = -1;;)
+        {
+            pthread_sigmask(SIG_BLOCK, &usr1, nullptr);
+            __atomic_store_n(&g_lateReady, seen + 1, __ATOMIC_RELEASE);
+            int iter;
+            while ((iter = __atomic_load_n(&g_lateIter, __ATOMIC_ACQUIRE)) == seen)
+                if (__atomic_load_n(&g_lateStop, __ATOMIC_ACQUIRE)) return nullptr;
+            seen = iter;
+            pthread_sigmask(SIG_UNBLOCK, &usr1, nullptr); // its late answer comes now
+        }
+    }
+
+    void* RunLateB(void*)
+    {
+        g_lateB = thread_sample::Self();
+        __atomic_add_fetch(&g_lateHave, 1, __ATOMIC_RELEASE);
+        while (!__atomic_load_n(&g_lateStop, __ATOMIC_ACQUIRE)) { }
+        return nullptr;
+    }
+
+    void LateAnswer()
+    {
+        pthread_t a, b;
+        pthread_create(&a, nullptr, RunLateA, nullptr);
+        pthread_create(&b, nullptr, RunLateB, nullptr);
+        while (__atomic_load_n(&g_lateHave, __ATOMIC_ACQUIRE) < 2) usleep(100);
+
+        const int rounds = 600;
+        int lost = 0, notWithdrawn = 0;
+        thread_sample::Frames frames;
+        for (int i = 0; i < rounds; ++i)
+        {
+            while (__atomic_load_n(&g_lateReady, __ATOMIC_ACQUIRE) != i) { }
+            if (thread_sample::Take(g_lateA, SIGUSR1, frames, 1) != thread_sample::Result::NoAnswer)
+                ++notWithdrawn;
+            __atomic_store_n(&g_lateIter, i, __ATOMIC_RELEASE); // A unblocks: its late answer races the next question
+            for (int k = 0; k < (i % 64) * 50; ++k) asm volatile("");
+            if (thread_sample::Take(g_lateB, SIGUSR1, frames, 20) != thread_sample::Result::Taken)
+                ++lost;
+        }
+        __atomic_store_n(&g_lateStop, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_lateIter, rounds + 5, __ATOMIC_RELEASE);
+        Check(JoinWithin(a, 1000) && JoinWithin(b, 1000), "both threads ran on");
+        Check(notWithdrawn == 0, "every question to the blocked thread was withdrawn");
+        if (lost)
+        {
+            char line[128];
+            snprintf(line, sizeof line, "  %d of %d answers lost to a late answer\n", lost, rounds);
+            Say(line);
+        }
+        Check(lost == 0, "a late answer does not cost the next thread its own");
+    }
+
     struct Case { const char* name; void (*run)(); };
     const Case kCases[] = {
         {"a thread inside the allocator", InsideTheAllocator},
         {"an ordinary stack", OrdinaryStack},
         {"a thread writing to a full stderr", StderrIsFull},
         {"no answer, and a thread that has ended", NoAnswerAndGone},
+        {"a late answer and the next thread", LateAnswer},
     };
 }
 

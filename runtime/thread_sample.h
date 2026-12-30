@@ -31,7 +31,8 @@
 namespace thread_sample
 {
     struct Bounds { uintptr_t lo = 0, hi = 0; };
-    struct Frames { uintptr_t pc[64]; int count = 0; };
+    // pc[1] is from the link register, not from a frame record, if callerFromLr.
+    struct Frames { uintptr_t pc[64]; int count = 0; bool callerFromLr = false; };
     struct Target { pid_t tid = 0; Bounds stack; };
 
     // The calling thread and its stack, from ordinary code (it may allocate:
@@ -51,6 +52,11 @@ namespace thread_sample
         }
         return t;
     }
+
+    // Drops the link register's caller where it only repeats the function
+    // stopped. For ordinary code, not for a signal handler (it names the
+    // addresses with dladdr). Not yet written.
+    inline void DropRepeatedCaller(Frames&) {}
 
     enum class Result { Taken, NoAnswer, Gone, Busy };
 
