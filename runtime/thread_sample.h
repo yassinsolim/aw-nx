@@ -22,6 +22,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <csignal>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
@@ -53,10 +54,24 @@ namespace thread_sample
         return t;
     }
 
-    // Drops the link register's caller where it only repeats the function
-    // stopped. For ordinary code, not for a signal handler (it names the
-    // addresses with dladdr). Not yet written.
-    inline void DropRepeatedCaller(Frames&) {}
+    // A thread stopped in a function that has made its frame record and then a
+    // call holds that call's return address in the link register (arm64 x30),
+    // which points into the function itself. The walk cannot tell that from
+    // the caller of a leaf, so it lists x30 as frame #01 (callerFromLr). The
+    // dumper calls this before it prints: it drops frame #01 when it is in
+    // the same function as frame #00, which no caller of a function is, except
+    // when the function calls itself. For ordinary code, not for a signal
+    // handler: it names the addresses with dladdr.
+    inline void DropRepeatedCaller(Frames& f)
+    {
+        if (!f.callerFromLr || f.count < 2) return;
+        f.callerFromLr = false;
+        Dl_info stopped, caller;
+        if (!dladdr(reinterpret_cast<void*>(f.pc[0]), &stopped) || !stopped.dli_saddr) return;
+        if (!dladdr(reinterpret_cast<void*>(f.pc[1] - 1), &caller) || caller.dli_saddr != stopped.dli_saddr) return;
+        for (int i = 2; i < f.count; ++i) f.pc[i - 1] = f.pc[i];
+        --f.count;
+    }
 
     enum class Result { Taken, NoAnswer, Gone, Busy };
 
@@ -94,6 +109,7 @@ namespace thread_sample
         inline void Walk(const ucontext_t& context, const Bounds& stack, Frames& out)
         {
             out.count = 0;
+            out.callerFromLr = false;
             uintptr_t pc = 0, fp = 0, sp = 0, lr = 0;
 #if defined(__aarch64__)
             pc = context.uc_mcontext.pc;
@@ -119,9 +135,15 @@ namespace thread_sample
             };
             if (hi <= lo) return;
             // Stopped before its own record was made (a leaf, or a prologue):
-            // its caller is only in the link register.
+            // its caller is only in the link register. (If the record was
+            // made and a call came after, x30 is that call's return address
+            // and this adds a repeat of the function stopped; the dumper
+            // drops it with DropRepeatedCaller.)
             if (lr && (!inside(fp) || Strip(reinterpret_cast<const uintptr_t*>(fp)[1]) != lr))
+            {
                 out.pc[out.count++] = lr;
+                out.callerFromLr = true;
+            }
             while (out.count < 64 && inside(fp))
             {
                 const uintptr_t* record = reinterpret_cast<const uintptr_t*>(fp);
@@ -140,9 +162,14 @@ namespace thread_sample
     inline void OnSignal(int, siginfo_t*, void* context)
     {
         const int saved = errno;
+        // A late answer to an earlier question (the thread had the signal
+        // blocked, or was away more than the bound) is not this thread's
+        // question, and must not touch the slot: the slot is the next
+        // thread's, and a visit that moved it out of Asked would make that
+        // thread's own signal find it taken and do nothing.
         int expect = detail::Asked;
-        if (context && detail::state.compare_exchange_strong(expect, detail::Taking,
-                                                             std::memory_order_acq_rel))
+        if (context && pid_t(syscall(SYS_gettid)) == detail::tid.load(std::memory_order_relaxed) &&
+            detail::state.compare_exchange_strong(expect, detail::Taking, std::memory_order_acq_rel))
         {
             if (pid_t(syscall(SYS_gettid)) == detail::tid.load(std::memory_order_relaxed))
             {
@@ -151,7 +178,7 @@ namespace thread_sample
             }
             else
             {
-                // A late answer to an earlier question: leave this one open.
+                // The question changed under the first look: leave it open.
                 detail::state.store(detail::Asked, std::memory_order_release);
             }
         }
@@ -174,6 +201,7 @@ namespace thread_sample
     inline Result Take(const Target& target, int signal, Frames& out, int timeoutMs = 200)
     {
         out.count = 0;
+        out.callerFromLr = false;
         for (int i = 0;; ++i)
         {
             bool expect = false;
@@ -201,6 +229,10 @@ namespace thread_sample
         for (int i = 0; i < timeoutMs; ++i)
         {
             if (detail::state.load(std::memory_order_acquire) == detail::Done) return finish(Result::Taken);
+            // Halfway: if an earlier late answer was in the slot just as the
+            // signal came, the signal found it taken and did nothing. Ask
+            // once more; an answered thread finds the slot not Asked.
+            if (i == timeoutMs / 2 && i > 0) syscall(SYS_tgkill, getpid(), target.tid, signal);
             usleep(1000);
         }
         // Past the bound: withdraw the question, unless a walk is under way.
