@@ -42,10 +42,10 @@ cd "$ROOT"
 
 # The NVK driver as switch/build_mesa.sh makes it (MIT; no game code), from the
 # release that keeps it.
-NVK_COMMIT=1a8c1a66d6f
+NVK_COMMIT=1a8c1a66d6f-2
 NVK_FILE="aw-nx-nvk-sdk-$NVK_COMMIT.tar.xz"
 NVK_URL="https://github.com/yassinsolim/aw-nx/releases/download/nvk-sdk-$NVK_COMMIT/$NVK_FILE"
-NVK_SHA256=7960b4c201d37a1ce57d4ca43cbd36191f52f0a6d2fd5812f08d90bda85511e9
+NVK_SHA256=5d59eacb4ee7f115d380a58224490fb9ddaea773e427be8105fa768765744d5b
 
 usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; exit "${1:-0}"; }
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }

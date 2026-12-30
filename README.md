@@ -466,7 +466,7 @@ port, with a Horizon/libnx platform layer (`runtime/switch/`, `switch/`). Mesa's
 NVK ([danfromtico/mesa-switch](https://github.com/danfromtico/mesa-switch) with
 [mw2nx](https://github.com/kyokoxdev/mw2nx)'s patches) is statically linked in
 as the Vulkan driver; `setup.sh` downloads it prebuilt from the
-[nvk-sdk release](https://github.com/yassinsolim/aw-nx/releases/tag/nvk-sdk-1a8c1a66d6f),
+[nvk-sdk release](https://github.com/yassinsolim/aw-nx/releases/tag/nvk-sdk-1a8c1a66d6f-2),
 and `--build-mesa` builds it from source (`switch/build_mesa.sh`, with
 `switch/install_deps.sh`'s packages). The Switch-side approach (guest memory
 window, NVK on Tegra X1) follows mw2nx.
