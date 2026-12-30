@@ -177,6 +177,50 @@ namespace launch_data
         return notice;
     }
 
+    // Written to next.txt in an executable's place: nothing is to be started,
+    // and the launcher shows the message instead.
+    inline constexpr const char* kStayInLauncher = "launcher";
+
+    // What is to follow when `running` asks for `next` and leaves `error`. The
+    // multiplayer that stops with an error asks for the campaign in one case:
+    // with title update 17, Exo Zombies when a Compatibility Pack cannot be
+    // used (sub_82452048; on the console Exo Zombies was started from the
+    // campaign's menu, and its error is told there). Here the player came from
+    // the launcher or straight from awmp17.nro, and the campaign neither shows
+    // the reason well nor is what was asked for. The error is known by who asks
+    // for whom, not by its text, which is in the player's language. Sys_Error
+    // asks for its own executable and is not this.
+    inline std::string Following(const std::string& running, const std::string& next, const std::string& error)
+    {
+        const bool sentBack = running == "default_mp.xex" && next == "default.xex" && !error.empty();
+        return sentBack ? kStayInLauncher : next;
+    }
+
+    // The error applet's text for that.
+    inline Notice StoppedNotice(const std::string& error)
+    {
+        Notice notice;
+        notice.dialog = "Advanced Warfare stopped with an error.";
+        notice.details = notice.dialog + "\n\n" + Sentence(Describe(error)) +
+                         "\n\nExo Zombies needs title update 17 and all six Compatibility Packs in the dlc folder. "
+                         "Open Advanced Warfare from the Homebrew Menu again (hold R while starting a game): its "
+                         "launcher (aw-nx.nro) says what is missing.";
+        return notice;
+    }
+
+    // The launcher's screen for it: `missing` is what its own look at the dlc
+    // folder did not find (content::Found::Missing), empty when all is there.
+    inline std::string StoppedText(const std::string& error, const std::string& missing)
+    {
+        return Sentence(Describe(error)) + " " +
+               (missing.empty()
+                    ? std::string("Title update 17 and all six Compatibility Packs are in sdmc:/aw-nx/dlc, so one of "
+                                  "them may be damaged: copy them again. HELP AND TOOLS, Report a problem has the "
+                                  "game's log, which names a file it could not use.")
+                    : "Exo Zombies needs title update 17 and all six Compatibility Packs. Missing or incomplete in "
+                      "sdmc:/aw-nx/dlc: " + missing + ".");
+    }
+
     // next.txt: the executable's name on a line, the error's message on the
     // next when there is one. The launcher reads the first line as it always
     // did.

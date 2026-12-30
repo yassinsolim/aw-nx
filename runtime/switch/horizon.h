@@ -243,7 +243,8 @@ namespace horizon
     // launcher (switch/launcher) starts it when the player opens the game
     // again, and the player is told so, with the message of the error the title
     // stopped with when it left one (launch_data.h). The caller then ends the
-    // process.
+    // process. `xex` may be launch_data::kStayInLauncher instead: nothing is
+    // started, and the launcher shows the message.
     void HandOver(const char* xex, const char* error);
 
     namespace input

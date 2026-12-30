@@ -105,6 +105,7 @@ int main()
         Check(found.packages == 6, "six whole packages are counted");
         Check(found.MissingCompatibilityPacks() == 1, "pack 6 is missing");
         Check(!found.UpdateReady(), "no update without pack 6");
+        Check(found.Missing() == "Compatibility Pack 6", "and pack 6 is named");
     }
 
     // Pack 6 cut short: its header and file table are there, its data is not
@@ -115,6 +116,7 @@ int main()
         const content::Found found = content::Scan(game.c_str(), dlc.c_str());
         Check(!found.compatibility[6], "a pack cut short is not counted");
         Check(!found.UpdateReady(), "a pack cut short does not make the update ready");
+        Check(found.Missing() == "Compatibility Pack 6", "a pack cut short is named as missing");
     }
 
     // The same, as the `.part` the disc install leaves when the power goes.
@@ -133,6 +135,7 @@ int main()
         const content::Found found = content::Scan(game.c_str(), dlc.c_str());
         Check(found.compatibility[6], "a whole pack 6 is counted");
         Check(found.UpdateReady(), "the update is ready with all six");
+        Check(found.Missing().empty(), "and nothing is named as missing");
     }
 
     // The title update cut short is no title update.
@@ -141,7 +144,11 @@ int main()
         const content::Found found = content::Scan(game.c_str(), dlc.c_str());
         Check(found.titleUpdate.empty(), "an update cut short is not counted");
         Check(!found.UpdateReady(), "nor is the update ready");
+        Check(found.Missing() == "title update 17", "and the update is what is named");
     }
+
+    Check(content::Found{}.Missing() == "title update 17, Compatibility Packs 1, 2, 3, 4, 5, 6",
+          "an empty dlc folder: everything is named");
 
     RemoveTree(root);
     std::printf("%d of %d checks passed\n", checks - failures, checks);
