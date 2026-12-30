@@ -73,6 +73,7 @@ const char* crash::LastStep()
 #ifndef MW2_LIBRARY_FILE
 #define MW2_LIBRARY_FILE "libmw2.so"
 #endif
+#include "thread_sample.h"
 #include <fcntl.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -88,14 +89,15 @@ const char* crash::LastStep()
 
 namespace
 {
-    struct ThreadEntry { pthread_t handle; const char* name; };
+    // `target` is what a dump asks the thread by (thread_sample.h): its
+    // kernel id and its stack's bounds, noted when it registers.
+    struct ThreadEntry { pthread_t handle; const char* name; thread_sample::Target target; };
     std::mutex g_threadsLock;
     std::vector<ThreadEntry> g_threads;
     // Never shrinks: the wait and predicate records quote a thread's name
     // after the thread has gone.
     std::deque<std::string> g_names;
     thread_local const char* t_name = nullptr;
-    std::atomic<bool> g_dumping{ false };
 
     void DumpBacktrace(const char* why)
     {
@@ -405,34 +407,68 @@ namespace
         }
     }
 
-    // Runs on each guest thread when the watchdog pokes it.
-    void ThreadDumpHandler(int)
-    {
-        DumpBacktrace("thread stack");
-        g_dumping.store(false, std::memory_order_release);
-    }
-
+    // Every other registered thread's stack. Each thread is asked with
+    // SIGUSR1, and its handler only notes where it is (thread_sample.h); the
+    // naming and the printing happen here, on the dumping thread. A handler
+    // that walked and printed the stack itself could be standing on the lock
+    // it needed (the allocator's, the unwinder's, a full stderr pipe's): the
+    // thread never came back and the game stopped (the phone build's ANR of
+    // 27 Dec). Called from signal handlers too (SampleHandler, AlarmHandler),
+    // so the list is copied without allocating, and not waited for without end.
     void DumpOtherThreads()
     {
-        std::vector<ThreadEntry> threads;
+        constexpr int kMost = 128;
+        ThreadEntry threads[kMost];
+        int count = 0, all = 0;
+        bool listed = false;
+        for (int i = 0; i < 200 && !listed; i++)
         {
-            std::lock_guard g(g_threadsLock);
-            threads = g_threads;
+            if (g_threadsLock.try_lock())
+            {
+                all = int(g_threads.size());
+                for (const auto& t : g_threads)
+                    if (count < kMost) threads[count++] = t;
+                g_threadsLock.unlock();
+                listed = true;
+            }
+            else
+            {
+                usleep(1000);
+            }
         }
-        pthread_t self = pthread_self();
-        for (const auto& t : threads)
+        if (!listed)
         {
-            if (pthread_equal(t.handle, self)) continue;
+            std::fprintf(stderr, "[E] the thread list stayed locked; no other thread's stack\n");
+            std::fflush(stderr);
+            return;
+        }
+        if (all > count)
+            std::fprintf(stderr, "[E] %d threads; the first %d follow\n", all, count);
+        const pid_t self = pid_t(syscall(SYS_gettid));
+        for (int n = 0; n < count; n++)
+        {
+            const ThreadEntry& t = threads[n];
+            if (t.target.tid == self) continue;
             std::fprintf(stderr, "\n[E] ==== %s ====\n", t.name);
             std::fflush(stderr);
-            // On Android only where the diagnostics are built: a stack is
-            // written from a signal handler, which a release does not risk.
+            // On Android only where the diagnostics are built, as before.
 #if !defined(MW2_ANDROID) || MW2_DIAGNOSTICS
-            g_dumping.store(true, std::memory_order_release);
-            if (pthread_kill(t.handle, SIGUSR1) != 0) { g_dumping.store(false); continue; }
-            // A last-gasp diagnostic, so a thread that never responds is skipped.
-            for (int i = 0; i < 200 && g_dumping.load(std::memory_order_acquire); i++)
-                usleep(1000);
+            thread_sample::Frames frames;
+            switch (thread_sample::Take(t.target, SIGUSR1, frames))
+            {
+            case thread_sample::Result::Taken:
+                platform::PrintFrames("thread stack", frames.pc, frames.count);
+                break;
+            case thread_sample::Result::NoAnswer:
+                std::fprintf(stderr, "[E]  no answer within 200 ms (the signal blocked?)\n");
+                break;
+            case thread_sample::Result::Busy:
+                std::fprintf(stderr, "[E]  another dump is asking; not asked\n");
+                break;
+            case thread_sample::Result::Gone:
+                break;
+            }
+            std::fflush(stderr);
 #endif
         }
     }
@@ -574,9 +610,10 @@ void crash::StopHangMonitor()
 void crash::RegisterThread(const char* name)
 {
     report::ThreadStarted(name);
+    const thread_sample::Target target = thread_sample::Self();
     std::lock_guard g(g_threadsLock);
     t_name = g_names.emplace_back(name).c_str();
-    g_threads.push_back({ pthread_self(), t_name });
+    g_threads.push_back({ pthread_self(), t_name, target });
     // The system's name as well, so a profiler or /proc tells the threads apart.
     // Fifteen characters is all it keeps. Not the main thread's: its name is
     // the process's, and `pgrep mw2` has to go on finding it.
@@ -622,11 +659,7 @@ void crash::Install()
     sigaction(SIGTRAP, &sa, nullptr);
 #endif
 
-    struct sigaction dump{};
-    dump.sa_handler = ThreadDumpHandler;
-    dump.sa_flags = SA_RESTART;
-    sigemptyset(&dump.sa_mask);
-    sigaction(SIGUSR1, &dump, nullptr);
+    thread_sample::Install(SIGUSR1);
     if constexpr (diag::kOn) std::signal(SIGUSR2, SampleHandler);
 
     if (const unsigned seconds = unsigned(diag::Number("MW2_WATCHDOG")))

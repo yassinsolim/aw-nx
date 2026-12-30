@@ -61,6 +61,9 @@ namespace platform
     // The calling thread's host stack to stderr. The recompiled functions are
     // named sub_XXXXXXXX, so where symbols resolve this is the guest's stack.
     void PrintBacktrace(const char* why);
+    // Stack addresses taken elsewhere (another thread's, thread_sample.h),
+    // written as PrintBacktrace writes its own. Not on Windows or the Switch.
+    void PrintFrames(const char* why, const uintptr_t* pcs, int count);
 
     // What a bug report says about the machine's load (report.cpp).
     // A clock of the calling thread's processor time that any thread can read;
