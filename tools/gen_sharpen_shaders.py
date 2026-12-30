@@ -3,9 +3,11 @@
 arrays of words: sharpen_shaders.inc, the two that sharpen the frame on its
 way to the window (runtime/gpu/vulkan/sharpen.cpp), toast_shaders.inc, the
 two that lay the achievement popup over the window
-(runtime/gpu/vulkan/toast_draw.cpp), and scene_sharpen_shaders.inc, the
-compute shader that sharpens the scene's part before it is stretched over the
-frame (runtime/gpu/vulkan/renderer_postscene.cpp).
+(runtime/gpu/vulkan/toast_draw.cpp), scene_sharpen_shaders.inc, the compute
+shader that sharpens the scene's part before it is stretched over the frame
+(runtime/gpu/vulkan/renderer_postscene.cpp), and window_table_shaders.inc, the
+one that puts the frame through the display's colour table on its way to the
+window (runtime/gpu/vulkan/window_table.cpp).
 
 The runtime writes its other SPIR-V itself (spirv.h), because those shaders
 are made while the title runs. These are fixed, and the frame's fragment
@@ -40,6 +42,11 @@ OUTPUTS = [
     ("sharpen_shaders.inc", [
         ("kSharpenVertex", "sharpen.vert"),
         ("kSharpenFragment", "sharpen.frag"),
+    ]),
+    # The frame straight to the window (MW2_CHIP_CUTS=straight).
+    ("window_table_shaders.inc", [
+        ("kWindowVertex", "sharpen.vert"),
+        ("kWindowFragment", "window_table.frag"),
     ]),
     ("toast_shaders.inc", [
         ("kToastVertex", "sharpen.vert"),

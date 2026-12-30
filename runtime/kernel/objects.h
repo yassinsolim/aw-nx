@@ -35,10 +35,18 @@ namespace kernel
     inline constexpr uint32_t kCurrentProcessHandle = 0xFFFFFFFFu;
     inline constexpr uint32_t kCurrentThreadHandle  = 0xFFFFFFFEu;
 
+    struct Dispatcher;
+    struct Event;
+
     struct Object
     {
         virtual ~Object() = default;
         virtual const char* TypeName() const { return "object"; }
+        // This as what a wait or a set needs, null when it is not one. Every
+        // wait and set of a handle asks, thousands of times a frame, and a
+        // dynamic_cast walks the classes' names to answer.
+        virtual Dispatcher* AsDispatcher() { return nullptr; }
+        virtual Event* AsEvent() { return nullptr; }
         uint32_t handle = 0;
         uint32_t guestHeader = 0;   // the dispatcher header, once it has one
 
@@ -57,6 +65,7 @@ namespace kernel
     // lock, which every member below expects to be held.
     struct Dispatcher : Object
     {
+        Dispatcher* AsDispatcher() final { return this; }
         virtual bool Signalled(uintptr_t thread) const = 0;
         // What satisfying a wait does: an auto-reset event resets, a semaphore
         // counts down, a mutant is taken.
@@ -86,6 +95,7 @@ namespace kernel
         std::atomic<bool> signalled{ false };
         bool manualReset = true;   // a notification event; false is synchronization
         const char* TypeName() const override { return "event"; }
+        Event* AsEvent() final { return this; }
         bool Signalled(uintptr_t) const override { return signalled.load(); }
         void Satisfy(uintptr_t) override;
         bool Acquire(uintptr_t) override;
@@ -232,10 +242,10 @@ namespace kernel
     // `hold` does or, for those, while this thread's next lookups leave it
     // remembered -- so use the pointer before looking up another handle.
     Object* LookupHandleFast(uint32_t handle, std::shared_ptr<Object>& hold);
-    template <typename T>
-    T* LookupHandleFastAs(uint32_t handle, std::shared_ptr<Object>& hold)
+    inline Event* LookupEventFast(uint32_t handle, std::shared_ptr<Object>& hold)
     {
-        return dynamic_cast<T*>(LookupHandleFast(handle, hold));
+        Object* object = LookupHandleFast(handle, hold);
+        return object ? object->AsEvent() : nullptr;
     }
 
     // The object whose dispatcher header is at `guestAddress`, taken up from

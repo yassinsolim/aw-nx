@@ -55,20 +55,22 @@ namespace vk::renderer::detail
         report::Variant(g_earlyZHeld ? "early-Z held" : "early-Z on");
     }
 
-    // MW2_LEAN_VS=1 (or outputs, window): the forms a draw's vertex shader
+    // MW2_LEAN_VS=1 (or live, outputs, window): the forms a draw's vertex shader
     // may be drawn in (renderer_state.h). The consumer's alone.
     uint32_t LeanForms()
     {
         if (g_lean != UINT32_MAX) return g_lean;
         const char* text = env::Text("MW2_LEAN_VS");
         g_lean = !text ? 0u
+               : std::strcmp(text, "live") == 0 ? uint32_t(kLeanOutputs | kLeanLive)
                : std::strcmp(text, "outputs") == 0 ? uint32_t(kLeanOutputs)
                : std::strcmp(text, "window") == 0 ? uint32_t(kLeanWindow)
                : diag::kOn && std::strcmp(text, "nothing") == 0 ? uint32_t(kLeanNothing)
-               : env::Flag("MW2_LEAN_VS") ? uint32_t(kLeanOutputs | kLeanWindow) : 0u;
+               : env::Flag("MW2_LEAN_VS") ? uint32_t(kLeanOutputs | kLeanLive | kLeanWindow) : 0u;
         if (g_lean)
             LOGI("renderer: MW2_LEAN_VS: a vertex shader is drawn in the form made for its draw:%s%s%s",
-                 (g_lean & kLeanOutputs) ? " the outputs its pixel shader reads and no others;" : "",
+                 (g_lean & kLeanLive) ? " the outputs its pixel shader can see and no others;"
+                     : (g_lean & kLeanOutputs) ? " the outputs its pixel shader reads and no others;" : "",
                  (g_lean & kLeanWindow) ? " no window transform where the viewport's is on;" : "",
                  (g_lean & kLeanNothing) ? " NOTHING drawn of the world (a diagnostic);" : "");
         return g_lean;
@@ -265,15 +267,20 @@ namespace vk::renderer::detail
                 // A draw in the frame's scene part reads the scene's part
                 // itself where its fetch names the copy the part was
                 // stretched into (renderer_postscene.cpp): another view, and
-                // so another entry.
+                // so another entry. Every draw does where the part is all
+                // there is (Resolved::hollow).
                 uint64_t key = ResolveKey(fetch.BaseAddress(), newest->depth) |
                                (uint64_t(ring->newest + 1) << 32) |
                                (uint64_t(volume ? 1 : 0) << 35);
-                const Resolved* const part = volume || newest->depth
-                    ? nullptr : PostSceneReads(fetch.BaseAddress(), ring->newest, *newest, key);
+                const Resolved* const part = volume ? nullptr
+                    : newest->hollow ? PostSceneOnly(fetch.BaseAddress(), ring->newest, *newest, key)
+                    : newest->depth ? nullptr : PostSceneReads(fetch.BaseAddress(), ring->newest, *newest, key);
                 const Resolved& read = part ? *part : *newest;
                 const bool linearise = !volume && !newest->depth && fetch.Linearises() && read.gammaView;
                 key |= uint64_t(linearise ? 1 : 0) << 34;
+                // An image that changes places with a surface's takes its
+                // number along (ExchangeImages), so its entry keeps its view.
+                key |= uint64_t(read.number) << 40;
                 ids[slot] = volume
                     ? vk::textures::Adopt(key, newest->volumeView, fetch, fetch.Width() * newest->scale,
                                           fetch.Height() * newest->scale, newest->volumeDepth)
@@ -298,6 +305,7 @@ namespace vk::renderer::detail
             if (g.drawRecord) NoteDrawTexture(slot, fetch, ids[slot], false);
         }
         const bool texels = vk::pipeline::PixelTexels();
+        const bool handles = vk::pipeline::HardwareHandles();
         uint32_t* texel = record + bindings::kRecordPixelTexels;
         for (uint32_t bits = pixel.textureMask; bits; bits &= bits - 1)
         {
@@ -309,7 +317,8 @@ namespace vk::renderer::detail
                 continue;
             }
             const float* perTexel = nullptr;
-            texel[0] = vk::textures::Handle(ids[slot], kind, &perTexel);
+            texel[0] = handles ? vk::textures::HardwareHandle(ids[slot], kind, &perTexel)
+                               : vk::textures::Handle(ids[slot], kind, &perTexel);
             // The fetch constant's LOD bias, ten bits of 32nds, and its
             // exponent adjust, six bits, both signed, as the title has them
             // whether or not it names a texture; in a scene surface drawn
@@ -317,8 +326,9 @@ namespace vk::renderer::detail
             // (MW2_SCENE_TEXTURE_LOD, g.sceneLodBias).
             const int32_t bias = (int32_t(r[gpu::kConstantBaseFetch + slot * 6 + 4] << 10) >> 22) + g.sceneLodBias;
             const int32_t exponent = int32_t(r[gpu::kConstantBaseFetch + slot * 6 + 3] << 13) >> 26;
-            texel[1] = std::bit_cast<uint32_t>(float(bias) * (1.0f / 32.0f)) |
-                       uint32_t(exponent + int32_t(bindings::kTexelExponentBias));
+            const uint32_t lod = std::bit_cast<uint32_t>(float(bias) * (1.0f / 32.0f));
+            texel[1] = handles ? uint32_t(exponent + 127) << 23 | lod >> bindings::kHandleScaleBits
+                               : lod | uint32_t(exponent + int32_t(bindings::kTexelExponentBias));
             // The size the title gave the texture: a resolve's copy is its
             // surface's scale times that each way.
             const float larger = (scaled[0] >> slot & 1) ? float(g.scale)
@@ -715,9 +725,13 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
             made = shader::form::kFormed | shader::form::kNothing | shader::form::kNoWindow;
         else
         {
+            // A pixel shader declares every register it reads, its own scratch
+            // among them; the vertex shader writes the ones it can see.
+            const uint32_t outputs = depthOnly ? 0u
+                : (lean & kLeanLive) ? pixel->translation.interpolatorsLive | shader::form::kDeclared
+                                     : pixel->translation.interpolatorMask;
             if (lean & kLeanOutputs)
-                made = shader::form::kFormed |
-                       (depthOnly ? 0u : pixel->translation.interpolatorMask) |
+                made = shader::form::kFormed | outputs |
                        (plain ? 0u : shader::form::kRecord) |
                        (topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ? shader::form::kPointSize : 0u);
             if ((lean & kLeanWindow) && transformed) made |= shader::form::kNoWindow;
@@ -969,7 +983,12 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
                          depthTarget->stretches;
     colourTarget->drawnWidth = depthTarget->drawnWidth = ofScene ? g.scene.drawnWidth : 0;
     colourTarget->drawnHeight = depthTarget->drawnHeight = ofScene ? g.scene.drawnHeight : 0;
-    if (colourTarget->view != g.currentColour || depthTarget->view != g.currentDepth)
+    // A surface whose image went to its last resolve's copy has its contents
+    // copied back for a draw that writes its colour, not for the title's draws
+    // without a colour mask at the head of a frame (ExchangeImages).
+    const bool writesColour = r[gpu::RB_COLOR_MASK] & 0xF;
+    if (colourTarget->view != g.currentColour || depthTarget->view != g.currentDepth ||
+        (writesColour && colourTarget->lent))
     {
         gpu::detail::SetCurrentDrawStage("Draw_BeginRendering");
         if (diag::kOn && TracePasses() && DiagnoseHere() && g.passFrames <= TracePasses())
@@ -990,7 +1009,7 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         // (below), since a pass loads and stores and writes nothing itself.
         if (!gpu::chip_cuts::Depth()) depthTarget->depthEmpty = false;
         depthTarget->depthOpened = true;
-        BeginRendering(*colourTarget, *depthTarget, passWidth, passHeight);
+        BeginRendering(*colourTarget, *depthTarget, passWidth, passHeight, writesColour);
     }
     else if (g.passUnsure) ResumeRendering();
     // The pass's size in the title's pixels, which its scissor and a draw
@@ -1231,7 +1250,7 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
         {
             PipelineKey formed = key;
             formed.forms = forms;
-            built = FormPipeline(formed, *formedVertex, *formedPixel);
+            built = FormPipeline(formed, *formedVertex, *formedPixel, call.indexCount);
             if (!built) forms = 0;
         }
         if (!built) built = EnsurePipeline(key, *vertex, *pixel, &newPipeline);
@@ -1474,9 +1493,16 @@ void vk::renderer::detail::DrawInSlot(const gpu::RegisterFile& r, const DrawCall
                 offset = asFloat(gpu::PA_SU_POLY_OFFSET_FRONT_OFFSET);
                 if (scale)
                 {
-                    // To the nearest order of magnitude, as Xenia does.
-                    const double order = std::pow(10.0, std::floor(std::log10(std::fabs(scale))));
-                    scale = float(std::round(scale / order) * order);
+                    // To the nearest order of magnitude, as Xenia does. A
+                    // title has a few scales and draws with each in a row.
+                    static float s_given = 0.0f, s_rounded = 0.0f;
+                    if (scale != s_given)
+                    {
+                        const double order = std::pow(10.0, std::floor(std::log10(std::fabs(scale))));
+                        s_given = scale;
+                        s_rounded = float(std::round(scale / order) * order);
+                    }
+                    scale = s_rounded;
                 }
             }
             if (mode.PolyOffsetBack() && !mode.CullBack() && !scale && !offset)

@@ -354,7 +354,7 @@ class BuildSkipTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.repo = FakeRepo(tmp.name)
         root = self.repo.path
-        for name in ("build.sh", "tune_ppc.sh", "check_timebase.sh"):
+        for name in ("build.sh", "tune_ppc.sh", "job_nap.sh", "check_timebase.sh"):
             shutil.copy(ROOT / "switch" / name, root / "switch" / name)
         for name, body in (("recomp.sh", RECOMP_STUB), ("build_ppc.sh", "#!/usr/bin/env bash\nexit 0\n"),
                            ("build_mesa.sh", "#!/usr/bin/env bash\nexit 0\n")):

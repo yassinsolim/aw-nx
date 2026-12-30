@@ -85,6 +85,150 @@ index 008e20db5cb..d48196d5350 100755
  if [ ! -x "$FALLBACK_LINKER" ]; then
      FALLBACK_LINKER="$(command -v cc || command -v gcc || true)"
  fi
+diff --git a/src/nouveau/compiler/nak/api.rs b/src/nouveau/compiler/nak/api.rs
+index 3bcd1ab2aa1..29a1cf7247a 100644
+--- a/src/nouveau/compiler/nak/api.rs
++++ b/src/nouveau/compiler/nak/api.rs
+@@ -187,7 +187,7 @@ fn nir_options(dev: &nv_device_info) -> nir_shader_compiler_options {
+         has_pack_half_2x16_rtz: true,
+         has_bfm: dev.sm >= 70,
+         discard_is_demote: true,
+-        has_load_global_bounded: dev.sm >= 73,
++        has_load_global_bounded: dev.sm >= 50,
+         vectorize_vec2_16bit: true,
+ 
+         max_unroll_iterations: 32,
+diff --git a/src/nouveau/compiler/nak/from_nir.rs b/src/nouveau/compiler/nak/from_nir.rs
+index 88518a558e0..81fc2babe32 100644
+--- a/src/nouveau/compiler/nak/from_nir.rs
++++ b/src/nouveau/compiler/nak/from_nir.rs
+@@ -552,6 +552,51 @@ impl<'a> ShaderFromNir<'a> {
+         self.saturated.contains(&(src.src.as_def() as *const _))
+     }
+ 
++    /// aw-nx: Maxwell's i2f reads an 8 or 16-bit integer out of a register by
++    /// itself.  Where the integer `alu` converts is such a part of a 32-bit
++    /// value, that value, the part's type and the byte it begins at.
++    fn int_field(
++        &mut self,
++        alu: &nir_alu_instr,
++        signed: bool,
++    ) -> Option<(Src, IntType, u8)> {
++        if self.sm.sm() < 50 || self.sm.sm() >= 70 {
++            return None;
++        }
++        let src = alu.get_src(0);
++        let field = src.src.as_def().parent_instr().as_alu()?;
++        if src.src.bit_size() != 32
++            || field.def.num_components != 1
++            || field.get_src(0).src.bit_size() != 32
++        {
++            return None;
++        }
++        let at = field.get_src(1).comp_as_uint(0);
++        let (pos, bits) = match field.op {
++            nir_op_ibitfield_extract if signed => {
++                (at?, field.get_src(2).comp_as_uint(0)?)
++            }
++            nir_op_ubitfield_extract if !signed => {
++                (at?, field.get_src(2).comp_as_uint(0)?)
++            }
++            nir_op_extract_i16 if signed => (at? * 16, 16),
++            nir_op_extract_u16 if !signed => (at? * 16, 16),
++            nir_op_extract_i8 if signed => (at? * 8, 8),
++            nir_op_extract_u8 if !signed => (at? * 8, 8),
++            _ => return None,
++        };
++        if !(bits == 8 || bits == 16) || pos % bits != 0 || pos + bits > 32 {
++            return None;
++        }
++        let whole = field.get_src(0);
++        let ssa = self.get_ssa(whole.src.as_def());
++        Some((
++            ssa[usize::from(whole.swizzle[0])].into(),
++            IntType::from_bits(bits as usize, signed),
++            (pos / 8) as u8,
++        ))
++    }
++
+     fn parse_alu(&mut self, b: &mut impl SSABuilder, alu: &nir_alu_instr) {
+         // Handle vectors and pack ops as a special case since they're the only
+         // ALU ops that can produce more than 16B. They are also the only ALU
+@@ -1441,12 +1486,17 @@ impl<'a> ShaderFromNir<'a> {
+                 let dst_bits = alu.def.bit_size();
+                 let dst_type = FloatType::from_bits(dst_bits.into());
+                 let dst = b.alloc_ssa_vec(RegFile::GPR, dst_bits.div_ceil(32));
++                let part = self.int_field(alu, true);
++                let (src, src_type, src_byte) = part.unwrap_or_else(|| {
++                    (srcs(0), IntType::from_bits(src_bits.into(), true), 0)
++                });
+                 b.push_op(OpI2F {
+                     dst: dst.clone().into(),
+-                    src: srcs(0),
++                    src,
+                     dst_type: dst_type,
+-                    src_type: IntType::from_bits(src_bits.into(), true),
++                    src_type,
+                     rnd_mode: self.float_ctl[dst_type].rnd_mode,
++                    src_byte,
+                 });
+                 dst
+             }
+@@ -1776,12 +1826,17 @@ impl<'a> ShaderFromNir<'a> {
+                 let dst_bits = alu.def.bit_size();
+                 let dst_type = FloatType::from_bits(dst_bits.into());
+                 let dst = b.alloc_ssa_vec(RegFile::GPR, dst_bits.div_ceil(32));
++                let part = self.int_field(alu, false);
++                let (src, src_type, src_byte) = part.unwrap_or_else(|| {
++                    (srcs(0), IntType::from_bits(src_bits.into(), false), 0)
++                });
+                 b.push_op(OpI2F {
+                     dst: dst.clone().into(),
+-                    src: srcs(0),
++                    src,
+                     dst_type: dst_type,
+-                    src_type: IntType::from_bits(src_bits.into(), false),
++                    src_type,
+                     rnd_mode: self.float_ctl[dst_type].rnd_mode,
++                    src_byte,
+                 });
+                 dst
+             }
+@@ -2444,6 +2499,7 @@ impl<'a> ShaderFromNir<'a> {
+                                     src_type,
+                                     dst_type,
+                                     rnd_mode,
++                                    src_byte: 0,
+                                 });
+                             }
+                             ALUType::FLOAT => {
+diff --git a/src/nouveau/compiler/nak/ir.rs b/src/nouveau/compiler/nak/ir.rs
+index fcace318d0b..10a083f52d6 100644
+--- a/src/nouveau/compiler/nak/ir.rs
++++ b/src/nouveau/compiler/nak/ir.rs
+@@ -4824,6 +4824,9 @@ pub struct OpI2F {
+     pub dst_type: FloatType,
+     pub src_type: IntType,
+     pub rnd_mode: FRndMode,
++
++    /// aw-nx: the byte of the source an 8 or 16-bit integer begins at (SM50)
++    pub src_byte: u8,
+ }
+ 
+ impl SrcsAsSlice for OpI2F {
+@@ -4869,7 +4872,11 @@ impl DisplayOp for OpI2F {
+             f,
+             "i2f{}{}{} {}",
+             self.dst_type, self.src_type, self.rnd_mode, self.src,
+-        )
++        )?;
++        if self.src_byte != 0 {
++            write!(f, ".b{}", self.src_byte)?;
++        }
++        Ok(())
+     }
+ }
+ impl_display_for_op!(OpI2F);
 diff --git a/src/nouveau/compiler/nak/opt_instr_sched_common.rs b/src/nouveau/compiler/nak/opt_instr_sched_common.rs
 index 2d8be486f6d..8cbce266400 100644
 --- a/src/nouveau/compiler/nak/opt_instr_sched_common.rs
@@ -121,7 +265,7 @@ index 2d8be486f6d..8cbce266400 100644
          // Control-flow ops
          Op::WarpSync(_) => 16,
 diff --git a/src/nouveau/compiler/nak/sm50.rs b/src/nouveau/compiler/nak/sm50.rs
-index 294d71f5ca9..4a598ac939f 100644
+index 294d71f5ca9..0bde657b70b 100644
 --- a/src/nouveau/compiler/nak/sm50.rs
 +++ b/src/nouveau/compiler/nak/sm50.rs
 @@ -486,9 +486,12 @@ impl SM50Op for OpFAdd {
@@ -139,8 +283,18 @@ index 294d71f5ca9..4a598ac939f 100644
              b.copy_alu_src(src1, GPR, SrcType::F32);
          }
      }
+@@ -1880,7 +1883,8 @@ impl SM50Op for OpI2F {
+         e.set_bit(13, self.src_type.is_signed());
+ 
+         e.set_rnd_mode(39..41, self.rnd_mode);
+-        e.set_field(41..43, 0_u8); // TODO: subop
++        assert!(self.src_byte + self.src_type.bits() as u8 / 8 <= 4 || self.src_byte == 0);
++        e.set_field(41..43, self.src_byte);
+         e.set_bit(49, false); // iabs
+     }
+ }
 diff --git a/src/nouveau/compiler/nak_nir.c b/src/nouveau/compiler/nak_nir.c
-index beb01b1d9db..198af4072cd 100644
+index beb01b1d9db..a9eee450ca9 100644
 --- a/src/nouveau/compiler/nak_nir.c
 +++ b/src/nouveau/compiler/nak_nir.c
 @@ -203,8 +203,19 @@ nak_optimize_nir(nir_shader *nir, const struct nak_compiler *nak)
@@ -164,6 +318,177 @@ index beb01b1d9db..198af4072cd 100644
           .discard_ok = true,
        };
        LOOP_OPT_NOT_IDEMPOTENT(nir, nir_opt_peephole_select,
+@@ -1206,6 +1217,142 @@ split_conversions_cb(const nir_instr *instr, void *data)
+    return 32;
+ }
+ 
++/* aw-nx: Maxwell to Turing have no load that takes its bounds check as a
++ * predicate.  nir_lower_explicit_io() wraps every load of a bounded buffer in
++ * a branch of its own there, with a 64-bit address of its own: the five words
++ * of one vertex were five loads that each waited for the one before, and some
++ * forty instructions.
++ *
++ * Robust buffer access lets a read past the end return anything the buffer
++ * holds.  So loads that differ by a constant share one address, clamped so
++ * that the furthest of them ends inside the buffer, and none branches.
++ *
++ * A buffer too small for the group is read from its start: such a read can
++ * pass the buffer's end by less than the group's length, never by an amount
++ * the shader computes.
++ */
++struct nak_bounded_group {
++   nir_def *base, *offset, *size;
++   uint32_t end;
++   unsigned align;
++   nir_def *addr;
++};
++
++static nir_def *
++nak_split_bounded_offset(nir_intrinsic_instr *intr, uint32_t *imm)
++{
++   nir_def *offset = intr->src[1].ssa;
++   *imm = 0;
++
++   nir_scalar s = nir_scalar_chase_movs(nir_get_scalar(offset, 0));
++   if (nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_iadd) {
++      for (unsigned i = 0; i < 2; i++) {
++         nir_scalar c = nir_scalar_chase_alu_src(s, i);
++         nir_scalar x = nir_scalar_chase_alu_src(s, 1 - i);
++         if (nir_scalar_is_const(c) && nir_scalar_as_uint(c) < 0x10000 &&
++             x.def->num_components == 1) {
++            *imm = nir_scalar_as_uint(c);
++            return x.def;
++         }
++      }
++   }
++   return offset;
++}
++
++static struct nak_bounded_group *
++nak_find_bounded_group(struct util_dynarray *groups,
++                       nir_intrinsic_instr *intr, nir_def *offset)
++{
++   util_dynarray_foreach(groups, struct nak_bounded_group, g) {
++      if (g->base == intr->src[0].ssa && g->offset == offset &&
++          g->size == intr->src[2].ssa)
++         return g;
++   }
++   return NULL;
++}
++
++static bool
++nak_nir_lower_bounded_loads(nir_shader *nir)
++{
++   bool progress = false;
++
++   nir_foreach_function_impl(impl, nir) {
++      bool this_progress = false;
++      nir_builder b = nir_builder_create(impl);
++      nir_foreach_block(block, impl) {
++         struct util_dynarray groups;
++         util_dynarray_init(&groups, NULL);
++
++         for (unsigned pass = 0; pass < 2; pass++) {
++            nir_foreach_instr_safe(instr, block) {
++               if (instr->type != nir_instr_type_intrinsic)
++                  continue;
++
++               nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++               if (intr->intrinsic != nir_intrinsic_load_global_bounded &&
++                   intr->intrinsic != nir_intrinsic_load_global_constant_bounded)
++                  continue;
++
++               const unsigned bytes =
++                  intr->def.num_components * intr->def.bit_size / 8;
++               const unsigned align = MAX2(nir_intrinsic_align(intr), 1);
++               uint32_t imm;
++               nir_def *offset = nak_split_bounded_offset(intr, &imm);
++               struct nak_bounded_group *g =
++                  nak_find_bounded_group(&groups, intr, offset);
++
++               if (pass == 0) {
++                  if (g == NULL) {
++                     struct nak_bounded_group new_group = {
++                        .base = intr->src[0].ssa,
++                        .offset = offset,
++                        .size = intr->src[2].ssa,
++                     };
++                     util_dynarray_append(&groups, new_group);
++                     g = nak_find_bounded_group(&groups, intr, offset);
++                  }
++                  g->end = MAX2(g->end, imm + bytes);
++                  g->align = MAX2(g->align, align);
++                  continue;
++               }
++
++               b.cursor = nir_before_instr(instr);
++               if (g->addr == NULL) {
++                  /* usub_sat(size, end) with a minimum: a compare and a select
++                   * fewer. */
++                  nir_def *last =
++                     nir_iadd_imm(&b, nir_umax_imm(&b, g->size, g->end),
++                                  -(int64_t)g->end);
++                  last = nir_iand_imm(&b, last, ~(uint64_t)(g->align - 1));
++                  nir_def *clamped = nir_umin(&b, g->offset, last);
++                  g->addr = nir_iadd(&b, g->base, nir_u2u64(&b, clamped));
++               }
++
++               nir_def *uaddr = nir_imm_zero(&b, 1, 64);
++               nir_def *res =
++                  nir_load_global_nv(&b, intr->def.num_components,
++                                     intr->def.bit_size, g->addr, uaddr,
++                                     nir_imm_true(&b));
++               nir_intrinsic_instr *load = nir_def_as_intrinsic(res);
++               enum gl_access_qualifier access = nir_intrinsic_access(intr);
++               if (intr->intrinsic == nir_intrinsic_load_global_constant_bounded)
++                  access |= ACCESS_CAN_REORDER;
++               nir_intrinsic_set_access(load, access);
++               nir_intrinsic_set_align_mul(load, nir_intrinsic_align_mul(intr));
++               nir_intrinsic_set_align_offset(load, nir_intrinsic_align_offset(intr));
++               nir_intrinsic_set_base(load, imm);
++               nir_def_replace(&intr->def, res);
++               this_progress = true;
++            }
++         }
++         util_dynarray_fini(&groups);
++      }
++      progress |= nir_progress(this_progress, impl, nir_metadata_control_flow);
++   }
++
++   return progress;
++}
++
+ static bool
+ nak_nir_lower_load_store(nir_shader *nir, const struct nak_compiler *nak)
+ {
+@@ -1858,6 +2005,9 @@ nak_postprocess_nir(nir_shader *nir,
+       UNREACHABLE("Unsupported shader stage");
+    }
+ 
++   if (nak->sm < 73)
++      OPT(nir, nak_nir_lower_bounded_loads);
++
+    if (OPT(nir, nak_nir_lower_load_store, nak))
+       OPT(nir, nir_opt_constant_folding);
+ 
+diff --git a/src/nouveau/compiler/nak_nir_algebraic.py b/src/nouveau/compiler/nak_nir_algebraic.py
+index f3f84ef0b47..d48fec0aeea 100644
+--- a/src/nouveau/compiler/nak_nir_algebraic.py
++++ b/src/nouveau/compiler/nak_nir_algebraic.py
+@@ -34,6 +34,13 @@ volta = 'nak->sm >= 70 && nak->sm < 73'
+ fp16_round_is_rtz = 'nir_is_rounding_mode_rtz(info->float_controls_execution_mode, 16)'
+ 
+ algebraic_lowering = [
++    # aw-nx: Maxwell has no fast 32-bit multiply (IMUL is several times an
++    # add), and the stride of a vertex is nearly always a sum of two powers
++    (('imul@32', a, '#b(is_bitcount2)'),
++        ('iadd', ('ishl', a, ('ufind_msb', b)), ('ishl', a, ('find_lsb', b))),
++        'nak->sm < 70'),
++    (('ishl', a, 0), a),
++
+     # Volta doesn't have `IMNMX`
+     (('imin', 'a', 'b'), ('bcsel', ('ilt', a, b), a, b), volta),
+     (('imax', 'a', 'b'), ('bcsel', ('ilt', a, b), b, a), volta),
 diff --git a/src/nouveau/horizon/nouveau_horizon.h b/src/nouveau/horizon/nouveau_horizon.h
 index 6d999545e82..2f91aacf954 100644
 --- a/src/nouveau/horizon/nouveau_horizon.h
@@ -3140,6 +3465,25 @@ index 69d016503fa..30fd88befcd 100644
           VkResult result = nvk_image_plane_alloc_va(dev, image, plane);
           if (result != VK_SUCCESS)
              return result;
+diff --git a/src/nouveau/vulkan/nvk_instance.c b/src/nouveau/vulkan/nvk_instance.c
+index 80ed42ba4f0..6dfd959ea78 100644
+--- a/src/nouveau/vulkan/nvk_instance.c
++++ b/src/nouveau/vulkan/nvk_instance.c
+@@ -230,10 +230,13 @@ nvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+    /* Without dl_iterate_phdr, derive the build ID from the package
+     * version. Incremental rebuilds with the same version retain the cache
+     * UUID.
++    *
++    * aw-nx: the number goes up with every change of this patch to the code
++    * the compiler makes, or a console goes on running what it cached.
+     */
+    STATIC_ASSERT(sizeof(instance->driver_build_sha) == BLAKE3_KEY_LEN);
+    memset(instance->driver_build_sha, 0, BLAKE3_KEY_LEN);
+-   const char fallback_id[] = "nvk-" PACKAGE_VERSION;
++   const char fallback_id[] = "nvk-2-" PACKAGE_VERSION;
+    memcpy(instance->driver_build_sha, fallback_id,
+           MIN2(sizeof(fallback_id) - 1, (size_t)BLAKE3_KEY_LEN));
+ #endif
 diff --git a/src/nouveau/vulkan/nvk_mem_arena.c b/src/nouveau/vulkan/nvk_mem_arena.c
 index 618dd933138..5d00a297ac3 100644
 --- a/src/nouveau/vulkan/nvk_mem_arena.c
@@ -3233,10 +3577,53 @@ index fb6db807ec5..73ae032cfaa 100644
     result = nvkmd_dev_alloc_mapped_mem(dev->nvkmd, &dev->vk.base,
                                         NVK_MEM_STREAM_MAX_ALLOC_SIZE, 0,
 diff --git a/src/nouveau/vulkan/nvk_nir_lower_descriptors.c b/src/nouveau/vulkan/nvk_nir_lower_descriptors.c
-index 936140270ca..fb7df9521df 100644
+index 936140270ca..5dc2498a804 100644
 --- a/src/nouveau/vulkan/nvk_nir_lower_descriptors.c
 +++ b/src/nouveau/vulkan/nvk_nir_lower_descriptors.c
-@@ -460,11 +460,29 @@ build_cbuf_map(nir_shader *nir, struct lower_descriptors_ctx *ctx)
+@@ -172,10 +172,42 @@ record_vulkan_resource_cbuf_use(nir_intrinsic_instr *intrin,
+                               &intrin->src[0], ctx);
+ }
+ 
++/* aw-nx: a set no pipeline layout has (NVK_MAX_SETS - 1).  A shader that
++ * declares its sampled images and samplers there indexes both arrays with what
++ * vkGetImageViewHandleNVX() returned for an image view and a sampler, and that
++ * index is the handle the texture instruction takes: no descriptor is loaded
++ * and none has to exist.  The handle has to be the same across a subgroup, as
++ * any index without NonUniform.
++ */
++#define NVK_RAW_HANDLE_SET (NVK_MAX_SETS - 1)
++
++/* The runtime links this file and reads the set's number from it, so that one
++ * built with another Mesa finds nothing and keeps to its descriptors.
++ */
++extern const uint32_t nvk_raw_handle_set;
++const uint32_t nvk_raw_handle_set = NVK_RAW_HANDLE_SET;
++
++static nir_def *
++raw_texture_handle(nir_deref_instr *deref)
++{
++   if (deref->deref_type != nir_deref_type_array)
++      return NULL;
++
++   nir_deref_instr *parent = nir_deref_instr_parent(deref);
++   if (parent->deref_type != nir_deref_type_var ||
++       parent->var->data.descriptor_set != NVK_RAW_HANDLE_SET)
++      return NULL;
++
++   return deref->arr.index.ssa;
++}
++
+ static void
+ record_deref_descriptor_cbuf_use(nir_deref_instr *deref,
+                                  struct lower_descriptors_ctx *ctx)
+ {
++   if (raw_texture_handle(deref) != NULL)
++      return;
++
+    nir_src *index_src = NULL;
+    if (deref->deref_type == nir_deref_type_array) {
+       index_src = &deref->arr.index;
+@@ -460,11 +492,29 @@ build_cbuf_map(nir_shader *nir, struct lower_descriptors_ctx *ctx)
           continue;
  
        /* Prior to Turing, indirect cbufs require splitting the pushbuf and
@@ -3269,6 +3656,21 @@ index 936140270ca..fb7df9521df 100644
           continue;
  
        ctx->cbuf_map->cbufs[ctx->cbuf_map->cbuf_count++] = cbufs[i].key;
+@@ -1271,6 +1321,14 @@ lower_tex(nir_builder *b, nir_tex_instr *tex,
+    const uint32_t plane =
+       plane_ssa ? nir_src_as_uint(nir_src_for_ssa(plane_ssa)) : 0;
+ 
++   nir_def *raw_handle = raw_texture_handle(texture);
++   if (raw_handle != NULL) {
++      b->cursor = nir_before_instr(&tex->instr);
++      nir_tex_instr_add_src(tex, nir_tex_src_texture_handle,
++                            nir_u2u32(b, raw_handle));
++      return true;
++   }
++
+    if (is_edb_buffer_view(texture, ctx)) {
+       assert(plane == 0);
+       lower_edb_buffer_tex_instr(b, tex, texture, ctx);
 diff --git a/src/nouveau/vulkan/nvk_query_pool.c b/src/nouveau/vulkan/nvk_query_pool.c
 index af6f89fd872..ceda24fee6d 100644
 --- a/src/nouveau/vulkan/nvk_query_pool.c

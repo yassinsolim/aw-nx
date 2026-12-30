@@ -621,7 +621,12 @@ A resolve does not end the submission unless the slot's arena share is half used
   `DC_LUT_WRITE_EN_MASK`. Each entry is 10 bits per channel, blue lowest. Only
   a whole sweep is a curve, so the table is published under a lock at entry 255,
   and frames are shown untouched until then. `display_table.cpp` applies it as
-  a compute pass on the present image.
+  a compute pass on the present image. Where a frame goes straight to the
+  window (`MW2_CHIP_CUTS=straight`, the Switch), `window_table.cpp` draws it
+  there through the table instead; the title's table is a smooth curve, so a
+  polynomial of the square root is worked out a pixel in place of three
+  lookups (`colour_curve.h`: under half an 8-bit step off, so at most one step
+  beside the lookup), and a table that is no such curve is still looked up.
 - **Whose table it is.** D3D9 writes the table at a present, from the ramp
   the title last gave `SetGammaRamp` (the title's Brightness setting) or,
   for a frame whose block from `VdGetSystemCommandBuffer` is not zero at

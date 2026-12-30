@@ -51,6 +51,9 @@ namespace shader
 
         // What the pipeline has to bind for this shader to run.
         uint32_t interpolatorMask = 0;      // interpolators read or written
+        // Of a pixel program's, those it can still see: a register read only
+        // after the program wrote it is no input (interpolator_live.h).
+        uint32_t interpolatorsLive = 0;
         uint32_t textureMask = 0;           // texture fetch constants sampled
         // What each sampled slot is declared as: 0 a 2D image, 1 a cube map,
         // 2 a 3D image. A view of another kind is invalid there.
@@ -177,8 +180,15 @@ namespace shader
     // is for: a lit surface's pixel shader in Team Player ran 26 to 44 such
     // fetches for seven to thirteen textures. It applies to both stages:
     // a vertex shader that samples finds its own slots' words elsewhere in
-    // the record (bindings::kRecordTexelVertexTextures).
-    enum class PixelArena { Storage, Texels };
+    // the record (bindings::kRecordTexelVertexTextures). Handles: the
+    // same texels, whose word for a slot is the one the hardware's texture
+    // instruction takes (bindings::kHandleSet), so sampling loads no
+    // descriptor either. Only for Mesa's NVK with this repository's patch,
+    // and only where the waterfall keeps one record to a subgroup: on the
+    // Switch each texture cost a pixel two descriptor loads and the
+    // arithmetic of two indices, 80 of a surface's 510 instructions. A vertex
+    // shader keeps to its descriptors.
+    enum class PixelArena { Storage, Texels, Handles };
 
     // Where a vertex shader loads its float constants from. Arena: the frame
     // arena, as a vec4 of the storage buffer or a texel (VertexArena), at the
@@ -207,6 +217,11 @@ namespace shader
         // A diagnostic: the position is a point outside the view and nothing
         // else is written, so the program is no work at all.
         constexpr uint32_t kNothing = 1u << 19;
+        // Every interpolator is declared and the form's alone are written: for
+        // a pixel module that declares inputs its program never sees, each of
+        // which wants an output it matches. One nothing is stored to costs the
+        // chip nothing.
+        constexpr uint32_t kDeclared = 1u << 21;
         // In every form that is one.
         constexpr uint32_t kFormed = 1u << 31;
     }

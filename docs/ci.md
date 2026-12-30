@@ -11,8 +11,13 @@ their own private copy of [aw-nx-builder](https://github.com/yassinsolim/aw-nx-b
 | `release.yml` | a `v*.*.*` tag | checks the tag against `switch/VERSION`, builds the launcher and makes a **draft** release with it as `aw-nx.nro` and that version's section of `CHANGELOG.md` as the notes. Nothing is public, and the Discord announcement (`announce-release.yml`, which a published release triggers) is not sent, until the draft is published by hand: `gh release edit <tag> --draft=false --latest` |
 
 The NVK SDK (`aw-nx-nvk-sdk-<mesa>.tar.xz`, Mesa NVK built for Horizon by
-`switch/build_mesa.sh`) is a prerelease of its own, `nvk-sdk-<mesa>`, made by
-hand; `switch/setup.sh` downloads it by that name and checks its SHA-256.
+`switch/build_mesa.sh`) is a prerelease of its own, `nvk-sdk-<mesa>` (`-2` and
+so on after it for a newer patch on the same Mesa commit), made by hand;
+`switch/setup.sh` downloads it by that name and checks its SHA-256. A
+change to `switch/patches/mesa-mw2nx.patch` reaches a player's build only once
+an SDK made with it is published and `setup.sh` names it; until then
+`--build-mesa` has it, and the runtime asks the driver it is linked with
+(`vk::pipeline::DriverTakesHandles`) and does without.
 
 Run the host checks locally with:
 

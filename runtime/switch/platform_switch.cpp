@@ -32,25 +32,26 @@ namespace
         return id;
     }
 
-    // An application has cores 0 to 2; the fourth is the system's, and a
-    // process whose NPDM allows it (an hbl.nsp patched for it, as mw2nx's
-    // forwarder is) may use it as well. MW2_CORE3=0 keeps to the three.
+    // An application has cores 0 to 2; the fourth is the system's, and the
+    // game keeps off it. MW2_CORE3=1 takes it as well where the process's
+    // NPDM allows it (an hbl.nsp patched for it, as mw2nx's forwarder is).
     u32 AllCores()
     {
         static const u32 mask = [] {
             u64 process = 0;
             if (R_FAILED(svcGetInfo(&process, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) || !(process & 0b111))
                 process = 0b111;
+            const char* asked = std::getenv("MW2_CORE3");
 #ifdef MW2_SWITCH2
             // The Switch 2 gives an application more cores: every one its mask has.
             u32 cores = u32(process & 0xFF);
-#else
-            u32 cores = u32(process & 0b1111);
-#endif
-            const char* asked = std::getenv("MW2_CORE3");
             if (asked && asked[0] == '0') cores &= 0b111;
+#else
+            u32 cores = u32(process & 0b111);
+            if (asked && asked[0] == '1') cores |= u32(process & 0b1000);
+#endif
             LOGI("switch: the process may run on cores 0x%X; its threads use 0x%X%s", u32(process), cores,
-                 cores & 0b1000 ? "" : (process & 0b1000) ? " (MW2_CORE3=0)" : " (hbl.nsp keeps core 3 out)");
+                 cores & 0b1000 ? "" : (process & 0b1000) ? " (MW2_CORE3=1 adds core 3)" : " (hbl.nsp keeps core 3 out)");
             return cores;
         }();
         return mask;

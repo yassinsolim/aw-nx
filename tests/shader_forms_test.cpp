@@ -8,6 +8,8 @@
 //   outputs a form's module declares the interpolators its form names and no
 //           others, the record's place and a point size only where the form
 //           has them, and the position always
+//   declared  the form that declares them all has all sixteen in its
+//           interface and is otherwise its form without
 //   stores  it stores to nothing it does not declare, and is the shorter
 //           module
 //   window  the form without the window transform is shorter again, by the
@@ -45,7 +47,7 @@ namespace
         std::set<uint32_t> outputLocations, inputLocations;   // of the variables with a location
         bool position = false, pointSize = false;
         bool storesOnlyDeclared = true;
-        size_t words = 0;
+        size_t words = 0, stores = 0;
     };
 
     Shape ShapeOf(const std::vector<uint32_t>& spirv)
@@ -70,7 +72,11 @@ namespace
                     else if (op == kOpDecorate && w[2] == kLocation) locationOf[w[1]] = w[3];
                     else if (op == kOpDecorate && w[2] == kBuiltIn) builtInOf[w[1]] = w[3];
                 }
-                else if (op == kOpStore && !known.count(w[1])) shape.storesOnlyDeclared = false;
+                else if (op == kOpStore)
+                {
+                    shape.stores++;
+                    if (!known.count(w[1])) shape.storesOnlyDeclared = false;
+                }
                 at += count;
             }
         for (const auto& [id, storage] : classOf)
@@ -111,6 +117,8 @@ namespace
           shader::PixelArena::Storage, shader::VertexConstants::Arena },
         { "texels", shader::PixelConstants::Uniform, shader::VertexOrder::Host, shader::VertexArena::Texels,
           shader::PixelArena::Texels, shader::VertexConstants::Uniform },
+        { "handles", shader::PixelConstants::Uniform, shader::VertexOrder::Host, shader::VertexArena::Texels,
+          shader::PixelArena::Handles, shader::VertexConstants::Uniform },
     };
 
     shader::Translation Make(shader::Type type, const Program& program, const Way& way, uint32_t made)
@@ -195,6 +203,18 @@ int main()
                     Check(shape.words < wholeShape.words, name, "stores: a form's module is not the shorter");
                     Check(Make(shader::Type::Vertex, program, way, made).spirv == lean.spirv, name,
                           "same: one form made twice is two modules");
+
+                    const shader::Translation all = Make(shader::Type::Vertex, program, way,
+                                                         made | shader::form::kDeclared);
+                    Check(all.ok, name, "declared: the form that declares every output was not made");
+                    if (!all.ok) continue;
+                    const Shape allShape = ShapeOf(all.spirv);
+                    std::set<uint32_t> every;
+                    for (uint32_t i = 0; i < 16; i++) every.insert(i);
+                    if (parts & shader::form::kRecord) every.insert(kRecordLocation);
+                    Check(allShape.outputLocations == every, name, "declared: not every output is declared");
+                    Check(all.interpolatorMask == mask, name, "declared: it writes others than its form names");
+                    Check(allShape.stores == shape.stores, name, "declared: it stores more than its form does");
 
                     const shader::Translation still = Make(shader::Type::Vertex, program, way,
                                                            made | shader::form::kNoWindow);

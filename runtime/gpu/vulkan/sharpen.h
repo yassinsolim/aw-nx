@@ -23,6 +23,8 @@ namespace vk::sharpen
     // The sharpening in percent of the filter's most, 0 for none: in place
     // of MW2_SHARPEN's, from any thread, and the next frame shown has it.
     void Set(uint32_t percent);
+    // Whether a frame shown now would be sharpened or smoothed (MW2_FXAA).
+    bool Asked();
 
     struct Draw
     {

@@ -15,9 +15,21 @@
 #                           one switch/setup.sh downloads; step 2 is then skipped
 #   AW_NX_SP_UNMARKED=1     guest stack stores leave no dirty mark (runtime/mmio_hook.h;
 #                           default 0)
+#   DIRECT=1 LOCAL=1 VECTORS=1 SINGLES=1 LTO=1 PGO=generate|use FP_EXACT=0 FP_AS_WRITTEN=1
+#                           how the recompiled code is built (switch/build_ppc.sh). A
+#                           program built with any of them is in a folder of its own,
+#                           out/switch-<title>-direct-lto and the like, so that
+#                           out/switch-<title> is always the plain one.
+#   PRINT=folder            only says which folder this build's program is made in
+#                           (switch/setup.sh asks)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TITLE="${TITLE:-aw}"
+if [ "${PRINT:-}" = folder ]; then
+    PPC_BUILD="$(TITLE="$TITLE" PRINT=folder bash "$ROOT/switch/build_ppc.sh")"
+    echo "$ROOT/out/switch-$TITLE${PPC_BUILD#"$ROOT/out/switch-ppc-$TITLE"}"
+    exit 0
+fi
 JOBS="${JOBS:-2}"
 MESA_DIR="${MESA_DIR:-/root/nx/mesa}"
 NVK_SDK="${NVK_SDK:-$MESA_DIR/mesa-unified-install/opt/devkitpro/portlibs/switch}"
@@ -49,21 +61,39 @@ if [ ! -f "$NVK_SDK/lib/libvulkan.a" ] || { [ "$FORCE" = 1 ] && [ -d "$MESA_DIR/
     MESA_DIR="$MESA_DIR" JOBS="$JOBS" bash "$ROOT/switch/build_mesa.sh"
     NVK_SDK="$MESA_DIR/mesa-unified-install/opt/devkitpro/portlibs/switch"
 fi
-# Compile-time hints for the script VM (the tree made before this step existed gets them too).
+# Compile-time hints for the script VM and the job worker's nap (the tree made before these steps existed gets them too).
 bash "$ROOT/switch/tune_ppc.sh" "$PPC_DIR"
+bash "$ROOT/switch/job_nap.sh" "$PPC_DIR"
 TITLE="$TITLE" JOBS="$JOBS" bash "$ROOT/switch/build_ppc.sh"
+PPC_BUILD="$(TITLE="$TITLE" PRINT=folder bash "$ROOT/switch/build_ppc.sh")"
 
-BUILD="$ROOT/out/switch-$TITLE"
+BUILD="$ROOT/out/switch-$TITLE${PPC_BUILD#"$ROOT/out/switch-ppc-$TITLE"}"
 SP_UNMARKED="${AW_NX_SP_UNMARKED:-0}"
 if [ ! -f "$BUILD/build.ninja" ]; then
     cmake -S "$ROOT/switch" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" -DAW_NX_TITLE="$TITLE" \
-        -DAW_NX_MESA_SDK="$NVK_SDK" -DAW_NX_MESA_SOURCE="$MESA_DIR" -DAW_NX_SP_UNMARKED="$SP_UNMARKED"
+        -DAW_NX_MESA_SDK="$NVK_SDK" -DAW_NX_MESA_SOURCE="$MESA_DIR" -DAW_NX_SP_UNMARKED="$SP_UNMARKED" \
+        -DAW_NX_PPC_LIBRARY="$PPC_BUILD/libppc_$TITLE.a"
 else
     # The recompiled code was just built with this value: the runtime's takes it too.
-    cmake -S "$ROOT/switch" -B "$BUILD" -DAW_NX_SP_UNMARKED="$SP_UNMARKED"
+    # And the driver is this call's, not the one the folder was made with.
+    cmake -S "$ROOT/switch" -B "$BUILD" -DAW_NX_SP_UNMARKED="$SP_UNMARKED" -DAW_NX_MESA_SDK="$NVK_SDK"
 fi
-ninja -C "$BUILD" -j "$JOBS"
+# With direct calls, a hook of a function the library calls directly is a second
+# definition of it and does not link: say which hook, in plainer words than the
+# linker's. And a build that did link is checked whenever the library is an
+# optimised one: every function the runtime defines is a weak symbol of it, and
+# none of its calls goes past a weak name (tools/direct_calls.py).
+hooks_reached() {
+    [ "${DIRECT:-0}" != 1 ] && [ "${LTO:-0}" != 1 ] && return 0
+    python3 "$ROOT/tools/direct_calls.py" \
+        --library "$PPC_BUILD/libppc_$TITLE.a" --objects "$BUILD" --nm aarch64-none-elf-nm
+}
+if ! ninja -C "$BUILD" -j "$JOBS"; then
+    hooks_reached || true
+    exit 1
+fi
+hooks_reached
 # A current stamp is what keeps a trapping program from being relinked at all;
 # this is the backstop for one that got linked anyway (switch/check_timebase.sh).
 if ! bash "$ROOT/switch/check_timebase.sh" "$BUILD/$TITLE.elf"; then

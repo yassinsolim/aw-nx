@@ -80,6 +80,7 @@ void vk::textures::BeginUploads(uint32_t) {}
 #include <deque>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -179,6 +180,7 @@ namespace
         // of its own is sampled with, and its place in the bindless set.
         VkSampler sampler = VK_NULL_HANDLE;
         uint32_t samplerSlot = 0;
+        uint32_t hardware = 0;      // the written view's place in the driver's table (HardwareHandle)
         // The view the bindless set holds at this id; null when it holds none
         // that is still good.
         VkImageView written = VK_NULL_HANDLE;
@@ -405,21 +407,27 @@ namespace
         // In front of byFetch, which was 3.6% of the ring consumer on its own:
         // a segment asks for the same few hundred constants over and over, so
         // most lookups are answered here by one multiply and a compare of the
-        // six dwords. An entry is good while `fetchGeneration` is the one it
-        // was written under; that moves whenever byFetch loses an entry
-        // (Release, Shutdown), the only way a key's id there ever changes.
+        // six dwords. An entry goes when byFetch loses its key (Unname,
+        // Shutdown), the only way a key's id there ever changes. All of them
+        // went with any one, and there were a quarter as many places: with
+        // textures streamed in all the time and near a thousand constants to
+        // a frame, 1.4% of the consumer still went on byFetch.
         struct RecentFetch
         {
             std::array<uint32_t, 6> key{};
-            uint64_t id = 0, generation = 0;
+            uint64_t id = 0;
+            bool held = false;
         };
-        static constexpr size_t kRecentFetches = 1024;
+        static constexpr size_t kRecentFetches = 4096;
         RecentFetch recentFetches[kRecentFetches];
-        uint64_t fetchGeneration = 1;
         std::vector<uint64_t> freeIds;                // slots of g.images to use again
         // A sampler and its slot in the bindless set.
         struct Sampler { VkSampler sampler = VK_NULL_HANDLE; uint32_t slot = 0; };
         std::vector<Sampler> samplerList;             // an id's sampler, by its index less one
+        // A slot's sampler, and its place in the driver's table as a handle
+        // holds it once a draw has asked (HardwareHandle).
+        struct SlotSampler { VkSampler sampler; std::optional<uint32_t> hardware; };
+        std::vector<SlotSampler> slotSamplers;
         std::map<uint64_t, uint32_t> samplerIndex;    // sampler key -> that index
         std::map<uint64_t, uint64_t> adopted;         // caller's key -> id
         std::map<uint64_t, Sampler> samplers;
@@ -1173,6 +1181,7 @@ namespace
     {
         WriteView(element, image.view);
         image.written = image.view;
+        if (vk::pipeline::HardwareHandles()) image.hardware = vk::pipeline::TextureHandle(image.view, nullptr);
     }
 
     // One sampler per distinct state, keyed on the fetch constant's own bits
@@ -1234,6 +1243,7 @@ namespace
         write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
         write.pImageInfo = &image;
         vkUpdateDescriptorSets(g.device, 1, &write, 0, nullptr);
+        g.slotSamplers.push_back({ sampler, std::nullopt });
         return g.samplers[key] = { sampler, slot };
     }
 
@@ -1745,7 +1755,7 @@ void vk::textures::Shutdown()
     g.images.clear();
     g.freeIds.clear();
     g.byFetch.clear();
-    g.fetchGeneration++;
+    for (State::RecentFetch& recent : g.recentFetches) recent = {};
     g.byContent.clear();
     g.samplerList.clear();
     g.samplerIndex.clear();
@@ -1754,6 +1764,7 @@ void vk::textures::Shutdown()
     DestroyImage(g.fallback3D);
     for (auto& [key, sampler] : g.samplers) vkDestroySampler(g.device, sampler.sampler, nullptr);
     g.samplers.clear();
+    g.slotSamplers.clear();
     if (g.bindlessPool) vkDestroyDescriptorPool(g.device, g.bindlessPool, nullptr);
     g.bindlessPool = VK_NULL_HANDLE;
     g.bindless = VK_NULL_HANDLE;
@@ -1992,16 +2003,31 @@ namespace
         if (!image.emptySince) image.emptySince = g.frame ? g.frame : 1;
     }
 
+    // Where a fetch constant's answer goes in State::recentFetches. The words
+    // that tell two textures apart are spread over all six, so each is folded
+    // in before the one multiply.
+    size_t RecentFetchOf(const std::array<uint32_t, 6>& key)
+    {
+        static_assert(State::kRecentFetches == size_t(1) << 12, "the index is the hash's top twelve bits");
+        uint64_t words[3];
+        std::memcpy(words, key.data(), sizeof words);
+        const uint64_t mixed = words[0] ^ std::rotl(words[1], 23) ^ std::rotl(words[2], 47);
+        return size_t((mixed * 0x9E3779B97F4A7C15ull) >> 52);
+    }
+
     // Every name the cache knows the image by, forgotten: the next bind of
     // any of its fetch constants makes an image anew (Upload).
     void Unname(uint64_t id, const Image& image)
     {
         g.epoch++;
-        g.fetchGeneration++;
         for (const auto& name : image.names)
             if (auto entry = g.byFetch.find(name);
                 entry != g.byFetch.end() && (entry->second & kImageBits) == id)
+            {
                 g.byFetch.erase(entry);
+                State::RecentFetch& recent = g.recentFetches[RecentFetchOf(name)];
+                if (recent.key == name) recent.held = false;
+            }
         if (auto entry = g.byContent.find(image.content);
             entry != g.byContent.end() && entry->second == id)
             g.byContent.erase(entry);
@@ -2247,7 +2273,7 @@ namespace
     // image is orphaned; the title's own bytes are staged first all the
     // same, for the draws of this segment that already name it. False when
     // the image shows nothing new.
-    bool Restage(const Reread& job)
+    bool RestageOf(const Reread& job)
     {
         if (!job.boxes.empty()) return StageBoxes(job);
         // Still the replacement it holds: nothing of what was read is shown.
@@ -2255,6 +2281,33 @@ namespace
         const bool staged = !job.skin && Stage(job);
         if (job.wanted != job.skin) Orphan(job.id);
         return staged;
+    }
+
+    // Which memory the title keeps rewriting, for the report: a count of
+    // re-reads alone does not say whose they are.
+    struct Rewrites
+    {
+        uint64_t times = 0, inParts = 0;
+        size_t bytes = 0;
+        uint32_t width = 0, height = 0, layers = 0, format = 0;
+    };
+    std::map<uint32_t, Rewrites> rewrites;
+
+    bool Restage(const Reread& job)
+    {
+        if constexpr (diag::kOn)
+        {
+            const Image& image = *job.image;
+            Rewrites& of = rewrites[image.address];
+            of.times++;
+            of.inParts += !job.boxes.empty();
+            of.bytes = image.sourceBytes + image.mipBytes;
+            of.width = image.width;
+            of.height = image.height;
+            of.layers = image.layers;
+            of.format = image.xenosFormat;
+        }
+        return RestageOf(job);
     }
 
     // MW2_TEXTURE_THREADS=<n>: how many threads besides the consumer prepare
@@ -3356,18 +3409,6 @@ namespace
         return words;
     }
 
-    // Where a fetch constant's answer goes in State::recentFetches. The words
-    // that tell two textures apart are spread over all six, so each is folded
-    // in before the one multiply.
-    size_t RecentFetchOf(const std::array<uint32_t, 6>& key)
-    {
-        static_assert(State::kRecentFetches == size_t(1) << 10, "the index is the hash's top ten bits");
-        uint64_t words[3];
-        std::memcpy(words, key.data(), sizeof words);
-        const uint64_t mixed = words[0] ^ std::rotl(words[1], 23) ^ std::rotl(words[2], 47);
-        return size_t((mixed * 0x9E3779B97F4A7C15ull) >> 54);
-    }
-
     // An upload that found no room (FailForRoom): nothing is kept as its
     // answer, it waits before it is made again, longer after each refusal
     // (texture_room.h), and the heap is looked at soon (LookAtTheHeap).
@@ -3389,11 +3430,11 @@ uint64_t vk::textures::Upload(const gpu::TextureFetch& fetch, const char** error
     std::array<uint32_t, 6> key{};
     for (uint32_t i = 0; i < 6; i++) key[i] = fetch.d[i];
     State::RecentFetch& recent = g.recentFetches[RecentFetchOf(key)];
-    bool known = recent.generation == g.fetchGeneration && recent.key == key;
+    bool known = recent.held && recent.key == key;
     if (!known)
         if (auto found = g.byFetch.find(key); found != g.byFetch.end())
         {
-            recent = { key, found->second, g.fetchGeneration };
+            recent = { key, found->second, true };
             known = true;
         }
     if (known)
@@ -3839,28 +3880,51 @@ void vk::textures::ForgetView(void* view)
         if (image.borrowed && image.written == static_cast<VkImageView>(view)) image.written = VK_NULL_HANDLE;
 }
 
+namespace
+{
+    // The image a draw samples for the id: its own, or null where the kind's
+    // stand-in takes its place.
+    const Image* SampledBy(uint64_t id, uint8_t kind)
+    {
+        const Image* image = Find(id);
+        if (image && !image->written)   // released
+        {
+            if constexpr (diag::kOn)
+                if (!image->image && !image->borrowed)
+                {
+                    if (g.letGoAskedTotal < 100)
+                        LOGI("textures: frame %llu: a draw asked for id %llu, let go %llu frames before; it samples"
+                             " the stand-in", (unsigned long long)g.frame, (unsigned long long)(id & kImageBits),
+                             (unsigned long long)(g.frame - image->letGoAt));
+                    g.letGoAsked++;
+                    g.letGoAskedTotal++;
+                }
+            image = nullptr;
+        }
+        if (image && KindOf(*image) != kind) { image = nullptr; g.kindMismatches++; }
+        return image;
+    }
+}
+
 uint32_t vk::textures::Handle(uint64_t id, uint8_t kind, const float** perTexel)
 {
-    const Image* image = Find(id);
-    if (image && !image->written)   // released
-    {
-        if constexpr (diag::kOn)
-            if (!image->image && !image->borrowed)
-            {
-                if (g.letGoAskedTotal < 100)
-                    LOGI("textures: frame %llu: a draw asked for id %llu, let go %llu frames before; it samples"
-                         " the stand-in", (unsigned long long)g.frame, (unsigned long long)(id & kImageBits),
-                         (unsigned long long)(g.frame - image->letGoAt));
-                g.letGoAsked++;
-                g.letGoAskedTotal++;
-            }
-        image = nullptr;
-    }
-    if (image && KindOf(*image) != kind) { image = nullptr; g.kindMismatches++; }
+    const Image* image = SampledBy(id, kind);
     const Image& sampled = image ? *image : FallbackOf(kind);
     if (perTexel) *perTexel = sampled.perTexel;
     const uint32_t sampler = SamplerSlotOf(id, sampled);
     return (image ? ElementOf(id) : uint32_t(kind)) | (sampler << vk::bindings::kHandleImageBits);
+}
+
+uint32_t vk::textures::HardwareHandle(uint64_t id, uint8_t kind, const float** perTexel)
+{
+    const Image* image = SampledBy(id, kind);
+    const Image& sampled = image ? *image : FallbackOf(kind);
+    *perTexel = sampled.perTexel;
+    State::SlotSampler& sampler = g.slotSamplers[SamplerSlotOf(id, sampled)];
+    // The call wants a view next to the sampler, so it is asked at the first
+    // draw with one, and the view's half is taken off again.
+    if (!sampler.hardware) sampler.hardware = vk::pipeline::TextureHandle(sampled.view, sampler.sampler) ^ sampled.hardware;
+    return sampled.hardware | *sampler.hardware;
 }
 
 void* vk::textures::Set() { return g.bindless; }
@@ -3954,6 +4018,15 @@ void vk::textures::Report()
              " %llu KB",
              (unsigned long long)g.stagedInParts, (unsigned long long)(g.partBytes >> 10),
              (unsigned long long)(g.wholeBytes >> 10));
+    std::vector<std::pair<uint32_t, Rewrites>> most(rewrites.begin(), rewrites.end());
+    std::sort(most.begin(), most.end(), [](const auto& a, const auto& b) {
+        return a.second.times * a.second.bytes > b.second.times * b.second.bytes;
+    });
+    for (size_t i = 0; i < std::min<size_t>(most.size(), 8); i++)
+        LOGI("textures:   at %08X, %ux%ux%u of format %u, %zu KB: re-read %llu times, %llu of them in parts",
+             most[i].first, most[i].second.width, most[i].second.height, most[i].second.layers,
+             most[i].second.format, most[i].second.bytes >> 10, (unsigned long long)most[i].second.times,
+             (unsigned long long)most[i].second.inParts);
     LOGI("textures: %llu segments ended, %llu of them with uploads of their own",
          (unsigned long long)g.segmentsEnded, (unsigned long long)g.segmentsWithUploads);
     if (g.emptyDrawnInWorld || g.refilledBeforeSubmit || g.stillEmptyAtSubmit)

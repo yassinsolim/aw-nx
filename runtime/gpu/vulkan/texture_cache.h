@@ -107,6 +107,11 @@ namespace vk::textures
     // `perTexel`, when asked for, is given one over the extent of that
     // image's level 0 each way, three floats, the third a volume's depth.
     uint32_t Handle(uint64_t id, uint8_t kind, const float** perTexel = nullptr);
+    // The same where pixel shaders take the hardware's own handles
+    // (vk::pipeline::HardwareHandles): the word a texture instruction takes,
+    // good for as long as the image's view is, which outlives every draw made
+    // before the image was let go.
+    uint32_t HardwareHandle(uint64_t id, uint8_t kind, const float** perTexel);
     // Set 1, a VkDescriptorSet: bound once a command buffer.
     void* Set();
 

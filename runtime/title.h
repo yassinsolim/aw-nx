@@ -94,10 +94,30 @@
 // (shader_preload.cpp), as in the disc's multiplayer and the campaign below.
 #define T_D3D_InitPixelShader  82110F58   // the same eleven stores as the campaign's sub_820DB2B8
 #define T_D3D_PatchVertexFetches 8211F818 // the only function with the four immediates
+// The walk of a map's tree of boxes for one view (the root, the view's planes)
+// (box_tree_cull.cpp): the disc's sub_822B8258 cut into four functions.
+#define T_BoxTreeCull          822B1FD8
+#define T_BoxTreeCullLayout    { 0x8464E534, 0x8464ED54, 16, 20, 512 }
+// memcpy(to, from, bytes) and the Xbox library's XMemCpy, its vector one with
+// the same arguments and result (native_memcpy.cpp)
+#define T_memcpy               821F39B0
+#define T_XMemCpy              821420A8
+// std::sort of two-byte ids (first, last, depth, comparison), the comparison
+// of images by priority and its table (priority_sort.cpp)
+#define T_SortImages           820FF750
+#define T_SortImagesByPriority 0x820FFE90
+#define T_ImagePriorities      0x8462D700
+// The frame's job of streaming priorities, posted (stream_rate.cpp)
+#define T_StreamPostPass       82539DD8
 // XModelGetLodForDist(model, distance for the meshes, distance for the cull)
 // -> which of the model's meshes, or -1 (model_detail.cpp). The disc's
 // sub_8235C988 in other code: bltlr and mulli where the disc branches and shifts.
 #define T_XModelGetLodForDist  82342C68
+// Where its calls for a map's own fixed models return to, the first and the
+// last of them (sub_822C2080 to sub_822C2BE0). Every other caller's, for what
+// moves, are outside. The bounding radius is at +288 (sub_822C2BE0 reads it).
+#define T_StaticModelLodFirst  822C22C0
+#define T_StaticModelLodLast   822C2E20
 #define T_DEV_PresentInterval  14000u     // the flip packet writer, sub_821188C8, is the disc's sub_8210D9A0 word for word
 #define T_DEV_ProgressBlock    11024u
 // The one function that builds the memory export's words 4B00.... and
@@ -391,8 +411,27 @@
 // (shader_preload.cpp), as in the campaign below.
 #define T_D3D_InitPixelShader  82105DD0   // the same eleven stores as the campaign's sub_820DB2B8
 #define T_D3D_PatchVertexFetches 821148B0 // the only function with the four immediates
+// The walk of a map's tree of boxes (box_tree_cull.cpp): the campaign's
+// sub_8259B330 but for its addresses.
+#define T_BoxTreeCull          822B8258
+#define T_BoxTreeCullLayout    { 0x844463BC, 0x84446BB4, 16, 20, 64 }
+// memcpy(to, from, bytes) and the Xbox library's XMemCpy, its vector one with
+// the same arguments and result (native_memcpy.cpp)
+#define T_memcpy               821E68C0
+#define T_XMemCpy              82136948
+// std::sort of two-byte ids (first, last, depth, comparison), the comparison
+// of images by priority and its table (priority_sort.cpp)
+#define T_SortImages           820F2238
+#define T_SortImagesByPriority 0x820F2AA0
+#define T_ImagePriorities      0x84429180
+// The frame's job of streaming priorities, posted (stream_rate.cpp)
+#define T_StreamPostPass       8257EC50
 // XModelGetLodForDist (model_detail.cpp): the campaign's sub_824D7188 word for word
 #define T_XModelGetLodForDist  8235C988
+// Where its calls for a map's own fixed models return to (sub_822C9928 to
+// sub_822CA920, which reads the bounding radius at +288).
+#define T_StaticModelLodFirst  822C9BDC
+#define T_StaticModelLodLast   822CAB60
 #define T_DEV_PresentInterval  14000u     // the flip packet writer, sub_8210D9A0, is the campaign's word for word
 #define T_DEV_ProgressBlock    11024u
 // The streamed-image pool's move, done by the GPU with a memory export
@@ -673,12 +712,34 @@
 // MW2's sub_820B6B10 and MW3's sub_820A4468: the only function with their
 // four large immediates (22413312, 3145728, -1077542912, -1077936128).
 #define T_D3D_PatchVertexFetches 820E54C0
+// The walk of a map's tree of boxes for one view (the root, the view's planes)
+// (box_tree_cull.cpp), which calls itself as sub_8259AC28 when the tree is
+// deeper than its own stack.
+#define T_BoxTreeCull          8259B330
+#define T_BoxTreeCullLayout    { 0x849907C0, 0x84990DD0, 40, 44, 64 }
+// memcpy(to, from, bytes) and the Xbox library's XMemCpy, its vector one with
+// the same arguments and result (native_memcpy.cpp)
+#define T_memcpy               826D5300
+#define T_XMemCpy              8263B288
+// std::sort of two-byte ids (first, last, depth, comparison), the comparison
+// of images by priority and its table (priority_sort.cpp)
+#define T_SortImages           822584A8
+#define T_SortImagesByPriority 0x822CA398
+#define T_ImagePriorities      0x84977100
+// The frame's job of streaming priorities, posted (stream_rate.cpp)
+#define T_StreamPostPass       822C6AA8
 // XModelGetLodForDist(model, distance for the meshes, distance for the cull)
 // -> which of the model's meshes, or -1 (model_detail.cpp). Its callers pass
 // the distance to the view times the two scales R_RegisterDvars' r_clampLodScale
 // bounds (sub_825D07A0: the field of view's, the second at most 1); the
 // r_*LodDist settings' XModelSetTestLods (sub_824D71F0) is a lone blr here too.
 #define T_XModelGetLodForDist  824D7188
+// Where its calls for a map's own fixed models return to, the first and the
+// last of them (sub_82587C40, which reads the bounding radius at +288, to
+// sub_82588A98). Characters, weapons, script models and effects ask from
+// sub_824BC148, sub_82596218, sub_82596C88, sub_825CBCxx and sub_825CC228.
+#define T_StaticModelLodFirst  82587E50
+#define T_StaticModelLodLast   82588D40
 // The device structure, from the flip packet writer (sub_820D82E8, MW3's
 // sub_820A11B8), which reads 11028, the present interval, 12284 (MW3: 12156),
 // 11028 and 11069 in MW3's order.

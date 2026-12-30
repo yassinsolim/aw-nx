@@ -4,6 +4,7 @@
 #include "display_table.h"
 #include "sharpen.h"
 #include "../draw_cuts.h"
+#include "../gpu.h"
 #include "presenter.h"
 #include "texture_cache.h"
 #include "texture_formats.h"
@@ -50,8 +51,13 @@ namespace vk::renderer::detail
         {
             ring.frame = g.frames;
             ring.newest = (ring.newest + 1) % kFrameSlots;
+            vk::WaitUntilTaken(std::exchange(ring.copies[ring.newest].shown, 0));
+            ring.copies[ring.newest].hollow = false;
         }
-        return ring.copies[ring.newest];
+        // About to be written: what a surface left here alone goes back first.
+        Resolved& copy = ring.copies[ring.newest];
+        if (copy.lentBy) TakeBack(*copy.lentBy);
+        return copy;
     }
 
     // The copies a fetch reads: the depth's for a fetch of a depth format
@@ -126,6 +132,8 @@ namespace vk::renderer::detail
         info.tiling = VK_IMAGE_TILING_OPTIMAL;
         info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                      VK_IMAGE_USAGE_SAMPLED_BIT;
+        const bool exchanges = !depth && ImagesExchange();
+        if (exchanges) info.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         if (attachment) info.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -180,6 +188,8 @@ namespace vk::renderer::detail
         into.height = height;
         into.scale = scale;
         into.depth = depth;
+        into.exchanges = exchanges;
+        if (exchanges) into.number = ++g.imagesNumbered;
         LOGI("renderer: %ux%u image for a %s resolve destination", width * scale,
              height * scale,
              depth ? "depth" : "colour");
@@ -445,7 +455,9 @@ namespace vk::renderer::detail
         size_t kept = 0;
         for (const LuminanceCopy& copy : g_luminanceCopies)
         {
-            if (!SubmissionFinished(copy.slot, copy.serial)) { g_luminanceCopies[kept++] = copy; continue; }
+            // In the order they were made: behind one that is not there yet,
+            // none is, and the fence is asked once a resolve.
+            if (kept || !SubmissionFinished(copy.slot, copy.serial)) { g_luminanceCopies[kept++] = copy; continue; }
             uint8_t* texture = guest::Base() + kernel::FromPhysical(copy.destination);
             const uint8_t* from = g.luminanceBackMapped + size_t(copy.place) * LuminancePlaceBytes();
             const size_t row = size_t(copy.width) * copy.scale;
@@ -639,6 +651,14 @@ void vk::renderer::Resolve(const gpu::RegisterFile& r)
         width = std::min(width, into.width > destX ? into.width - destX : 0u);
         height = std::min(height, into.height > destY ? into.height - destY : 0u);
         const bool keep = into.writtenFrame == g.frames;
+        if (into.hollow) PostSceneFill(surfaceBase, g.resolvedTo[ResolveKey(surfaceBase, true)].newest, into);
+        // The scene's depth, drawn smaller: kept at that size, for every fetch
+        // of it to read (MW2_CHIP_CUTS=parts).
+        Resolved* const part = gpu::chip_cuts::Parts() && !keep && !row && !destX && !destY &&
+                               from->samples == VK_SAMPLE_COUNT_1_BIT && bottom <= from->height &&
+                               width == into.width && height == into.height
+            ? PostScenePartFor(surfaceBase, *from, destX, destY, width, height) : nullptr;
+        into.hollow = part != nullptr;
         into.writtenFrame = g.frames;
         // The second cascade keeps the first: it comes out of the layout the
         // first left it in rather than out of UNDEFINED, which may discard.
@@ -693,7 +713,16 @@ void vk::renderer::Resolve(const gpu::RegisterFile& r)
             return true;
         };
 
-        if (direct)
+        if (part)
+        {
+            const VkImage fromImage = BeginReadingDepth(*from, rect.offset, width, height);
+            PostSceneKeepPart(*part, *from, fromImage);
+            EndReadingDepth(*from);
+            // Bound by nothing, but never left in no layout.
+            RecordBarrier(into.image, kDepthAspects, before, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                          0, VK_ACCESS_SHADER_READ_BIT, kShaderStages, kShaderStages);
+        }
+        else if (direct)
             ResolveDepthInto(*from, rect.offset, width, height, into.image, into.attachmentView, before,
                              kShaderStages, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
                              kShaderStages);
@@ -786,24 +815,34 @@ void vk::renderer::Resolve(const gpu::RegisterFile& r)
     // Asked before any command of this resolve: the images of a new size
     // may wait for the chip.
     Resolved* const part = PostScenePartFor(destination, *source, destX, destY, width, height);
+    // Kept, it can be all there is of the copy (MW2_CHIP_CUTS=parts).
+    into.hollow = part && gpu::chip_cuts::Parts() && source->samples == VK_SAMPLE_COUNT_1_BIT && width == into.width && height == into.height &&
+                  !g.fetchedVolume.contains(destination);
     into.writtenFrame = g.frames;
     into.from = sourceKey;
+    // The whole of a surface, drawn at its own size: its image is the copy
+    // (ExchangeImages). Not the scene's luminance, which is read back as well.
+    const bool exchanged = !part && !destX && !destY && width == into.width && height == into.height &&
+                           !DrawnSmaller(*source) && source->format != VK_FORMAT_R32_SFLOAT &&
+                           ExchangeImages(*source, into);
     // After the draws that sampled this copy's last contents.
-    RecordBarrier(into.image, VK_IMAGE_ASPECT_COLOR_BIT,
-                  VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                  0, VK_ACCESS_TRANSFER_WRITE_BIT, kShaderStages, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    if (!exchanged)
+        RecordBarrier(into.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                      0, VK_ACCESS_TRANSFER_WRITE_BIT, kShaderStages, VK_PIPELINE_STAGE_TRANSFER_BIT);
     // The copy is of the surface's format and the rectangle lands where it
     // sits, so a multisampled surface is resolved straight into it, and a
     // single-sampled one copied.
     const VkOffset2D at{ int32_t(destX), int32_t(destY) };
     if (source->samples != VK_SAMPLE_COUNT_1_BIT)
         ResolveColourInto(*source, at, width, height, into.image);
-    else
+    else if (!exchanged)
     {
         const VkImage sourceImage = BeginReadingColour(*source, at, width, height);
         const VkImage intoImage = into.image;
         if (part) PostSceneKeepPart(*part, *source, sourceImage);
-        if (DrawnSmaller(*source))
+        if (into.hollow) {}
+        else if (DrawnSmaller(*source))
         {
             // The part of the scene this frame drew, over the rectangle the
             // title names (renderer_scene.cpp).
@@ -832,10 +871,11 @@ void vk::renderer::Resolve(const gpu::RegisterFile& r)
 #endif
         EndReadingColour(*source);
     }
-    RecordBarrier(into.image, VK_IMAGE_ASPECT_COLOR_BIT,
-                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                  VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                  VK_PIPELINE_STAGE_TRANSFER_BIT, kShaderStages);
+    if (!exchanged)
+        RecordBarrier(into.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                      VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT, kShaderStages);
     if (!g.fetchedVolume.empty())
     {
         const gpu::CopyDestInfo destInfo{ r[gpu::RB_COPY_DEST_INFO] };
@@ -879,6 +919,7 @@ void vk::renderer::Swap(uint32_t frontBuffer, [[maybe_unused]] void (*deliver)(u
     if (!frame.image || frame.depth) return;
     if (!g.recording && !BeginFrame()) return;
     EndPass();
+    PostSceneFill(found->first, found->second.newest, frame);
     PostSceneSwap(frame);
     if (Target* source = FindTarget(frame.from)) source->presented++;
 
@@ -933,6 +974,16 @@ void vk::renderer::Swap(uint32_t frontBuffer, [[maybe_unused]] void (*deliver)(u
     const bool whole = gpu::chip_cuts::Table() && frame.view && frame.scale == 1 &&
                        frame.format == vk::sharpen::kFrameFormat && frame.width == g.presentWidth &&
                        frame.height == g.presentHeight && !(g.presentWidth & 7) && !(g.presentHeight & 7);
+    // The frame itself to the window, which puts it through the table on the
+    // way: this one's table waits for the window with it.
+    if (whole && gpu::chip_cuts::Straight() && vk::TakesStraight(g.presentWidth, g.presentHeight) &&
+        !PlanReadBacks().Any() && gpu::DisplayColourTable(g.presentTable[index]))
+    {
+        const uint64_t before = g.frames;
+        FinishFrame(frame.image, frame.view, g.presentTable[index]);
+        if (g.frames != before) frame.shown = g.frames;
+        return;
+    }
     const bool onePass = whole && vk::display::Copy(frame.view, present, g.presentWidth, g.presentHeight);
     if (!onePass)
     {

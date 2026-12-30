@@ -270,6 +270,43 @@ add_executable(clock-choice-test
 target_include_directories(clock-choice-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME clock-choice COMMAND clock-choice-test)
 
+# ---- a map's tiny fixed models -----------------------------------------------
+# MW2_SMALL_MODELS: how tall a model is on the screen against the distance the
+# engine hands over for it (runtime/small_models.h).
+add_executable(small-models-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/small_models_test.cpp")
+target_include_directories(small-models-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME small-models COMMAND small-models-test)
+
+# The display's colour table as a curve (runtime/gpu/vulkan/colour_curve.h).
+add_executable(colour-curve-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/colour_curve_test.cpp")
+target_include_directories(colour-curve-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME colour-curve COMMAND colour-curve-test)
+
+# ---- how often the title decides what to stream -----------------------------
+# MW2_STREAM_EVERY (runtime/stream_rate.h).
+add_executable(stream-rate-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/stream_rate_test.cpp")
+target_include_directories(stream-rate-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME stream-rate COMMAND stream-rate-test)
+
+# ---- the walk of a map's tree of boxes ---------------------------------------
+# Which surfaces and models of a made-up map runtime/box_tree_cull.h finds in a
+# view, against the engine's own way of asking, a plane at a time.
+add_executable(box-tree-cull-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/box_tree_cull_test.cpp")
+target_include_directories(box-tree-cull-test PRIVATE "${MW2_RUNTIME}")
+target_compile_options(box-tree-cull-test PRIVATE -ffp-contract=off)
+add_test(NAME box-tree-cull COMMAND box-tree-cull-test)
+
+# The order of the streamed images by priority (runtime/priority_sort.h)
+# against std::sort with the title's own comparison.
+add_executable(priority-sort-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/priority_sort_test.cpp")
+target_include_directories(priority-sort-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME priority-sort COMMAND priority-sort-test)
+
 # ---- the least anisotropy in Advanced Warfare ------------------------------
 # MW2_ANISOTROPY as r_texFilterAnisoMin's default, in the registration's own
 # packing of an integer's value and range (runtime/texture_filtering.h).
@@ -373,6 +410,29 @@ add_executable(gate-job-test
 target_include_directories(gate-job-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME gate-job COMMAND gate-job-test)
 
+# ---- how the Switch's recompiled code is built -------------------------------
+# tools/direct_calls.py makes the calls between the title's functions direct
+# where nothing hooks the callee: its rewrite on a made tree, that every way
+# the runtime's sources define a guest function is one the tool reads (a hook
+# it would miss fails here, and there does not link), and the link itself with
+# this machine's compiler. tools/local_registers.py keeps in locals the
+# registers no other function can see: by hand, and made-up titles compiled
+# both ways and run. tools/single_floats.py does operations in single
+# precision: by hand, and the same way. Then the counters' runtime of the build that
+# records a profile on the console (switch/pgo/counters.cpp): llvm-profdata
+# reads what it writes and finds compiler-rt's counts in it, and
+# switch/pgo/pgo_check.py refuses a profile of other code. That one needs
+# clang 18 and llvm-profdata 18 on Linux, and is skipped where they are not.
+find_package(Python3 COMPONENTS Interpreter)
+if(NOT Python3_EXECUTABLE)
+    set(Python3_EXECUTABLE python3)
+endif()
+add_test(NAME direct-calls COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/direct_calls_test.py")
+add_test(NAME local-registers COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/local_registers_test.py")
+add_test(NAME single-floats COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/single_floats_test.py")
+add_test(NAME pgo-counters COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/pgo_counters_test.py")
+set_tests_properties(pgo-counters PROPERTIES SKIP_RETURN_CODE 77)
+
 # ---- the warm-up's recorded pipelines and the Switch's heap -----------------
 # When the warm-up of a previous run's recorded pipelines asks how much of the
 # Switch's heap is free (runtime/gpu/vulkan/warmup_floor.h): seldom, and never
@@ -471,6 +531,16 @@ target_compile_definitions(shader-forms-test PRIVATE
     VIEW_CULL_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/data/view_cull.vectors")
 add_test(NAME shader-forms COMMAND shader-forms-test)
 
+# The interpolators a pixel program can still see, which are the ones a vertex
+# shader's form writes (runtime/gpu/vulkan/interpolator_live.h): a register is
+# none only where every way to each read of it writes it first. Programs in the
+# microcode's own encoding: partial, predicated and relative writes, blocks
+# that may not run, jumps, loops and what each operation reads.
+add_executable(interpolator-live-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/interpolator_live_test.cpp")
+target_include_directories(interpolator-live-test PRIVATE "${MW2_RUNTIME}")
+add_test(NAME interpolator-live COMMAND interpolator-live-test)
+
 # The signed fields of packed vertex formats are extracted directly, with
 # the same exact conversion and normalisation for every field value.
 add_executable(shader-vertex-test
@@ -499,6 +569,16 @@ add_test(NAME experiment-gate COMMAND experiment-gate-test)
 add_executable(job-order-test "${CMAKE_CURRENT_SOURCE_DIR}/job_order_test.cpp")
 target_include_directories(job-order-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME job-order COMMAND job-order-test)
+
+# ---- idle XMA decoders -------------------------------------------------------
+# runtime/apu/decoder_pool.h: a sound takes a decoder that was opened for its
+# rate and channels or none, and no two sounds hold the same one.
+add_executable(decoder-pool-test "${CMAKE_CURRENT_SOURCE_DIR}/decoder_pool_test.cpp")
+target_include_directories(decoder-pool-test PRIVATE "${MW2_RUNTIME}")
+if(Threads_FOUND)
+    target_link_libraries(decoder-pool-test PRIVATE Threads::Threads)
+endif()
+add_test(NAME decoder-pool COMMAND decoder-pool-test)
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol
@@ -531,6 +611,7 @@ if(WIN32)
     target_link_options(shader-forms-test PRIVATE -static)
     target_link_options(shader-vertex-test PRIVATE -static)
     target_link_options(job-order-test PRIVATE -static)
+    target_link_options(decoder-pool-test PRIVATE -static)
     target_link_options(experiment-gate-test PRIVATE -static)
 endif()
 

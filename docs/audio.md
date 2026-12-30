@@ -185,13 +185,22 @@ out a decode in flight on another thread.
 subset in `third_party/ffmpeg-xenia/`, with Xenia's hand-written `config.h`.
 Stock FFmpeg has only a packet-level XMA2 decoder, which cannot follow the
 frame-precise bit offsets and loop points a context works in.
+`wmaprodec.c` is built from a copy the build changes (the `CMakeLists.txt` there
+says where and why): no transforms for block sizes XMA does not have, a table
+for the bands' scales, a stereo loop the compiler vectorises, and a flush.
+
+**Decoders** are shared between contexts (`apu/decoder_pool.h`). Opening one
+costs more than decoding several frames, and the title hands its contexts to new
+sounds of other rates and channel counts all the time. A context that is
+released, or given another kind of stream, flushes its decoder and leaves it for
+the next sound of that kind. Flushed, a decoder gives the samples a new one does.
 
 ## Diagnostics
 
 The end-of-run report (diagnostic builds) gives, for the driver, callbacks,
 frames submitted, drops, early pumps and whether the device is open; for the
 decoder, kicks, locks, clears, frames decoded, the contexts used and the peak
-allocated, and errors.
+allocated, the decoders opened for them, and errors.
 
 | switch | effect |
 |---|---|

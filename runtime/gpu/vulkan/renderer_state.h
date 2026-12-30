@@ -169,6 +169,7 @@ namespace vk::renderer::detail
         void operator()(VkCommandBuffer command) const;
     };
 
+    struct Resolved;
     struct Target
     {
         VkImage image = VK_NULL_HANDLE;
@@ -215,6 +216,14 @@ namespace vk::renderer::detail
         // (a blit, filtered for colour), which a resolve out of a scene's
         // surface drawn smaller is.
         bool stretches = false;
+        // MW2_CHIP_CUTS=exchange: the image can take a resolve's place, and
+        // which of those images it is (Resolved::number); the sRGB view a
+        // copy has; and the copy that holds this surface's contents since the
+        // last exchange, until they are written over or asked for.
+        bool exchanges = false;
+        uint32_t number = 0;
+        VkImageView gammaView = VK_NULL_HANDLE;
+        Resolved* lent = nullptr;
     };
 
     struct Shader
@@ -316,6 +325,20 @@ namespace vk::renderer::detail
         VkDeviceMemory volumeMemory = VK_NULL_HANDLE;
         VkImageView volumeView = VK_NULL_HANDLE;
         uint32_t volumeDepth = 0;
+        // The frame of which this image itself was handed to the window
+        // (MW2_CHIP_CUTS=straight), which must have taken it before the image
+        // is written again.
+        uint64_t shown = 0;
+        // MW2_CHIP_CUTS=exchange: the image can take a surface's place. The
+        // number goes with the image, for the texture cache: an entry there
+        // keeps one view. `lentBy`: the surface whose contents are here alone.
+        bool exchanges = false;
+        uint32_t number = 0;
+        Target* lentBy = nullptr;
+        // MW2_CHIP_CUTS=parts: nothing was stretched into this image; the
+        // scene's part, kept at its own size, is what fetches of it read
+        // (renderer_postscene.cpp).
+        bool hollow = false;
     };
 
     // The size a fetch gave a resolve's copy it reads as a volume.
@@ -599,7 +622,7 @@ namespace vk::renderer::detail
         // is not the last one's: good while no pipeline has been replaced
         // by its optimised form since (pipelinesOptimised).
         struct RecentPipeline { PipelineKey key{}; VkPipeline pipeline = VK_NULL_HANDLE; uint64_t swaps = 0; };
-        static constexpr uint32_t kRecentPipelines = 128;
+        static constexpr uint32_t kRecentPipelines = 256;
         RecentPipeline recentPipelines[kRecentPipelines];
         // MW2_ASYNC_PIPELINES: the pipelines draws are being skipped for
         // while the workers build them (PipelineWhenReady). The consumer's
@@ -633,8 +656,10 @@ namespace vk::renderer::detail
         // their hash: draws come in runs with the same pair, a pass goes
         // round a few dozen pairs, and an entry stays where it is until the
         // map is cleared. With the last one alone remembered, every change
-        // of shader took the lock and walked the map.
-        static constexpr uint32_t kRecentShaders = 64;
+        // of shader took the lock and walked the map; and so did one draw in
+        // four with 64 places, a scene's vertex shaders being there in their
+        // forms too (MW2_LEAN_VS).
+        static constexpr uint32_t kRecentShaders = 1024;
         struct { uint64_t hash; const Shader* shader; } lastShader[2][kRecentShaders]{};
         // The state-only libraries: the input assembly for each topology, and
         // the output stage for each OutputKey.
@@ -644,9 +669,16 @@ namespace vk::renderer::detail
         // still be drawing with them, so they go at shutdown.
         std::vector<VkPipeline> replacedPipelines;
         uint64_t shadersBuiltAtDraw = 0, pipelinesLinked = 0, pipelinesOptimised = 0;
-        // MW2_LEAN_VS: the pipelines of modules in a form whose optimised link
-        // has been asked for (FormPipeline), and how many of those are there.
-        std::unordered_set<PipelineKey, WordsHash> formsAsked;
+        // MW2_LEAN_VS: the pipelines of modules in a form that draws have asked
+        // for (FormPipeline), and how many of those are there. The consumer's
+        // alone.
+        struct FormAsked
+        {
+            VkPipeline libraries[4] = {};
+            uint64_t indices = 0;       // drawn without it so far
+            bool handed = false;        // to the optimiser, or not to be had
+        };
+        std::unordered_map<PipelineKey, FormAsked, WordsHash> formsAsked;
         uint64_t formPipelines = 0;
         std::vector<Recorded> recorded;   // for the shader cache
 
@@ -786,6 +818,9 @@ namespace vk::renderer::detail
         // The frame each image last held, which the window must have taken
         // before the image is drawn over.
         uint64_t presentSerial[kPresentImages]{};
+        // The display's colour table as each frame handed straight to the
+        // window goes through it, kept under the same rule.
+        uint32_t presentTable[kPresentImages][256]{};
         // The present images' size: the title's frame times the scale (Initialise).
         uint32_t presentWidth = 0, presentHeight = 0;
 
@@ -861,6 +896,10 @@ namespace vk::renderer::detail
         uint64_t passFrames = 0;
         std::vector<std::string> targetSummary;   // the report outlives the images
         uint64_t depthResolves = 0, resolveImagesMade = 0;
+        // MW2_CHIP_CUTS=exchange: numbers given to images, resolves that
+        // handed the image over, and surfaces copied back into afterwards.
+        uint32_t imagesNumbered = 0;
+        uint64_t imagesExchanged = 0, imagesCopiedBack = 0;
         // Where a frame's wall clock goes, in nanoseconds. MW2_TIME_RENDER=1.
         uint64_t drawNanoseconds = 0, submitNanoseconds = 0, fenceNanoseconds = 0,
                  resolveNanoseconds = 0, textureNanoseconds = 0;
@@ -962,12 +1001,13 @@ namespace vk::renderer::detail
     // ---- MW2_LEAN_VS (renderer_draw.cpp) ----
     // A draw's vertex shader in the form made for what it is drawn with
     // (shader::form): kLeanOutputs, the outputs its pixel shader reads and
-    // no others; kLeanWindow, without the window-to-clip transform where the
-    // viewport transform is on. kLeanNothing is a diagnostic: every draw of
-    // the world with a vertex shader that does nothing and puts its vertex
-    // outside the view, which leaves what the chip does for a triangle
-    // before any program runs.
-    enum : uint32_t { kLeanOutputs = 1, kLeanWindow = 2, kLeanNothing = 4 };
+    // no others; kLeanLive, of those the ones it can still see, a register
+    // it writes before every read being none; kLeanWindow, without the
+    // window-to-clip transform where the viewport transform is on.
+    // kLeanNothing is a diagnostic: every draw of the world with a vertex
+    // shader that does nothing and puts its vertex outside the view, which
+    // leaves what the chip does for a triangle before any program runs.
+    enum : uint32_t { kLeanOutputs = 1, kLeanWindow = 2, kLeanNothing = 4, kLeanLive = 8 };
     uint32_t LeanForms();
     // MW2_PLAY_TURN: the forms on, as an arm of a turn has them.
     void LeanFormsSet(uint32_t on);
@@ -977,7 +1017,9 @@ namespace vk::renderer::detail
     enum : uint32_t { kPlayCull = 1, kPlayTable = 2, kPlayDepth = 4, kPlayPost = 8,
                       kPlayOutputs = 16, kPlayWindow = 32, kPlayNothing = 64, kPlayNoMerge = 128,
                       kPlayDestroy = 256, kPlayIndex = 512, kPlayBig = 1024, kPlayWide = 2048, kPlayTrust = 4096,
-                      kPlayBalance = 8192 };
+                      kPlayBalance = 8192, kPlayLive = 16384, kPlayPrepass = 32768, kPlaySpin = 65536,
+                      kPlaySmall = 131072, kPlayGuest = 262144, kPlayStream = 524288,
+                      kPlayStraight = 1048576, kPlayExchange = 2097152, kPlayParts = 4194304 };
     // The `nomerge` arm: every draw a hardware draw of its own for as long as
     // its turn lasts (MW2_NO_MERGE, for one comparison on one stretch of
     // play). Set between frames, on the ring consumer.
@@ -1201,8 +1243,9 @@ namespace vk::renderer::detail
     void ClearNewTarget(Target& target);
     // Opens a rendering instance over the two targets (closing the one open,
     // if it is another), with the barriers a render pass's dependencies were.
-    void BeginRendering(const Target& colour, const Target& depth, uint32_t width,
-                        uint32_t height);
+    // Where nothing in it writes colour, an image lent to a copy stays lent.
+    void BeginRendering(Target& colour, const Target& depth, uint32_t width,
+                        uint32_t height, bool writesColour);
     // After a segment boundary left to the recorder: opens the instance the
     // consumer has open again, if the boundary closed it.
     void ResumeRendering();
@@ -1210,6 +1253,19 @@ namespace vk::renderer::detail
     // target is resolved into its single-sampled twin first. Outside any pass.
     VkImage BeginReadingColour(Target& target, VkOffset2D at, uint32_t width, uint32_t height);
     void EndReadingColour(Target& target);
+    // ---- MW2_CHIP_CUTS=exchange ----
+    // A resolve of the whole of a single-sampled surface is a copy of an image
+    // into another of its size and format, and the title nearly always writes
+    // all of the surface before it reads it again. The two images change
+    // places instead. Until the surface is written over, its contents are the
+    // copy's alone (Target::lent): whatever loads or reads them has them
+    // copied back first (TakeBack), and what fills all of it lets go of them.
+    // Whether images are made fit for it, for this run.
+    bool ImagesExchange();
+    // Whether it was done: `into` is then ready to be sampled. Outside any pass.
+    bool ExchangeImages(Target& source, Resolved& into);
+    void TakeBack(Target& target);   // outside any pass
+    void LetGoOf(Target& target);
     VkImage BeginReadingDepth(Target& target, VkOffset2D at, uint32_t width, uint32_t height);
     void EndReadingDepth(Target& target);
     // A multisampled target's rectangle resolved straight into a destination
@@ -1258,12 +1314,16 @@ namespace vk::renderer::detail
     void StartPostScene();
     void StopPostScene();
     void PostSceneReport();
-    // At a colour resolve, before any of its commands: the image the part
+    // At a resolve, before any of its commands: the image the part
     // of a scene surface drawn smaller is kept in, beside the copy it is
     // stretched into, or null. And the copy into it, the surface readable.
     Resolved* PostScenePartFor(uint32_t destination, const Target& source, uint32_t x, uint32_t y, uint32_t width,
                                uint32_t height);
     void PostSceneKeepPart(Resolved& part, const Target& source, VkImage sourceImage);
+    // What a fetch of a hollow copy reads, with its bits for the texture
+    // cache's key; and such a copy filled after all, outside any pass.
+    const Resolved* PostSceneOnly(uint32_t address, uint32_t ring, const Resolved& copy, uint64_t& key);
+    void PostSceneFill(uint32_t address, uint32_t ring, Resolved& copy);
     // Before a colour resolve reads `source`, and at a clear of a target.
     void PostSceneBeforeResolve(const TargetKey& source, bool clearsColour);
     void PostSceneCleared(const Target& target);
@@ -1321,7 +1381,9 @@ namespace vk::renderer::detail
     void RetireBeforeDestroy();
     // Until the GPU has finished the submission a slot holds, if it holds one.
     bool WaitForSlot(State::Slot& slot, const char* what);
-    void FinishFrame(VkImage present);
+    // With `view`, the frame's own image and not a presented one, which goes
+    // to the window through `table` (vk::ShowStraight).
+    void FinishFrame(VkImage present, VkImageView view = VK_NULL_HANDLE, const uint32_t* table = nullptr);
 
     // ---- renderer_arena.cpp ----
     // Every one of the five uniform blocks is a straight copy of a window of the
@@ -1433,9 +1495,9 @@ namespace vk::renderer::detail
     // Puts the optimised links that have finished in place of the fast ones.
     void TakeOptimisedPipelines();
     // MW2_LEAN_VS: the pipeline of modules in a form (PipelineKey::forms),
-    // drawn with only as its optimised link: null until that link is there,
-    // its making asked of the optimiser the first time.
-    VkPipeline FormPipeline(const PipelineKey& key, const Shader& vertex, const Shader& pixel);
+    // drawn with only as its optimised link: null until that link is there.
+    // `indices`, this draw's: the forms most is drawn without are linked first.
+    VkPipeline FormPipeline(const PipelineKey& key, const Shader& vertex, const Shader& pixel, uint32_t indices);
     // Every finished frame, so the compiling waits while the world is drawn.
     void NoteFrame(bool world);
     extern std::mutex g_pipelinesMutex;
@@ -1476,6 +1538,7 @@ namespace vk::renderer::detail
     DepthTests DepthTestsFor(uint32_t depthControl);
     // The culling and winding PA_SU_SC_MODE_CNTL asks for.
     void FacesFor(uint32_t modeCntl, VkCullModeFlags& cull, VkFrontFace& front);
+    VkPipeline PipelineMade(const PipelineKey& key);
     VkPipeline EnsurePipeline(const PipelineKey& key, const Shader& vertex, const Shader& pixel,
                               bool* made = nullptr);
     // The pipeline of a draw that can wait for it (renderer_pipelines.cpp).

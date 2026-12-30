@@ -1045,6 +1045,15 @@ namespace
 
 void gpu::detail::DeliverOcclusionQueries()
 {
+    // Called at every batch and every lap of an empty ring, hundreds of times
+    // a frame, and each asks the driver whether a submission is finished: two
+    // calls to a system service on the Switch, 3% of this thread in all. The
+    // title reads its counts a frame later, so half a millisecond is soon enough.
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point asked;   // the ring consumer's
+    const Clock::time_point now = Clock::now();
+    if (now - asked < std::chrono::microseconds(500)) return;
+    asked = now;
     vk::renderer::CollectOcclusionQueries(WriteEndRecord);
 }
 

@@ -74,6 +74,9 @@ jobs:
       - name: Test the script interpreter's compile-time hint
         run: python3 -B tests/tune_ppc_test.py
 
+      - name: Test the job worker's nap
+        run: python3 -B tests/job_nap_test.py
+
       - name: Test the release's 'fixed in' replies
         run: python3 -B tests/release_discord_test.py
 

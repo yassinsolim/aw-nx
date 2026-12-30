@@ -7,7 +7,8 @@
 //     load handed over, the forms in the order they were asked for; a loaded
 //     shader a draw then asks for goes to the front.
 //   * The optimiser's queue: a fast link's optimised link ahead of every
-//     form's pipeline, each kind in the order asked for.
+//     form's pipeline, each kind in the order asked for; of the forms the
+//     consumer holds back, the one most is drawn without next (Heaviest).
 //   * What a worker takes (Next): in play nothing of the load's; a form only
 //     while no fast link waits for its optimised link, the forms held passed
 //     over for the load's shaders outside play.
@@ -24,6 +25,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <deque>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -215,6 +217,37 @@ namespace
                           " ms: the longest wait is that without forms, plus one link");
             }
     }
+
+    using vk::renderer::order::Heaviest;
+
+    // The forms' links: the one most is drawn without, whichever was asked
+    // for first, each once.
+    void Heavy()
+    {
+        struct Form { uint64_t indices; bool handed; };
+        std::map<std::string, Form> forms{ { "a", { 30, false } }, { "b", { 900, false } },
+                                           { "c", { 0, false } }, { "d", { 5000, true } } };
+        std::string taken;
+        for (auto form = Heaviest(forms); form != forms.end(); form = Heaviest(forms))
+        {
+            taken += form->first;
+            form->second.handed = true;
+            if (form->first == "b") forms["e"] = { 40, false };   // asked for meanwhile
+        }
+        Check(taken == "beac", "the heaviest form first, those handed over passed by: " + taken);
+    }
+
+    // The optimiser gives way to the title until a fast link that writes no
+    // colour has been drawn for more than a second, and never for a form.
+    void Sharing()
+    {
+        using namespace std::chrono_literals;
+        using vk::renderer::order::TakesItsShare;
+        Check(!TakesItsShare(Rank::Drawn, 600ms, true), "a link in time leaves the cores to the title");
+        Check(TakesItsShare(Rank::Drawn, 1500ms, true), "a late one takes its share of them");
+        Check(!TakesItsShare(Rank::Drawn, 60s, false), "not where a fast link draws its colours");
+        Check(!TakesItsShare(Rank::Form, 60s, true), "nor for a form, which nothing waits for");
+    }
 }
 
 int main()
@@ -223,6 +256,8 @@ int main()
     Optimiser();
     Taking();
     DropPods();
+    Heavy();
+    Sharing();
     std::printf("job-order: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

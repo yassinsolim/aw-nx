@@ -7,6 +7,168 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **A copy of a whole picture is handed over, not made.** Where the title
+  resolves a surface it then clears or draws over, the texture takes the
+  surface's image and the surface another (`MW2_CHIP_CUTS=exchange`), and where
+  the scene is drawn smaller than the title asked, the copies its last effects
+  read stay at that size (`parts`; not the same picture to the bit: they are
+  read with one filter instead of two). In turns inside one launch on a Switch
+  OLED at stock clocks: Terrace 0.46 +- 0.07 ms a frame, Exo Zombies
+  0.83 +- 0.25.
+
+- **The finished frame goes to the window once.** The display's colour table
+  is applied in the pass that writes the window, and worked out as the curve it
+  is instead of looked up three times a pixel (`MW2_CHIP_CUTS=straight`; a
+  pixel is at most one step of 255 beside the table's). In turns inside one
+  launch, the chip's time a frame at stock clocks: Terrace 16.8 to 15.8 ms,
+  Exo Zombies 19.1 to 18.1, Terminus 25.4 to 23.5.
+
+- **Pixel shaders ask the chip for a texture directly.** The renderer hands
+  them the texture and sampler numbers the hardware takes, instead of a place
+  in a table of the driver's to read them from (`MW2_TEXTURE_HANDLES=0` for the
+  table; needs this repository's Mesa patch). 126 of the title's pixel shaders
+  compile to 414 instructions on average, from 528, together with the gamma of
+  a texture read worked out in fewer. Not measured apart.
+
+- **The words of a vertex are fetched together.** NVK checked each word of a
+  vertex against the end of its buffer with a branch of its own; one check
+  serves the whole vertex (`switch/patches/mesa-mw2nx.patch`). The world's most
+  drawn vertex shader is 231 instructions, from 291.
+
+- **A first launch shows its walls sooner.** After an update that changes the
+  shaders every pipeline is made anew, and on the console one draws without
+  colour until its final link is in. That work had only what time the title's
+  threads left; it takes its share now once a link is a second late.
+
+- **The game's own code runs in fewer instructions.** The recompiler keeps a
+  guest register in memory across every instruction; where no other function
+  can see it, it is a local variable now (more than half of all their uses),
+  so the compiler keeps it in a processor register (`LOCAL=1`,
+  `tools/local_registers.py`). Turning a vector's bytes round, and packing and
+  unpacking normals, are operations the compiler knows (`VECTORS=1`,
+  `switch/ppc/guest_vector.h`), and stores to a thread's stack are not marked
+  for the write watch (`AW_NX_SP_UNMARKED=1`). Every function of the campaign
+  and of multiplayer was run in both forms on made-up memory and registers:
+  eight differ, in the sign or payload of a NaN they store. Terrace on a
+  Switch OLED at stock clocks, one launch each on the same slot: 28.8 to
+  28.0 ms a frame. `switch/setup.sh` builds so unless told `--build plain`.
+
+- **Single-precision arithmetic stays in single precision.** The recompiler
+  computes a guest's `fadds` in double precision and rounds; where every
+  operand is a single already, and the result is the same bits, one
+  single-precision instruction does it (`SINGLES=1`, `tools/single_floats.py`;
+  83% of multiplayer's scalar floating point). Every function was run in both
+  forms: 6 of multiplayer's 41,118 and 8 of the campaign's 40,005 differ, in
+  the last bit of a value or in a NaN's sign. Terrace at stock clocks, against
+  two launches without it: 24.3 and 24.5 to 23.7 ms a frame.
+
+- **The renderer's thread looks things up less.** Pipelines, a shader's forms
+  and fetch constants that are those of the draw before are found without a
+  lock or a map, and it asks the chip whether a frame is finished every
+  500 µs at most. Not measured apart.
+
+- **Multiplayer's own code is compiled with a console's counts as well**
+  (`switch/pgo/awmp17.profdata`, Terrace and Exo Zombies), and the campaign's
+  are recorded again from its present form. Not measured apart.
+
+- **Four of the game's busiest routines are the host's own code.** The walk
+  that finds what of a map is in view, its two copies of memory and the sort
+  of the streamed images by priority (`MW2_NATIVE_ROUTINES=0` for the title's own). The
+  results are the same bits: each was compared with the originals of all
+  three executables. The two taking turns every 45 frames inside one launch
+  on a Switch OLED at stock clocks: Terrace 27.7 to 26.6 ms a frame, Exo
+  Zombies 25.4 to 24.9 (the second copy, the sound's, came later and was not
+  measured apart).
+
+- **Small things far off are not drawn, on the Switch.** A map's own fixed
+  models (props, litter, cables, plants) that would be fewer than 24 lines
+  tall in a 720-line picture are left out. It shows: they come in as the view
+  nears them. Players, weapons, vehicles, effects and whatever a script moves
+  are never left out. `MW2_SMALL_MODELS=0` draws everything. In turns inside
+  one launch: Terrace 0.8 ms and 168 draws a frame, Exo Zombies 1.4 ms and 277.
+
+- **What to stream is worked out every second frame, on the Switch.** The title
+  gives every texture and mesh in view a priority each frame and sorts them
+  all. It leaves a pass out by itself where the last is not finished; that is
+  used for every other frame (`MW2_STREAM_EVERY=1` for every one). A surface
+  may sharpen a frame later. Terrace in turns inside one launch: 26.8 to
+  26.1 ms a frame.
+
+- **Near surfaces are drawn once a frame, not twice.** The title draws near
+  opaque surfaces for their depth alone before it draws them in colour, which
+  spares a console's pixels; on the Switch the extra draws cost more than the
+  pixels do. `MW2_DEPTH_PREPASS=none` asks the title for none of it through
+  its own console, and is the Switch's default (`near` keeps the title's).
+  Terrace on a Switch OLED at stock clocks, the two taking turns every 45
+  frames inside one launch: 2766 to 2259 draws and 30.6 to 29.0 ms a frame.
+
+- **The game's idle workers sleep.** Between jobs its worker threads turned
+  round and round on the job list, on cores the renderer and the game's own
+  thread were waiting for (7% of all processor time in Terminus). They nap
+  100 µs between looks now (`MW2_JOB_NAP=<µs>`, 0 as before). Same Terrace
+  run: a further 0.7 ms a frame.
+
+- **The game keeps off the core Horizon keeps for the system.** Where a loader
+  let it, it ran on the fourth core as well; it uses cores 0 to 2 now unless
+  `MW2_CORE3=1` asks for the fourth.
+
+- **A choice, off.** `MW2_CLOCKS=gpu384` asks the system for its own 384 MHz
+  handheld configuration (a game that asks for nothing gets 307.2 MHz), and
+  gives it back at exit.
+
+- **The campaign's own code is compiled with what a console counted of it.**
+  `switch/setup.sh` builds a title's recompiled code with its counts where
+  `switch/pgo/` has them (`aw.profdata`, Terminus on a Switch OLED), with
+  calls straight to the functions nothing hooks and the generated files
+  optimised together (ThinLTO). Terminus at stock clocks, one launch each on
+  the same runtime: 28.9 to 30.8 fps on average, 30.8 to 28.8 ms at the
+  median. Direct calls and ThinLTO without the counts gained nothing.
+  `setup.sh --build plain` builds as before. Every build, plain ones too, now
+  gives a negated multiply-add's NaN the sign the Xbox 360's processor does
+  (`switch/ppc/guest_fp.h`).
+
+- **The world takes the chip a sixth less time in the campaign's heaviest
+  scenes.** A vertex shader wrote every output its pixel shader has a register
+  for, and those registers are its scratch as well: 12.6 vec4 outputs a pixel
+  shader in the campaign and 11.4 in multiplayer, where the pixel shader can
+  still see 6.4 and 5.7. It now writes those alone
+  (`runtime/gpu/vulkan/interpolator_live.h`, part of `MW2_LEAN_VS=1`, the
+  Switch's default). Terminus on a Switch OLED at stock clocks (the chip at
+  307.2 MHz), the two taking turns inside one launch: the chip's 41.3 to
+  34.2 ms a frame at 4,000 draws and more, 33.4 to 28.4 over the run. The
+  frame there takes what it did, for the renderer's own thread holds it back
+  (49 ms); where the chip does, the frame gains.
+
+- **The shaders that cost the most get their lean form first.** `MW2_LEAN_VS`
+  draws a vertex shader in the module that fits everything until the
+  optimiser has linked the form of it that fits the draw, and the optimiser
+  took those in the order they were first drawn: a costly one could wait
+  behind hundreds that hardly draw. It takes the one the most indices were
+  drawn without next (`order::Heaviest`, `tests/job_order_test.cpp`).
+
+- **Sounds start without setting a decoder up, and without the end of another
+  sound.** Every sound of another rate or channel count than the last one its
+  hardware context played opened an XMA decoder, which builds its transforms'
+  tables. Decoders are kept and handed on by kind now
+  (`runtime/apu/decoder_pool.h`), and decoding itself is cheaper
+  (`third_party/ffmpeg-xenia/CMakeLists.txt`). A context given to a new sound of
+  the same kind also kept the last half frame of the old one and mixed it into
+  the start of the new: FFmpeg's codec had no flush, so the call that should
+  have cleared it did nothing. Checked on 133 pieces of the game's own sound
+  files: a flushed decoder gives the samples a new one does, and the new code
+  those of the old, on Arm to the last digit of a float. In Terminus on a
+  Switch OLED at stock clocks the sound's threads took 41% of a core, against
+  52% and 59% in two launches before the change.
+
+- **The frame log no longer holds up the frames it times.** `MW2_FRAME_LOG`
+  (off unless asked for, so nothing changes for players) wrote its lines to
+  the SD card from the renderer's thread: in one Terminus run on a Switch
+  OLED at stock clocks the world frames that wrote took 194 ms and the others
+  36. A thread of its own writes them now, once a second, and those frames
+  take what the others do (39 and 40 ms). The bursts of long frames noted
+  under the recorded profile below came from runs with the log on, and this
+  is probably what they were.
+
 - **Exo Zombies no longer starts as plain multiplayer when the SD card is full.**
   The launcher left the game's launch data (what names the zombies mode) in
   a file written in place; a card that could not take it left an empty or

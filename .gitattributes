@@ -10,3 +10,5 @@ setup/*.cmd text eol=crlf
 # Run by bash on the relay's host as it was checked out (docs/perf-reports.md):
 # a CRLF checkout fails at its first line.
 relay/perf-setup.sh text eol=lf
+# What a console counted of the recompiled code (switch/pgo/pgo_check.py --merge).
+*.profdata binary

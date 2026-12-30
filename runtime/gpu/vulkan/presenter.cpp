@@ -16,6 +16,8 @@
 #include "hud.h"
 #include "sharpen.h"
 #include "toast_draw.h"
+#include "window_table.h"
+#include "../draw_cuts.h"
 
 #if !defined(MW2_HAVE_VULKAN) || (!defined(MW2_USE_SDL) && !defined(MW2_ANDROID) && !defined(MW2_SWITCH))
 // Without a loader or a window system there is nothing to present to; the rest
@@ -25,6 +27,8 @@ void     vk::ShowWindow()      {}
 void     vk::StopPresenting()  {}
 void     vk::Stop()            {}
 void     vk::ShowImage(void*, uint32_t, uint32_t, uint64_t) {}
+void     vk::ShowStraight(void*, void*, const uint32_t*, uint32_t, uint32_t, uint64_t) {}
+bool     vk::TakesStraight(uint32_t, uint32_t) { return false; }
 void     vk::WaitUntilTaken(uint64_t, bool (*)()) {}
 void     vk::WaitForDisplay(uint64_t, bool (*)()) {}
 uint64_t vk::GuestBlankPeriod() { return 0; }
@@ -177,7 +181,12 @@ namespace
             VkImage image = VK_NULL_HANDLE;
             uint32_t width = 0, height = 0;
             uint64_t serial = 0;
+            // Set for a frame shown by ShowStraight.
+            VkImageView view = VK_NULL_HANDLE;
+            const uint32_t* table = nullptr;
         };
+        // The size of frame the window can take straight, width over height; 0 none.
+        std::atomic<uint64_t> straight{ 0 };
         std::mutex lock;
         std::condition_variable wake, takenWake;
         std::deque<Queued> frameQueue;
@@ -716,6 +725,7 @@ namespace
             // The sharpening's and the popup's views of the old one's images go before them.
             vk::sharpen::ForgetTargets();
             vk::toast_draw::ForgetTargets();
+            vk::window_table::ForgetTargets();
             if (old) vkDestroySwapchainKHR(g.device, old, nullptr);
             g.swapchain = ok ? made : VK_NULL_HANDLE;
             std::lock_guard waiting(g.waitLock);
@@ -1117,6 +1127,21 @@ namespace
         return true;
     }
 
+    // A frame shown by ShowStraight, for a copy out of it and back.
+    void StraightLayout(VkCommandBuffer commands, VkImage image, bool copied)
+    {
+        constexpr VkImageLayout kRead = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                kCopied = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        if (copied)
+            vk::util::Barrier(commands, image, VK_IMAGE_ASPECT_COLOR_BIT, kRead, kCopied,
+                              VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        else
+            vk::util::Barrier(commands, image, VK_IMAGE_ASPECT_COLOR_BIT, kCopied, kRead,
+                              VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+                              VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    }
+
     // The screen open over the middle of the swapchain image, which is in
     // TRANSFER_DST layout: over a blur of the game, faded in and out
     // (backdrop.h), or else copied over as it is.
@@ -1206,7 +1231,11 @@ namespace
                 for (const Frame& other : g.frames)
                     if (&other != &frame) vkWaitForFences(g.device, 1, &other.inFlight, VK_TRUE, UINT64_MAX);
             };
+            // The backdrop copies out of the frame.
+            const bool move = shown.view && shown.image;
+            if (move) StraightLayout(frame.commands, shown.image, true);
             vk::backdrop::Record(draw);
+            if (move) StraightLayout(frame.commands, shown.image, false);
             return;
         }
 
@@ -1382,6 +1411,14 @@ namespace
                 g_mouse.picture[3] = frameTo.y;
             }
 #endif
+            const bool wholeWindow = !frameFrom.x && !frameFrom.y && shown.width == g.extent.width &&
+                                     shown.height == g.extent.height;
+            const bool straight = shown.view && wholeWindow &&
+                vk::window_table::Record({ frame.commands, g.frameIndex, image, g.extent, shown.view, shown.table });
+            // One that was on its way when the window changed is copied like
+            // any other, without the table.
+            const bool move = shown.view && !straight;
+            if (move) StraightLayout(frame.commands, shown.image, true);
             // Sharpened into its place (sharpen.h), or else copied: the bars
             // are cleared first; the clear covers the whole image and the blit
             // paints over the middle, which is cheaper than working out the bars.
@@ -1395,7 +1432,7 @@ namespace
             sharpened.frame = shown.image;
             sharpened.from = { frameFrom.x, frameFrom.y };
             sharpened.to = { frameTo.x, frameTo.y };
-            if (!vk::sharpen::Record(sharpened))
+            if (!straight && !vk::sharpen::Record(sharpened))
             {
                 const bool bars = blit.dstOffsets[0].x || blit.dstOffsets[0].y;
                 if (bars)
@@ -1413,6 +1450,7 @@ namespace
                 vkCmdBlitImage(frame.commands, shown.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
             }
+            if (move) StraightLayout(frame.commands, shown.image, false);
         }
         else
         {
@@ -1424,6 +1462,12 @@ namespace
             vkCmdClearColorImage(frame.commands, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &colour, 1, &range);
         }
         DrawOverlay(frame, image, shown, frameFrom, frameTo);
+        // What the renderer may hand over from now on: not a frame that is to
+        // be shown twice, sharpened, or be the backdrop of a screen of ours.
+        const bool takes = gpu::chip_cuts::Straight() && g.overlay.fade <= 0 && !vk::sharpen::Asked() &&
+                           frame_rate::ConsoleBlanks() != 2 &&
+                           vk::window_table::Ready(g.device, g.physical, g.swapchainFormat);
+        g.straight.store(takes ? uint64_t(g.extent.width) << 32 | g.extent.height : 0, std::memory_order_relaxed);
         DrawToast(frame, image, frameFrom, frameTo);
         if (vk::hud::On())
         {
@@ -1544,6 +1588,7 @@ namespace
             vk::backdrop::Destroy();
             vk::sharpen::Destroy();
             vk::toast_draw::Destroy();
+            vk::window_table::Destroy();
             vk::hud::Destroy(g.device);
             DestroyOverlay();
             for (auto& frame : g.frames)
@@ -2011,12 +2056,23 @@ void vk::ShowWindow()
 
 void vk::ShowImage(void* image, uint32_t width, uint32_t height, uint64_t serial)
 {
+    ShowStraight(image, nullptr, nullptr, width, height, serial);
+}
+
+void vk::ShowStraight(void* image, void* view, const uint32_t* table, uint32_t width, uint32_t height,
+                      uint64_t serial)
+{
     if (!g.running.load(std::memory_order_relaxed)) return;
     std::lock_guard lock(g.lock);
     g.finishedNs[serial % Presenter::kFinishTimes].store(Nanoseconds(), std::memory_order_relaxed);
-    g.frameQueue.push_back({ static_cast<VkImage>(image), width, height, serial });
+    g.frameQueue.push_back({ static_cast<VkImage>(image), width, height, serial, static_cast<VkImageView>(view), table });
     g.lastQueued.store(serial, std::memory_order_relaxed);
     g.wake.notify_one();
+}
+
+bool vk::TakesStraight(uint32_t width, uint32_t height)
+{
+    return g.straight.load(std::memory_order_relaxed) == (uint64_t(width) << 32 | height);
 }
 
 void vk::WaitUntilTaken(uint64_t serial, bool (*meanwhile)())

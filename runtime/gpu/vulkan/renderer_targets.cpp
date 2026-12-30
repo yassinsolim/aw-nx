@@ -3,7 +3,9 @@
 #include "renderer_state.h"
 #include "../../log.h"
 #include "../../report.h"
+#include "../draw_cuts.h"
 #include "aliased_clear.h"
+#include "texture_formats.h"
 
 #include <algorithm>
 #include <cmath>
@@ -115,6 +117,19 @@ namespace vk::renderer::detail
         info.usage = usage;
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        // One that can take a resolve's place is seen as a copy's image is
+        // (MakeResolveImage).
+        const VkFormat srgb = target.exchanges ? VkFormat(vk::formats::SrgbFormatFor(target.format))
+                                               : VK_FORMAT_UNDEFINED;
+        const VkFormat both[2] = { target.format, srgb };
+        VkImageFormatListCreateInfo list{ VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO };
+        list.viewFormatCount = 2;
+        list.pViewFormats = both;
+        if (srgb != VK_FORMAT_UNDEFINED)
+        {
+            info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+            info.pNext = &list;
+        }
         if (vkCreateImage(g.device, &info, nullptr, &target.image) != VK_SUCCESS)
         {
             target.image = VK_NULL_HANDLE;
@@ -164,6 +179,12 @@ namespace vk::renderer::detail
                 target.image = VK_NULL_HANDLE;
                 target.memory = VK_NULL_HANDLE;
                 return false;
+            }
+            if (srgb != VK_FORMAT_UNDEFINED)
+            {
+                view.format = srgb;
+                if (vkCreateImageView(g.device, &view, nullptr, &target.gammaView) != VK_SUCCESS)
+                    target.gammaView = VK_NULL_HANDLE;
             }
         }
         return true;
@@ -320,6 +341,7 @@ namespace vk::renderer::detail
     void ClearColour(Target& target, uint32_t packed)
     {
         PostSceneCleared(target);
+        LetGoOf(target);
         VkClearColorValue value{};
         value.float32[0] = ((packed >> 16) & 0xFF) / 255.0f;
         value.float32[1] = ((packed >>  8) & 0xFF) / 255.0f;
@@ -349,6 +371,7 @@ namespace vk::renderer::detail
     // passes leave it in.
     static void ClearColourPart(Target& target, uint32_t packed, uint32_t width, uint32_t height)
     {
+        TakeBack(target);
         VkClearValue value{};
         value.color.float32[0] = ((packed >> 16) & 0xFF) / 255.0f;
         value.color.float32[1] = ((packed >>  8) & 0xFF) / 255.0f;
@@ -452,6 +475,8 @@ namespace vk::renderer::detail
     void DestroyTarget(Target& target)
     {
         InvalidateFramebuffers();
+        LetGoOf(target);
+        if (target.gammaView) vkDestroyImageView(g.device, target.gammaView, nullptr);
         if (target.view) vkDestroyImageView(g.device, target.view, nullptr);
         if (target.image) vkDestroyImage(g.device, target.image, nullptr);
         if (target.memory) vkFreeMemory(g.device, target.memory, nullptr);
@@ -521,6 +546,7 @@ namespace vk::renderer::detail
     // the rectangle is resolved into the twin first. Outside any render pass.
     VkImage BeginReadingColour(Target& target, VkOffset2D at, uint32_t width, uint32_t height)
     {
+        TakeBack(target);
         if (target.samples == VK_SAMPLE_COUNT_1_BIT)
         {
             RecordBarrier(target.image, VK_IMAGE_ASPECT_COLOR_BIT,
@@ -551,6 +577,79 @@ namespace vk::renderer::detail
                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                       VK_ACCESS_TRANSFER_READ_BIT, kColourAccess,
                       VK_PIPELINE_STAGE_TRANSFER_BIT, kColourStages);
+    }
+
+    bool ImagesExchange()
+    {
+        static const bool can = !vk::pipeline::LegacyMode() &&
+                                (gpu::chip_cuts::Exchange() || PlayTurnWants(kPlayExchange));
+        return can;
+    }
+
+    void LetGoOf(Target& target)
+    {
+        if (!target.lent) return;
+        target.lent->lentBy = nullptr;
+        target.lent = nullptr;
+    }
+
+    bool ExchangeImages(Target& source, Resolved& into)
+    {
+        if (!gpu::chip_cuts::Exchange() || !source.exchanges || !into.exchanges || into.volume ||
+            source.width != into.width || source.height != into.height || source.scale != into.scale ||
+            source.format != into.format)
+            return false;
+        TakeBack(source);
+        std::swap(source.image, into.image);
+        std::swap(source.memory, into.memory);
+        std::swap(source.view, into.view);
+        std::swap(source.gammaView, into.gammaView);
+        std::swap(source.number, into.number);
+        source.lent = &into;
+        into.lentBy = &source;
+        RecordBarrier(into.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                      kColourStages, kShaderStages);
+        // After the draws that sampled what this image held as a copy.
+        RecordBarrier(source.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                      0, kColourAccess, kShaderStages, kColourStages);
+        if (!g.imagesExchanged++)
+            LOGI("renderer: a resolve of a whole %ux%u surface hands its image over (MW2_CHIP_CUTS=exchange)",
+                 into.width * into.scale, into.height * into.scale);
+        return true;
+    }
+
+    void TakeBack(Target& target)
+    {
+        if (!target.lent) return;
+        const Resolved& copy = *target.lent;
+        LetGoOf(target);
+        g.imagesCopiedBack++;
+        RecordBarrier(copy.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      0, VK_ACCESS_TRANSFER_READ_BIT, kShaderStages, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        RecordBarrier(target.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                      0, VK_ACCESS_TRANSFER_WRITE_BIT, kColourStages, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkImageCopy whole{};
+        whole.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        whole.dstSubresource = whole.srcSubresource;
+        whole.extent = { target.width * target.scale, target.height * target.scale, 1 };
+        const VkImage from = copy.image, to = target.image;
+        Record([=](VkCommandBuffer command) {
+            vkCmdCopyImage(command, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &whole);
+        });
+        RecordBarrier(target.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                      VK_ACCESS_TRANSFER_WRITE_BIT, kColourAccess,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT, kColourStages);
+        RecordBarrier(copy.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                      0, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, kShaderStages);
+        PassTimesMark("a surface's contents copied back %ux%u", whole.extent.width, whole.extent.height);
     }
 
     // The same for a depth target, whose resolve is a render pass over the
@@ -702,6 +801,8 @@ namespace vk::renderer::detail
         target.guestFormat = guestFormat;
         target.samples = HostSamples(key.samples);
         target.stretches = Stretches(target.format, key.depth);
+        target.exchanges = !key.depth && target.samples == VK_SAMPLE_COUNT_1_BIT && ImagesExchange();
+        if (target.exchanges) target.number = ++g.imagesNumbered;
         if (target.format == VK_FORMAT_UNDEFINED) { Skip("render target format"); return nullptr; }
 
         // TRANSFER_DST because targets are cleared with transfer commands --
@@ -877,10 +978,11 @@ namespace vk::renderer::detail
         g.legacyRenderPasses.clear();
     }
 
-    void BeginRendering(const Target& colour, const Target& depth, uint32_t width,
-                        uint32_t height)
+    void BeginRendering(Target& colour, const Target& depth, uint32_t width,
+                        uint32_t height, bool writesColour)
     {
         EndPass();
+        if (writesColour) TakeBack(colour);
         PassTimesOpen(colour, uint32_t(colour.samples));
         const VkImageView colourView = colour.view, depthView = depth.view;
         if (!colourView && !depthView) return;

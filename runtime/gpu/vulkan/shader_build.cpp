@@ -196,8 +196,9 @@ vk::shaders::Built vk::shaders::Build(shader::Type type, const uint32_t* code, s
                                               ? shader::VertexOrder::Host : shader::VertexOrder::Guest,
                                           vk::pipeline::VertexTexels()
                                               ? shader::VertexArena::Texels : shader::VertexArena::Storage,
-                                          vk::pipeline::PixelTexels()
-                                              ? shader::PixelArena::Texels : shader::PixelArena::Storage,
+                                          vk::pipeline::HardwareHandles() ? shader::PixelArena::Handles
+                                              : vk::pipeline::PixelTexels() ? shader::PixelArena::Texels
+                                                                            : shader::PixelArena::Storage,
                                           vk::pipeline::UniformVertexConstants()
                                               ? shader::VertexConstants::Uniform : shader::VertexConstants::Arena,
                                           made);

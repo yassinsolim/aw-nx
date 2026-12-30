@@ -217,10 +217,10 @@ namespace
         else RemoveLeft();
     }
 
-    // MW2_CLOCKS=gpu460, the launcher's Handheld boost: the graphics chip at
-    // 460.8 MHz instead of 307.2 while the console is in the hand. It is the
-    // system's own configuration for a game that needs the chip there
-    // (clock_choice.h's kHandheldBoost), asked of apm for the hand alone
+    // MW2_CLOCKS=gpu384 and gpu460, the launcher's two handheld boosts: the
+    // graphics chip at 384 or 460.8 MHz instead of 307.2 while the console is
+    // in the hand. Each is the system's own configuration for a game that asks
+    // (clock_choice.h's HandheldAsked), asked of apm for the hand alone
     // (apm keeps a configuration for each of its two modes, and the dock's is
     // not touched): the game sets no clock, and the CPU and the memory stay
     // as they are. It is asked once, at the start, in the hand or docked.
@@ -232,7 +232,7 @@ namespace
     // game's request. The configuration the session had before comes back at
     // exit, or at the next start (clocks.txt, UndoApm).
     std::atomic<bool> g_handheldHeld{ false };
-    u32 g_handheldBefore = 0;
+    u32 g_handheldBefore = 0, g_handheldAsked = 0;
 
     bool Near(u32 hz, u32 rate) { return (hz > rate ? hz - rate : rate - hz) <= 1000000u; }
 
@@ -260,8 +260,9 @@ namespace
         return R_SUCCEEDED(appletGetCurrentPerformanceConfiguration(&now)) ? now : 0;
     }
 
-    // True: the system holds the game's request, which is to be given back.
-    bool AskHandheld()
+    // `asked`: one of clock_choice.h's handheld configurations. True: the
+    // system holds the game's request, which is to be given back.
+    bool AskHandheld(u32 asked)
     {
         u32 before = 0;
         Result rc = apmGetPerformanceConfiguration(ApmPerformanceMode_Normal, &before);
@@ -271,7 +272,7 @@ namespace
                  " console's own clocks", unsigned(rc));
             return false;
         }
-        if (before == clocks::kHandheldBoost)
+        if (before == asked)
         {
             LOGI("clocks: the handheld boost: the system's configuration for the hand is %08X already; nothing is"
                  " asked, and nothing is given back at exit", unsigned(before));
@@ -280,28 +281,29 @@ namespace
         clocks::Left left;
         left.apm = true;
         left.before = before;
-        left.asked = clocks::kHandheldBoost;
+        left.asked = asked;
         // Written before it is asked: a run the system ends in between is
         // undone as one that had asked.
         g_handheldBefore = before;
+        g_handheldAsked = asked;
         g_handheldHeld.store(true);
         WriteLeft(left);
-        rc = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, clocks::kHandheldBoost);
+        rc = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, asked);
         if (R_FAILED(rc))
         {
             g_handheldHeld.store(false);
             RemoveLeft();
             LOGW("clocks: the system's apm does not take the handheld configuration %08X (result %08X%s): the"
-                 " console's own clocks", unsigned(clocks::kHandheldBoost), unsigned(rc),
+                 " console's own clocks", unsigned(asked), unsigned(rc),
                  horizon::Docked() ? ", asked while docked" : "");
             return false;
         }
-        const u32 wanted = clocks::Find(clocks::kHandheldBoost)->gpuHz;
+        const u32 wanted = clocks::Find(asked)->gpuHz;
         if (horizon::Docked())
         {
             LOGI("clocks: the handheld boost is asked of the system (apm configuration %08X for the hand, %08X before"
                  " it): docked, nothing changes now; in the hand it is the GPU at %.1f MHz",
-                 unsigned(clocks::kHandheldBoost), unsigned(before), wanted / 1e6);
+                 unsigned(asked), unsigned(before), wanted / 1e6);
             return true;
         }
         u32 took = 0;
@@ -309,11 +311,11 @@ namespace
         if (Near(hz, wanted))
             LOGI("clocks: the handheld boost is asked of the system (apm configuration %08X for the hand, %08X before"
                  " it): the GPU at %.1f MHz %u ms on, with %08X in place by the system's word",
-                 unsigned(clocks::kHandheldBoost), unsigned(before), hz / 1e6, took, unsigned(InPlace()));
+                 unsigned(asked), unsigned(before), hz / 1e6, took, unsigned(InPlace()));
         else
             LOGW("clocks: the handheld boost is asked of the system (apm configuration %08X for the hand, %08X before"
                  " it) and the GPU is at %.1f MHz, not %.1f, %u ms on, with %08X in place by the system's word: %s",
-                 unsigned(clocks::kHandheldBoost), unsigned(before), hz / 1e6, wanted / 1e6, took, unsigned(InPlace()),
+                 unsigned(asked), unsigned(before), hz / 1e6, wanted / 1e6, took, unsigned(InPlace()),
                  HasService("hoc:clk")   ? "Horizon-OC's hoc-clk has a setting of its own for the GPU (an override, a"
                                            " profile or its governor), which goes over a game's request; the request"
                                            " shows when that is cleared"
@@ -346,7 +348,7 @@ namespace
         // Read back for the log: until the GPU leaves the boost's rate, a
         // second at most.
         u32 took = 0;
-        const u32 hz = GpuOnce(clocks::Find(clocks::kHandheldBoost)->gpuHz, true, 1000, took);
+        const u32 hz = GpuOnce(clocks::Find(g_handheldAsked)->gpuHz, true, 1000, took);
         LOGI("clocks: given back to the system: its handheld configuration %08X again; the GPU at %.1f MHz %u ms on",
              unsigned(g_handheldBefore), hz / 1e6, took);
     }
@@ -1108,6 +1110,18 @@ void horizon::ApplyDefaults()
     // glow, veil, chromatic aberration and distortion are 13% of its frame
     // (gpu/d3d_hooks.cpp). MW2_POST=full keeps them.
     setenv("MW2_POST", "light", 0);
+    // The title draws near opaque surfaces twice, their depth first. That
+    // spares a console's pixels; here the draws cost more than the pixels:
+    // 510 of 2766 of them and 1.5 ms of 30.6 in a Terrace match, on the same
+    // stretch of play (gpu/depth_prepass.h). MW2_DEPTH_PREPASS=near keeps it.
+    setenv("MW2_DEPTH_PREPASS", "none", 0);
+    // A map's own fixed models under 24 of 720 lines tall are not drawn: 168
+    // draws and 0.8 ms of Terrace's frame, 277 and 1.4 of Exo Zombies'
+    // (small_models.h). MW2_SMALL_MODELS=0 draws them.
+    setenv("MW2_SMALL_MODELS", "24", 0);
+    // What to stream is worked out every second frame: 0.7 ms of Terrace's
+    // (stream_rate.cpp). MW2_STREAM_EVERY=1 is the console's.
+    setenv("MW2_STREAM_EVERY", "2", 0);
     // The title's 2x and 4x surfaces at one sample, as on Android; every
     // figure in docs/switches.md was taken so. MW2_NO_MSAA=0 multisamples.
     setenv("MW2_NO_MSAA", "1", 0);
@@ -1285,11 +1299,11 @@ void horizon::ApplyDefaults()
     // The answers are the same ones. What it gives here is not measured. 0
     // in .env turns it off.
     setenv("MW2_WATCH_WIDE", "1", 0);
-    // Left off: MW2_VIEW_CULL leaves draws out, and MW2_TEXTURE_TRUST_WATCH
-    // is not measured here on its own. In play in the hand (the chip's 18.9
-    // ms of the frame's 21.4) all of the thread's levers and the cull with
-    // the balance made no difference to the frame (+0.1 +- 0.8 and +0.2 +-
-    // 0.9 ms, the same Terrace twice, 14 December 2026).
+    // Left off, measured in turns of 45 frames inside one launch at stock
+    // clocks (29 December 2026): MW2_TEXTURE_TRUST_WATCH made no difference
+    // (+0.06 +- 0.05 ms a frame at the Terrace, -0.13 +- 0.14 in Exo
+    // Zombies), and MW2_VIEW_CULL over it cost the renderer's thread 1.6 ms
+    // at the Terrace (Zombies +0.3 +- 0.2).
 #endif
     LOGI("switch: pipeline cache %s, shader cache %s, async pipelines %s, post effects %s, no MSAA %s, no shadow %s,"
          " host-order vertices %s, adaptive %s, detail bias %s",
@@ -1310,7 +1324,7 @@ void horizon::SetClocks()
     const char* setting = std::getenv("MW2_CLOCKS");
     g_choice = clocks::Parse(setting);
     if (!clocks::Known(setting))
-        LOGW("clocks: MW2_CLOCKS=%s is not console, gpu460, max or oc: the console's own clocks", setting);
+        LOGW("clocks: MW2_CLOCKS=%s is not console, gpu384, gpu460, max or oc: the console's own clocks", setting);
     if (R_FAILED(clkrstInitialize()))
     {
         LOGW("clocks: clkrst is not available; the system's clocks stay");
@@ -1355,7 +1369,8 @@ void horizon::SetClocks()
                  " game's takes its place while it plays, and it comes back at exit",
                  g_hocBefore[clocks::kCpu] / 1e6, g_hocBefore[clocks::kGpu] / 1e6, g_hocBefore[clocks::kMemory] / 1e6);
     }
-    const bool handheld = clocks::AsksHandheldBoost(setting) && AskHandheld();
+    const u32 configuration = clocks::HandheldAsked(setting);
+    const bool handheld = configuration && AskHandheld(configuration);
     if (leave)
     {
         // Read, never set: sys-clk, Horizon-OC and the system keep them.

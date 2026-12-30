@@ -40,6 +40,8 @@ bool     vk::pipeline::UniformVertexConstants() { return false; }
 bool     vk::pipeline::HostOrderVertices() { return false; }
 bool     vk::pipeline::VertexTexels() { return false; }
 bool     vk::pipeline::PixelTexels() { return false; }
+bool     vk::pipeline::HardwareHandles() { return false; }
+uint32_t vk::pipeline::TextureHandle(void*, void*) { return 0; }
 void     vk::pipeline::ArenaHasShadow(bool) {}
 bool     vk::pipeline::MirrorClampToEdge() { return false; }
 void     vk::pipeline::NoteFallback(const char*) {}
@@ -150,6 +152,7 @@ namespace
         bool shaderStats = false;
         PFN_vkGetPipelineExecutablePropertiesKHR getExecutableProperties = nullptr;
         PFN_vkGetPipelineExecutableStatisticsKHR getExecutableStatistics = nullptr;
+        PFN_vkGetImageViewHandleNVX getTextureHandle = nullptr;
         // MW2_SHADER_IR=<dir>, with the statistics: the driver's internal
         // representations of the executables, written there.
         const char* shaderIr = nullptr;
@@ -170,6 +173,7 @@ namespace
         bool uniformVertexConstants = false;
         bool vertexTexels = false;
         bool pixelTexels = false;
+        bool hardwareHandles = false;
         bool arenaShadow = false;
         // VK_KHR_sampler_mirror_clamp_to_edge is enabled: without it a sampler
         // may not be made with that address mode.
@@ -244,6 +248,25 @@ uint32_t vk::pipeline::GraphicsFamily(void* physical)
     for (uint32_t i = 0; i < families; i++)
         if (props[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) return i;
     return UINT32_MAX;
+}
+
+#ifdef MW2_SWITCH
+// Exported by Mesa as switch/build_mesa.sh builds it: the number of the
+// descriptor set whose arrays its compiler indexes by the hardware's handles.
+// Null with a Mesa that has no such set.
+extern "C" __attribute__((weak)) const uint32_t nvk_raw_handle_set;
+#endif
+
+namespace
+{
+    bool DriverTakesHandles()
+    {
+#ifdef MW2_SWITCH
+        return &nvk_raw_handle_set && nvk_raw_handle_set == bindings::kHandleSet;
+#else
+        return false;
+#endif
+    }
 }
 
 bool vk::pipeline::DeviceHasExtension(void* physical, const char* name)
@@ -729,6 +752,17 @@ bool vk::pipeline::CreateDevice(void* physicalDevice, uint32_t family,
             if (g.pixelTexels)
                 LOGI("vulkan: pixel shaders read the arena as texels: the alpha test, and a texel of the record"
                      " for each texture");
+            // A handle must be the same all over a subgroup, which only the
+            // waterfall sees to (shader::PixelRecord::Subgroup).
+            g.hardwareHandles = g.pixelTexels && g.subgroupPixelRecords &&
+                                driver.driverID == VK_DRIVER_ID_MESA_NVK && DriverTakesHandles() &&
+                                DeviceHasExtension(physical, VK_NVX_IMAGE_VIEW_HANDLE_EXTENSION_NAME) &&
+                                (!env::Text("MW2_TEXTURE_HANDLES") || env::Flag("MW2_TEXTURE_HANDLES"));
+            if (g.hardwareHandles)
+            {
+                extensions.push_back(VK_NVX_IMAGE_VIEW_HANDLE_EXTENSION_NAME);
+                LOGI("vulkan: pixel shaders sample by the hardware's own texture handles");
+            }
         }
         enabled.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
         indexing = VkPhysicalDeviceDescriptorIndexingFeatures{
@@ -879,6 +913,9 @@ bool vk::pipeline::CreateDevice(void* physicalDevice, uint32_t family,
     // rather than through the loader's dispatch (loader.h).
     vk::loader::LoadDevice(device);
 #endif
+    if (g.hardwareHandles)
+        g.getTextureHandle = PFN_vkGetImageViewHandleNVX(
+            vkGetDeviceProcAddr(device, "vkGetImageViewHandleNVX"));
     if (g.shaderStats)
     {
         g.getExecutableProperties = PFN_vkGetPipelineExecutablePropertiesKHR(
@@ -2807,6 +2844,15 @@ bool     vk::pipeline::HostOrderVertices()
 void     vk::pipeline::ArenaHasShadow(bool has) { g.arenaShadow = has; }
 bool     vk::pipeline::VertexTexels() { return g.vertexTexels; }
 bool     vk::pipeline::PixelTexels() { return g.pixelTexels; }
+bool     vk::pipeline::HardwareHandles() { return g.hardwareHandles; }
+uint32_t vk::pipeline::TextureHandle(void* view, void* sampler)
+{
+    VkImageViewHandleInfoNVX info{ VK_STRUCTURE_TYPE_IMAGE_VIEW_HANDLE_INFO_NVX };
+    info.imageView = static_cast<VkImageView>(view);
+    info.descriptorType = sampler ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    info.sampler = static_cast<VkSampler>(sampler);
+    return g.getTextureHandle(g.device, &info);
+}
 bool     vk::pipeline::MirrorClampToEdge() { return g.mirrorClamp; }
 void     vk::pipeline::NoteFallback(const char* what)
 {

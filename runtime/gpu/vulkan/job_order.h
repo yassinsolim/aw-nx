@@ -28,10 +28,12 @@
 // took that time: in Atlas (lf_t1 against lf_t0, 8 Dec 2026) the fast links
 // were drawn 842 ms on average and 17.3 s at the most, against 389 ms and
 // 4.1 s without forms, their optimised links about 10 s later. So a worker
-// takes a form only while no fast link waits for its optimised link (Next).
+// takes a form only while no fast link waits for its optimised link (Next),
+// and the optimiser stops giving way once the links are late (TakesItsShare).
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <utility>
 
@@ -75,5 +77,32 @@ namespace vk::renderer::order
             return job;
         }
         return queue.end();
+    }
+
+    // Whether the optimiser is to take its share of the cores with the title's
+    // threads for a job a draw has waited `waited` for, instead of only what
+    // they leave. `colourless`: a fast link writes no colour here (above).
+    // With a full pipeline cache a link takes a few hundred milliseconds and
+    // this never comes about. The first launch after the shaders or the driver
+    // changed makes them all: Terrace's map was drawn for minutes with walls
+    // and ground missing, 119 s a fast link on average, as the optimiser got
+    // about half a core (n27a, 29 Dec 2026).
+    inline bool TakesItsShare(Rank rank, std::chrono::steady_clock::duration waited, bool colourless)
+    {
+        return colourless && rank == Rank::Drawn && waited > std::chrono::seconds(1);
+    }
+
+    // The form to link next, or `forms.end()`: of those not handed to the
+    // optimiser yet, the one the most indices were drawn without. In the order
+    // they were first drawn, a level's most costly programs can wait behind
+    // hundreds of forms that hardly draw.
+    template <class Forms>
+    typename Forms::iterator Heaviest(Forms& forms)
+    {
+        auto heaviest = forms.end();
+        for (auto form = forms.begin(); form != forms.end(); ++form)
+            if (!form->second.handed && (heaviest == forms.end() || form->second.indices > heaviest->second.indices))
+                heaviest = form;
+        return heaviest;
     }
 }

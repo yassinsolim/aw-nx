@@ -23,6 +23,12 @@
 #   --no-sd               build the programs only (out/switch-*/*.nro)
 #   --titles "<list>"     which programs: aw (campaign), awmp (multiplayer), awmp17
 #                         (multiplayer with title update 17); default all that can be built
+#   --build <kind>        how the recompiled code is built: plain, direct,
+#                         direct-lto, direct-local-vec-single-lto or either of the last two with
+#                         -pgo (switch/build_ppc.sh says what each is). Default:
+#                         direct-local-vec-single-lto, with -pgo for a title whose profile is in
+#                         switch/pgo/. A kind other than plain has its programs in
+#                         out/switch-<title>-<kind>/<title>.nro
 #   --jobs <n>            parallel compiles (default: by the memory there is, 2 GB each)
 #   --build-mesa          build the NVK driver from source instead of downloading it
 #   --no-deps             do not install packages (they are there already)
@@ -36,17 +42,17 @@ cd "$ROOT"
 
 # The NVK driver as switch/build_mesa.sh makes it (MIT; no game code), from the
 # release that keeps it.
-NVK_COMMIT=1a8c1a66d6f
+NVK_COMMIT=1a8c1a66d6f-2
 NVK_FILE="aw-nx-nvk-sdk-$NVK_COMMIT.tar.xz"
 NVK_URL="https://github.com/yassinsolim/aw-nx/releases/download/nvk-sdk-$NVK_COMMIT/$NVK_FILE"
-NVK_SHA256=7960b4c201d37a1ce57d4ca43cbd36191f52f0a6d2fd5812f08d90bda85511e9
+NVK_SHA256=5d59eacb4ee7f115d380a58224490fb9ddaea773e427be8105fa768765744d5b
 
 usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"; exit "${1:-0}"; }
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;31msetup: %s\033[0m\n' "$*" >&2; exit 1; }
 
 GAME_ISO="" INSTALL_ISO="" DLC="" XEX_DIR="" XEXP="" SD="$ROOT/out/sd" TITLES="" JOBS=""
-BUILD_MESA=0 DEPS=1 YES=0
+BUILD_MESA=0 DEPS=1 YES=0 BUILD_KIND=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --game-iso)    GAME_ISO="$2"; shift 2 ;;
@@ -57,6 +63,7 @@ while [ $# -gt 0 ]; do
         --sd)          SD="$2"; shift 2 ;;
         --no-sd)       SD=""; shift ;;
         --titles)      TITLES="$2"; shift 2 ;;
+        --build)       BUILD_KIND="$2"; shift 2 ;;
         --jobs)        JOBS="$2"; shift 2 ;;
         --build-mesa)  BUILD_MESA=1; shift ;;
         --no-deps)     DEPS=0; shift ;;
@@ -65,6 +72,31 @@ while [ $# -gt 0 ]; do
         *) echo "setup: unknown option $1" >&2; usage 1 ;;
     esac
 done
+
+# --build names a kind of build by its folder's suffix. Without it a title is built the fastest
+# way measured, with the counts a console made of it where switch/pgo/ has them. switch/build.sh says where a kind's
+# program is made (program <title>).
+build_as() {
+    local title="$1" kind="$BUILD_KIND" options=(); shift
+    if [ -z "$kind" ]; then
+        kind=direct-local-vec-single-lto
+        [ ! -f "switch/pgo/$title.profdata" ] || kind=$kind-pgo
+    fi
+    case "$kind" in
+        plain) ;;
+        direct)         options=(DIRECT=1) ;;
+        direct-lto)     options=(DIRECT=1 LTO=1) ;;
+        direct-lto-pgo) options=(DIRECT=1 LTO=1 PGO=use) ;;
+        direct-local-vec-single-lto)     options=(AW_NX_SP_UNMARKED=1 DIRECT=1 LOCAL=1 VECTORS=1 SINGLES=1 LTO=1) ;;
+        direct-local-vec-single-lto-pgo) options=(AW_NX_SP_UNMARKED=1 DIRECT=1 LOCAL=1 VECTORS=1 SINGLES=1 LTO=1 PGO=use) ;;
+    esac
+    env "${options[@]}" TITLE="$title" "$@" bash switch/build.sh
+}
+program() { build_as "$1" PRINT=folder; }
+case "$BUILD_KIND" in
+    ""|plain|direct|direct-lto|direct-lto-pgo|direct-local-vec-single-lto|direct-local-vec-single-lto-pgo) ;;
+    *) die "--build: plain, direct, direct-lto, direct-local-vec-single-lto or either of the last two with -pgo, not $BUILD_KIND" ;;
+esac
 
 # ---- what there is to work from --------------------------------------------
 [ "$(uname -s)" = Linux ] || die "run this in Ubuntu 24.04 or WSL2"
@@ -180,8 +212,8 @@ fi
 # ---- the programs ----------------------------------------------------------
 for t in $TITLES; do
     say "$t: recompile, compile and link (the longest step)"
-    TITLE="$t" JOBS="$JOBS" MESA_DIR="$MESA_DIR" NVK_SDK="$NVK_SDK" \
-        ISO="$GAME_ISO" XEX_DIR="$XEX_DIR" DLC="$DLC" XEXP="$XEXP" bash switch/build.sh
+    build_as "$t" JOBS="$JOBS" MESA_DIR="$MESA_DIR" NVK_SDK="$NVK_SDK" \
+        ISO="$GAME_ISO" XEX_DIR="$XEX_DIR" DLC="$DLC" XEXP="$XEXP"
 done
 say "the launcher"
 cmake -S switch/launcher -B out/switch-launcher -G Ninja -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" > /dev/null
@@ -193,7 +225,7 @@ if [ -n "$SD" ]; then
     say "the SD card's files, in $SD"
     mkdir -p "$SD/switch/aw-nx" "$SD/aw-nx/bin" "$SD/aw-nx/dlc" out/logs
     cp out/switch-launcher/aw-nx.nro "$SD/switch/aw-nx/aw-nx.nro"
-    for t in $TITLES; do cp "out/switch-$t/$t.nro" "$SD/aw-nx/bin/$t.nro"; done
+    for t in $TITLES; do cp "$(program "$t")/$t.nro" "$SD/aw-nx/bin/$t.nro"; done
     if [ -n "$GAME_ISO" ]; then
         echo "the Game Disc's files"
         python3 tools/xdvdfs.py "$GAME_ISO" "$SD/aw-nx/game" > out/logs/sd_game.log
@@ -219,7 +251,7 @@ if [ -n "$SD" ]; then
 fi
 
 say "done"
-for t in $TITLES; do ls -la "out/switch-$t/$t.nro"; done
+for t in $TITLES; do ls -la "$(program "$t")/$t.nro"; done
 if [ -n "$SD" ]; then
     cat <<EOF
 

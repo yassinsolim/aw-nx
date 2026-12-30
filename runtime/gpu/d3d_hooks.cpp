@@ -6,6 +6,7 @@
 #include "title.h"
 #include "gpu.h"
 #include "internal.h"
+#include "depth_prepass.h"
 #include "../diagnostics.h"
 #include "../adaptive.h"
 #include "../console.h"
@@ -270,6 +271,37 @@ namespace
         if (level == kOff) console::RunNow("r_postfx_enable 0");
     }
 
+    // MW2_DEPTH_PREPASS: which opaque surfaces Advanced Warfare draws for
+    // their depth alone before it draws them in colour. near is the title's
+    // own (its r_depthPrepass), the close ones; none leaves the pass out and
+    // all takes every one. The picture is the depth test's either way: the
+    // pass only saves the pixel shader what it would shade and then cover,
+    // for a second draw of each of those surfaces, by the engine's back end
+    // and by the renderer's thread both. Said at the first present and
+    // whenever what is wanted changes (MW2_PLAY_TURN's `prepass` arm).
+    void DepthPrepass()
+    {
+#if defined(AW_TITLE)
+        static const depth_prepass::Mode asked = [] {
+            const char* text = env::Text("MW2_DEPTH_PREPASS");
+            const depth_prepass::Mode mode = depth_prepass::ModeOf(text);
+            if (mode == depth_prepass::kUnread)
+            {
+                LOGW("depth prepass: MW2_DEPTH_PREPASS=%s is not none, near or all; the title's own", text);
+                return depth_prepass::kNear;
+            }
+            if (text) LOGI("depth prepass: MW2_DEPTH_PREPASS=%s", text);
+            return mode;
+        }();
+        static depth_prepass::Mode told = depth_prepass::kNear;   // the presenting thread's own
+        const depth_prepass::Mode want =
+            depth_prepass::g_titlesTurn.load(std::memory_order_relaxed) ? depth_prepass::kNear : asked;
+        if (want == told) return;
+        told = want;
+        console::RunNow(depth_prepass::CommandOf(want));
+#endif
+    }
+
     // MW2_WAIT_SLEEP: the longest, in microseconds, D3D's poll in its waits
     // on the GPU sleeps (T_D3D_GpuWaitPoll); 0 leaves the title spinning
     // there. MW2_WAIT_SLEEP_TURN=N spins every other N presents, for a
@@ -319,6 +351,7 @@ GUEST_HOOK(T_D3D_Present)
     Pace(ctx.r3.u32);
     Shadows();
     PostEffects();
+    DepthPrepass();
     weapon_timing::Frame();
     WaitSleepFrame();
     GUEST_ORIG(T_D3D_Present)(ctx, base);

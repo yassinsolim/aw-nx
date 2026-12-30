@@ -183,6 +183,18 @@ namespace vk::bindings
     constexpr uint32_t kTexelExponentBias = 32;
     constexpr uint32_t kRecordTexelVertexTextures = kRecordPixelTexels + 2 * 4 * kTextureSlots;
     constexpr uint32_t kRecordMostWords = kRecordTexelVertexTextures + kTextureSlots;
+    // Where they take the hardware's own handles as well
+    // (shader::PixelArena::Handles) the slot's texel starts with the word a
+    // texture instruction takes, the view's and the sampler's place in the
+    // driver's own tables together, and the shader declares its arrays in
+    // kHandleSet, whose index is that word: a set no pipeline layout has and
+    // Mesa's NVK as switch/patches/ builds it knows. Its second word is the
+    // two floats next to each other: the top kHandleScaleBits are those of
+    // two to the power of the exponent adjust, a sign and an exponent and
+    // nothing below, and the rest are the LOD bias without its lowest nine
+    // bits, which are nought in every bias there is.
+    constexpr uint32_t kHandleSet = 31;
+    constexpr uint32_t kHandleScaleBits = 9;
     // After the title's sixteen interpolators.
     constexpr uint32_t kRecordLocation = 16;
 }

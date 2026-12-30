@@ -612,7 +612,7 @@ namespace
         bool Ask(Session& session, uint32_t configuration)
         {
             requests++;
-            if (!clocks::Find(configuration) || (refuses && configuration == clocks::kHandheldBoost)) return false;
+            if (!clocks::Find(configuration) || (refuses && configuration != kDefault)) return false;
             if (strict && session.own == configuration) return true;
             session.own = configuration;
             inPlace = configuration;
@@ -625,7 +625,8 @@ namespace
     };
 
     // system_switch.cpp's AskHandheld and GiveHandheldBack on it, with
-    // clocks.txt (an empty Left: no file).
+    // clocks.txt (an empty Left: no file). The rules do not depend on which of
+    // the two boosts is asked; both are run where they could differ.
     struct Boosted
     {
         Hand& hand;
@@ -633,13 +634,13 @@ namespace
         clocks::Left file;
         bool held = false;
 
-        explicit Boosted(Hand& h) : hand(h)
+        explicit Boosted(Hand& h, uint32_t asked = clocks::kHandheld460) : hand(h)
         {
-            if (session.own == clocks::kHandheldBoost) return;
+            if (session.own == asked) return;
             file.apm = true;
             file.before = session.own;
-            file.asked = clocks::kHandheldBoost;
-            held = hand.Ask(session, clocks::kHandheldBoost);
+            file.asked = asked;
+            held = hand.Ask(session, asked);
             if (!held) file = clocks::Left{};
         }
         void Exit()
@@ -667,17 +668,36 @@ namespace
     void TheHandheldBoost()
     {
         // The setting: for clkrst and hoc-clk, the console's own.
-        Check(clocks::AsksHandheldBoost("gpu460") && clocks::Known("gpu460"), "gpu460 is known, and asks for the boost");
-        for (const char* setting : { (const char*)nullptr, "", "0", "console", "max", "oc", "GPU460", "gpu460 ", "460" })
-            Check(!clocks::AsksHandheldBoost(setting),
-                  (setting ? std::string("\"") + setting + "\"" : std::string("unset")) + " does not ask for the boost");
-        Check(clocks::Parse("gpu460") == Choice::Console, "gpu460: nothing for clkrst or hoc-clk to set");
-        for (int m = 0; m < clocks::kModules; m++)
-            Check(clocks::WantedHz(clocks::Parse("gpu460"), clocks::Module(m), "1500") == 0,
-                  std::string("gpu460: no ") + clocks::kRows[m].name + " rate asked for, even with one of one's own");
+        for (const char* boost : { "gpu384", "gpu460" })
+        {
+            Check(clocks::HandheldAsked(boost) && clocks::Known(boost), std::string(boost) + " is known, and asks for a boost");
+            Check(clocks::Parse(boost) == Choice::Console, std::string(boost) + ": nothing for clkrst or hoc-clk to set");
+            for (int m = 0; m < clocks::kModules; m++)
+                Check(clocks::WantedHz(clocks::Parse(boost), clocks::Module(m), "1500") == 0,
+                      std::string(boost) + ": no " + clocks::kRows[m].name + " rate asked for, even with one of one's own");
+        }
+        for (const char* setting : { (const char*)nullptr, "", "0", "console", "max", "oc", "GPU460", "gpu460 ", "460", "384",
+                                     "gpu38" })
+            Check(!clocks::HandheldAsked(setting),
+                  (setting ? std::string("\"") + setting + "\"" : std::string("unset")) + " does not ask for a boost");
 
         // The configuration: the GPU alone moves.
-        const clocks::Configuration* boost = clocks::Find(clocks::kHandheldBoost);
+        const clocks::Configuration* less = clocks::Find(clocks::HandheldAsked("gpu384"));
+        Check(less && less->cpuHz == 1020000000u && less->gpuHz == 384000000u && less->memoryHz == 1331200000u,
+              "gpu384: the GPU at 384 MHz, the CPU at 1020 and the memory at 1331.2");
+        for (const bool strict : { false, true })
+        {
+            Hand hand;
+            hand.strict = strict;
+            Boosted played(hand, clocks::kHandheld384);
+            Check(hand.Gpu() == 384000000u, "gpu384: the GPU at 384 MHz in play");
+            played.Exit();
+            Check(hand.Own() && !played.file.apm, "gpu384: the hand's own again at exit, and no file");
+            Boosted ended(hand, clocks::kHandheld384);
+            NextStartAfterBoost(hand, ended.file);
+            Check(hand.Own(), "gpu384: ended without giving it back, undone at the next start");
+        }
+        const clocks::Configuration* boost = clocks::Find(clocks::HandheldAsked("gpu460"));
         const clocks::Configuration* own = clocks::Find(Hand::kDefault);
         Check(boost && own, "the boost's configuration and the hand's own are in the table");
         if (!boost || !own) return;
@@ -685,7 +705,7 @@ namespace
         Check(boost->cpuHz == own->cpuHz && boost->cpuHz == 1020000000u, "the boost: the CPU stays at 1020");
         Check(boost->memoryHz == own->memoryHz && boost->memoryHz == 1331200000u, "the boost: the memory stays at 1331.2");
         const clocks::Configuration* twin = clocks::Find(0x92220007u);
-        Check(twin && twin->gpuHz == boost->gpuHz && twin->memoryHz == 1600000000u && twin->id != clocks::kHandheldBoost,
+        Check(twin && twin->gpuHz == boost->gpuHz && twin->memoryHz == 1600000000u && twin->id != clocks::kHandheld460,
               "its twin, which takes the memory to 1600, is not the one asked");
         Check(!clocks::Find(0) && !clocks::Find(0x92220006u), "a number that is no configuration is not found");
 
@@ -693,7 +713,7 @@ namespace
         clocks::Left held;
         held.apm = true;
         held.before = Hand::kDefault;
-        held.asked = clocks::kHandheldBoost;
+        held.asked = clocks::kHandheld460;
         const std::string text = clocks::Write(held);
         Check(text == "apm handheld 131075 2451701768\n", "apm written as " + text);
         clocks::Left read;
@@ -713,7 +733,7 @@ namespace
                       clocks::Undo(held, clocks::Module(m), true, 460800000u) == 0 &&
                       !clocks::UndoHoc(held, clocks::Module(m), 460800000u, value),
                   "apm's file: nothing for clkrst or hoc-clk to put back");
-        Check(clocks::UndoApm(held, false, false, 460800000u, ask) && ask[0] == clocks::kHandheldBoost &&
+        Check(clocks::UndoApm(held, false, false, 460800000u, ask) && ask[0] == clocks::kHandheld460 &&
                   ask[1] == Hand::kDefault,
               "apm's file undone: the run's configuration asked once more, then the one before it");
         Check(clocks::UndoApm(held, true, false, 768000000u, ask) && clocks::UndoApm(held, true, false, 307200000u, ask),

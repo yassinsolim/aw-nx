@@ -416,6 +416,39 @@ or, where the pixel shaders read the arena as texels, from 20 on:
   dust. On the Retroid Pocket Flip 2 Team Player's heavy views went from
   50 frames a second to 59.5 or more, the frame's GPU time from 18.5 ms to
   15.4 ([android.md](android.md#modern-warfare-2-there-60-frames-a-second)).
+- **The hardware's own texture handles, for a pixel shader under NVK**
+  (`shader::PixelArena::Handles`). What NVK compiles for a Maxwell chip
+  loads two descriptors a texture, the view's and the sampler's, after the
+  arithmetic of two indices into a set, to make one word: the place of each
+  in the driver's own tables, which is all the texture instruction takes.
+  `vkGetImageViewHandleNVX` gives that word beforehand. So with the driver
+  as `switch/build_mesa.sh` builds it, the renderer puts it into the slot's
+  texel in the place of the slot's word (`vk::textures::HardwareHandle`),
+  the exponent adjust goes in as the float it multiplies by, and the pixel
+  shader declares its arrays in set 31 (`bindings::kHandleSet`), which no
+  pipeline layout has: this repository's patch makes the driver's compiler
+  take an index into that set as the handle, and load nothing. It needs the
+  waterfall (`shader::PixelRecord::Subgroup`), since a handle has to be the
+  same all over a subgroup. The driver says that it knows the set by a
+  symbol the program links to (`nvk_raw_handle_set`); one built without the
+  patch has none, and there, on every other driver and with
+  `MW2_TEXTURE_HANDLES=0` the modules are the texel form's. Together with
+  the shorter gamma curve below, the 126 pixel shaders kept from Advanced
+  Warfare went from 528 instructions to 414 on average, the frame's last
+  post effect from 202 to 135.
+- **A vertex's words fetched together, under NVK.** Maxwell has no load that
+  tests a buffer's bounds, so Mesa put a compare and a branch of its own
+  round every word of a vertex, each with its own 64-bit address: of the 291
+  instructions of Advanced Warfare's commonest world shader (38 of the
+  title's) most were that. This repository's patch
+  (`nak_nir_lower_bounded_loads`) gives loads that differ by a constant one
+  address, clamped so that the last of them ends inside the buffer, and no
+  branch: robust buffer access lets a read past the end return anything the
+  buffer holds. An integer conversion takes its byte or half out of the word
+  itself, and an index times a stride such as 20 is two shifts and an add
+  (Maxwell's 32-bit multiply is slow). That shader is 231 instructions now
+  and its static cycle count went from 2684 to 1541. Modules are the same on
+  every driver; only what NVK makes of them differs, so there is no switch.
 - The translator records the highest float constant a program reads
   (`Translation::constantsRead`) so the renderer copies only that much, unless
   the program addresses constants through a0/aL (`addressedConstants`), where
@@ -538,7 +571,8 @@ with the module and in the pipeline's key as `forms`):
 
 | Bits | Written |
 |---|---|
-| `kInterpolators` (0-15) | only the interpolators the draw's pixel shader reads (none for a depth-only draw) |
+| `kInterpolators` (0-15) | only the interpolators the draw's pixel shader can see (none for a depth-only draw) |
+| `kDeclared` | all sixteen are declared and those alone stored to: the pixel module declares every register it reads as an input, and each input wants an output to match |
 | `kRecord` | the record's place, only where the pixel shader takes it; a depth-only draw is paired with the pixel module that takes no record |
 | `kPointSize` | only for point lists |
 | `kNoWindow` | the window transform is left out where the viewport's is on, as it is the identity there |
@@ -548,11 +582,26 @@ The position is computed by the same instructions in every form, decorated
 `Invariant` and with no contraction, so a lit pass drawn in one form tests
 equal against a depth pass drawn in another.
 
+A pixel shader's registers r0 to r15 arrive as interpolators and are its
+scratch too, so having read one says little: of the 12.6 the campaign's pixel
+shaders read on average, 6.2 are always written first.
+`interpolator_live.h` follows the program's control flow and keeps a register
+only where some way to a read of it does not write it
+(`Translation::interpolatorsLive`; partial, predicated and relative writes
+count as none). It agrees with what `spirv-opt` leaves of the module's inputs
+in 2,768 of 2,779 pixel shaders of the title, and is right in the other 11.
+The pixel module itself is untouched. An output nothing is stored to costs the
+Switch's chip nothing: Terminus's most costly programs went from 30.7 ns an
+index to 20.7 and from 14.9 to 10.3.
+
 A form is one more pipeline library, built by the shader workers at the first
 draw that asks for it. Its pipeline is never fast-linked: the draw keeps the
 module that fits everything (and everything it reads, which is all a form
 reads and more) until the optimiser's link of the form's pipeline is in
-(`FormPipeline` in `renderer_libraries.cpp`).
+(`FormPipeline` in `renderer_libraries.cpp`). The optimiser links one pipeline
+at a time on the CPU time nothing else wants, some three a second, and a level
+asks for hundreds: the consumer hands it the form the most indices were drawn
+without next (`order::Heaviest`), not the one asked for first.
 
 #### Fast links on the console, and the order of the work
 
@@ -606,6 +655,14 @@ over. With that, 350 ms and 5.0 s in Atlas (`lf_t2`), and in Induction
 the close-up again the same as without forms. The end of a run says how
 long fast links were drawn with (`renderer: ... the fast link drawn N ms on
 average and M ms at the most until then`).
+
+A link that is late stops giving way: once a draw has gone without its
+colours for more than a second, the optimiser takes its share of the cores
+with the title's threads until it has caught up (`order::TakesItsShare`,
+the console only). With a full pipeline cache that never comes about. The
+first launch after the shaders or the driver changed links everything anew,
+and got about half a core for it: walls and ground stayed away for minutes,
+119 s a fast link on average (`n27a`, 29 Dec 2026).
 
 ### Vertex fetch
 
@@ -714,7 +771,11 @@ the sampler comes from the fetch constant alone.
   alpha.
 - **Gamma targets.** Output to an `8_8_8_8_GAMMA` target goes through Xenos'
   piecewise-linear gamma curve (Xenia's `LinearToPWLGamma`); alpha is not
-  converted.
+  converted. Each of the curve's four lines is flatter than the one before,
+  so the curve is the least of the four, which is seven operations where
+  choosing a line by comparisons was eighteen. Of all the floats from 0 to 1,
+  96 come out one eight-bit step away, each within a last bit of a step's
+  edge.
 - **Pre-transformed vertices.** With the viewport transform off, a program
   emits window coordinates (D3D9 XYZRHW); Vulkan would clip those away. The
   vertex shader applies `xy = xy * scale + offset * w` from the draw's record —
