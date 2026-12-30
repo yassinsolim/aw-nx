@@ -604,3 +604,24 @@ add_executable(launcher-content-test
 target_include_directories(launcher-content-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../switch/launcher")
 add_test(NAME launcher-content COMMAND launcher-content-test)
 endif()
+
+# ---- another thread's stack, from a stall dump ------------------------------
+# The stall watch and the hang monitor ask each thread for its stack with a
+# signal (runtime/thread_sample.h). The thread may be inside the allocator, or
+# writing to a full stderr pipe, when it is asked: its answer may neither
+# allocate nor print, or the thread never comes back and the game stops (the
+# ANR of 27 Dec on the phone, BACKLOG). The test puts its own lock into malloc,
+# so it needs glibc's (__libc_malloc), and walks frame pointers, as the game is
+# built with; without shrink-wrapping, so the functions it stops in have made
+# their frame records by the time they are stopped (x86-64 has no link register
+# to fall back on, as the phone's arm64 has). Linux only: the Switch pauses a
+# thread with a system call instead (runtime/switch/crash_switch.cpp).
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+add_executable(thread-sample-test "${CMAKE_CURRENT_SOURCE_DIR}/thread_sample_test.cpp")
+target_include_directories(thread-sample-test PRIVATE "${MW2_RUNTIME}")
+target_compile_options(thread-sample-test PRIVATE -fno-omit-frame-pointer -fno-shrink-wrap)
+set_target_properties(thread-sample-test PROPERTIES ENABLE_EXPORTS ON)
+find_package(Threads REQUIRED)
+target_link_libraries(thread-sample-test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+add_test(NAME thread-sample COMMAND thread-sample-test)
+endif()

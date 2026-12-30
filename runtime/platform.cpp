@@ -436,31 +436,50 @@ namespace
     }
 }
 
+namespace
+{
+    void PrintFrameLines(void* const* addresses, int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            Dl_info info{};
+            if (dladdr(addresses[i], &info) && info.dli_fname)
+            {
+                const char* file = std::strrchr(info.dli_fname, '/');
+                file = file ? file + 1 : info.dli_fname;
+                const uintptr_t offset = uintptr_t(addresses[i]) - uintptr_t(info.dli_fbase);
+                if (info.dli_sname)
+                    std::fprintf(stderr, "[E]  #%02d %s+0x%zx (%s)\n", i, info.dli_sname,
+                                 size_t(uintptr_t(addresses[i]) - uintptr_t(info.dli_saddr)), file);
+                else
+                    std::fprintf(stderr, "[E]  #%02d %s+0x%zx\n", i, file, size_t(offset));
+            }
+            else
+            {
+                std::fprintf(stderr, "[E]  #%02d %p\n", i, addresses[i]);
+            }
+        }
+    }
+}
+
 void platform::PrintBacktrace(const char* why)
 {
     void* addresses[64];
     Frames frames{ addresses, 0, 64 };
     _Unwind_Backtrace(&TakeFrame, &frames);
     std::fprintf(stderr, "\n[E] ---- %s (%d frames) ----\n", why, frames.taken);
-    for (int i = 0; i < frames.taken; i++)
-    {
-        Dl_info info{};
-        if (dladdr(addresses[i], &info) && info.dli_fname)
-        {
-            const char* file = std::strrchr(info.dli_fname, '/');
-            file = file ? file + 1 : info.dli_fname;
-            const uintptr_t offset = uintptr_t(addresses[i]) - uintptr_t(info.dli_fbase);
-            if (info.dli_sname)
-                std::fprintf(stderr, "[E]  #%02d %s+0x%zx (%s)\n", i, info.dli_sname,
-                             size_t(uintptr_t(addresses[i]) - uintptr_t(info.dli_saddr)), file);
-            else
-                std::fprintf(stderr, "[E]  #%02d %s+0x%zx\n", i, file, size_t(offset));
-        }
-        else
-        {
-            std::fprintf(stderr, "[E]  #%02d %p\n", i, addresses[i]);
-        }
-    }
+    PrintFrameLines(addresses, frames.taken);
+    std::fprintf(stderr, "[E] --------------------------------\n");
+    std::fflush(stderr);
+}
+
+void platform::PrintFrames(const char* why, const uintptr_t* pcs, int count)
+{
+    void* addresses[64];
+    count = count < 0 ? 0 : count > 64 ? 64 : count;
+    for (int i = 0; i < count; i++) addresses[i] = reinterpret_cast<void*>(pcs[i]);
+    std::fprintf(stderr, "\n[E] ---- %s (%d frames) ----\n", why, count);
+    PrintFrameLines(addresses, count);
     std::fprintf(stderr, "[E] --------------------------------\n");
     std::fflush(stderr);
 }
@@ -472,6 +491,18 @@ void platform::PrintBacktrace(const char* why)
     std::fprintf(stderr, "\n[E] ---- %s (%d frames) ----\n", why, n);
     std::fflush(stderr);
     backtrace_symbols_fd(frames, n, 2);
+    std::fprintf(stderr, "[E] --------------------------------\n");
+    std::fflush(stderr);
+}
+
+void platform::PrintFrames(const char* why, const uintptr_t* pcs, int count)
+{
+    void* frames[64];
+    count = count < 0 ? 0 : count > 64 ? 64 : count;
+    for (int i = 0; i < count; i++) frames[i] = reinterpret_cast<void*>(pcs[i]);
+    std::fprintf(stderr, "\n[E] ---- %s (%d frames) ----\n", why, count);
+    std::fflush(stderr);
+    backtrace_symbols_fd(frames, count, 2);
     std::fprintf(stderr, "[E] --------------------------------\n");
     std::fflush(stderr);
 }
