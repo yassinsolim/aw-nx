@@ -63,16 +63,42 @@ int main()
     Check(back.lines == env.lines, "and it is read back");
     Check(!Exists(path + ".tmp"), "and leaves no temporary");
 
+    // A line longer than a read of fgets (1023 characters): a value
+    // pasted from elsewhere, a relay's address among them. The whole line
+    // comes back as one, and a save hands the whole value back.
+    launcher::Env savedLong;
+    {
+        launcher::Env longLine = env;
+        const std::string address = "relay.example.com/" + std::string(1100, 'x');
+        longLine.Set("MW2_SERVER", address);
+        Check(longLine.Save(folder.c_str(), path.c_str()), "a long value is saved");
+        launcher::Env whole;
+        whole.Load(path.c_str());
+        Check(whole.lines.size() == longLine.lines.size() && whole.Get("MW2_SERVER", "") == address,
+              "a line longer than a read of fgets is read whole");
+        Check(whole.lines.size() > 0 && whole.lines[0].size() < 1024,
+              "and it is one line, not two");
+        whole.Set("MW2_NAME", "Again");
+        Check(whole.Save(folder.c_str(), path.c_str()), "and the next save is made");
+        launcher::Env after;
+        after.Load(path.c_str());
+        Check(after.Get("MW2_SERVER", "") == address, "and the long value is kept");
+        Check(after.lines.size() == whole.lines.size(), "with no stray half line beside it");
+        savedLong = whole;
+    }
+
     // A save that cannot finish: the SD card full, or the power gone part-way.
-    launcher::Env longer = env;
+    // The card is limited after the whole first save and the long line, whose
+    // file is still on the card.
+    launcher::Env longer = savedLong;
     longer.Set("MW2_LOG_FILE", std::string(400, 'x'));
     Limit(32);
     const bool saved = longer.Save(folder.c_str(), path.c_str());
     Limit(RLIM_INFINITY);
     Check(!saved, "a save cut short says so");
     back.Load(path.c_str());
-    Check(back.lines == env.lines, "and the settings are as they were");
-    Check(back.Get("MW2_NAME", "") == "Player", "the name among them");
+    Check(back.lines == savedLong.lines, "and the settings are as they were");
+    Check(back.Get("MW2_NAME", "") == "Again", "the name among them");
 
     // Stopped between the renames: the settings only in the backup, as the
     // atomic write leaves them for that moment.
@@ -80,7 +106,7 @@ int main()
     if (std::rename(path.c_str(), (path + ".bak").c_str()) == 0)
     {
         back.Load(path.c_str());
-        Check(back.lines == env.lines, "a save stopped between its renames is read from the backup");
+        Check(back.lines == savedLong.lines, "a save stopped between its renames is read from the backup");
         env.Set("AWNX_FOV", "90");
         Check(env.Save(folder.c_str(), path.c_str()), "and the next save is made");
         // The backup was the only copy: that save must not have removed it
@@ -88,9 +114,11 @@ int main()
         // leave no settings at all. It is still there afterwards.
         launcher::Env kept;
         kept.Load((path + ".bak").c_str());
-        Check(kept.Get("MW2_NAME", "") == "Player", "and the backup, the only copy until then, was not removed first");
+        Check(kept.Get("MW2_SERVER", "").rfind("relay.example.com/", 0) == 0,
+              "and the backup, the only copy until then, was not removed first");
         back.Load(path.c_str());
-        Check(back.Get("AWNX_FOV", "") == "90" && back.Get("MW2_NAME", "") == "Player", "and holds all of it");
+        Check(back.Get("AWNX_FOV", "") == "90" && back.Get("MW2_NAME", "") == "Player",
+              "and holds all of it");
     }
     else Check(false, "the backup could be made for the test");
 

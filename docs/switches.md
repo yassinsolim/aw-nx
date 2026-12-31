@@ -25,8 +25,11 @@ multiplayer programs. The Switch's launcher (`switch/launcher/`) writes `MW2_NAM
 `MW2_NETWORK`, `MW2_SERVER`, `MW2_SERVER_PASSWORD`, `MW2_LIVE`, `MW2_LAN_ACCEPT`,
 `MW2_UNLOCK_ALL`, `MW2_UNLOCK_MISSIONS`, `MW2_BOTS`, `MW2_BOT_SKILL`, `MW2_BOT_TEAMS` and `MW2_FPS_LIMIT`
 (the Android app's defaults until the player changes them: Online through
-`mw3.yassin.app`, everything unlocked) and its own `AWNX_MULTIPLAYER`, which picks
-the disc's multiplayer or title update 17's; other lines stay. The campaign drops
+`mw3.yassin.app`, everything unlocked), its own `AWNX_MULTIPLAYER`, which picks
+the disc's multiplayer or title update 17's, and its own `AWNX_FOV` and
+`AWNX_LOG`: the launcher keeps the multiplayer's field of view and whether the
+game writes its log there rather than in the settings file, and passes them to
+`MW2_FOV` and the log's switches at every start; other lines stay. The campaign drops
 the network's switches, as the Android campaign has none.
 
 A switch is read once, at the start of a run. The Android app's in-game menu
