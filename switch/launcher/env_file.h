@@ -32,6 +32,18 @@ namespace launcher
                 // An editor that saves "UTF-8 with BOM" puts EF BB BF in front
                 // of the first line, which would then not start with its key.
                 if (lines.empty() && line.compare(0, 3, "\xEF\xBB\xBF") == 0) line.erase(0, 3);
+                if (line == buffer && !line.empty() && line.back() != '\n')
+                {
+                    // fgets stopped for the 1023 bytes being full, not for a
+                    // line's end: the next read is the line's rest, not a
+                    // line of its own. A relay's address a player pasted, or
+                    // anything longer than a screen, comes in two reads.
+                    while (std::fgets(buffer, sizeof buffer, file))
+                    {
+                        line += buffer;
+                        if (!line.empty() && line.back() == '\n') break;
+                    }
+                }
                 while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
                 lines.push_back(line);
             }
