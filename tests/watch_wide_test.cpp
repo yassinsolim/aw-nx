@@ -3,7 +3,7 @@
 // kept here, against the same range asked a page at a time. The answer has to
 // be the same for every range and every written page, no sixteen may reach
 // outside the range, and a range of sixteen pages or more with nothing written
-// leaves no page to be asked alone.
+// leaves no page to be asked alone. And the short ranges MW2_WATCH_SHORT asks.
 #include "gpu/watch_wide.h"
 
 #include <cstdio>
@@ -112,6 +112,27 @@ int main()
     std::vector<uint8_t> written(kTable, 0);
     written[3] = written[52] = 1;
     Check(!Ask(written, 3, 52).unwritten, "pages 3 to 52: written at both ends");
+
+    // A short range (MW2_WATCH_SHORT): asked as memory_watch.cpp asks it, the
+    // sixteen from its first page under its lanes, it answers for its own
+    // pages and for none past them, and no sixteen runs off the table's end.
+    for (uint32_t first = 0; first < kTable; first++)
+        for (uint32_t pages = 1; pages <= 20 && first + pages <= kTable; pages++)
+        {
+            const uint32_t last = first + pages - 1;
+            const bool can = pages >= 4 && pages <= 15 && first + 16 <= kTable;
+            Check(wide::Short(first, last, kTable) == can, Range(first, last) + ": whether it is asked at once");
+            if (!can) continue;
+            const uint8_t* lanes = wide::Lanes(pages);
+            for (uint32_t page = first; page < first + 16; page++)
+            {
+                std::vector<uint8_t> marked(kTable, 0);
+                marked[page] = 255;
+                bool met = false;
+                for (uint32_t k = 0; k < wide::kPages; k++) met |= (marked[first + k] & lanes[k]) != 0;
+                Check(met == (page <= last), Range(first, last) + ": page " + std::to_string(page) + " written");
+            }
+        }
 
     std::printf("watch-wide: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
