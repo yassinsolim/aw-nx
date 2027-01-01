@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <set>
 
 #ifndef _WIN32
 #include <unistd.h>
@@ -138,17 +139,20 @@ namespace
         // the root's own folders are kept apart, each named "<folder>/<file>"
         // (FolderFiles), and those of folders further down apart again, by
         // their whole paths (DeepFiles), to kDeepest folders below the root.
+        // A folder is listed once and all of them have kMostTables bytes
+        // between them: an image whose folders hold each other ends too.
         static constexpr int kDeepest = 5;
+        static constexpr uint64_t kMostTables = 32 * 1024 * 1024;
         void Walk(const std::vector<uint8_t>& dir, const std::string& folder, int depth)
         {
             std::vector<File>& files = depth == 0 ? files_ : depth == 1 ? folderFiles_ : deepFiles_;
-            std::vector<uint32_t> pending{ 0 }, seen;
+            std::vector<uint32_t> pending{ 0 };
+            std::set<uint32_t> seen;
             while (!pending.empty())
             {
                 const uint32_t at = pending.back() * 4;
                 pending.pop_back();
-                if (std::find(seen.begin(), seen.end(), at) != seen.end() || at + 14 > dir.size()) continue;
-                seen.push_back(at);
+                if (at + 14 > dir.size() || !seen.insert(at).second) continue;
                 const uint8_t* e = dir.data() + at;
                 const uint16_t left = Le16(e), right = Le16(e + 2);
                 if (left == 0xFFFF) continue;
@@ -165,7 +169,8 @@ namespace
 
                 if (attributes & 0x10)   // a directory
                 {
-                    if (depth >= kDeepest || size == 0 || size > 32 * 1024 * 1024) continue;
+                    if (depth >= kDeepest || size == 0 || size > kMostTables - tables_ || !folders_.insert(offset).second) continue;
+                    tables_ += size;
                     std::vector<uint8_t> table(size);
                     if (ReadAt(offset, table.data(), table.size())) Walk(table, folder + name + "/", depth + 1);
                     continue;
@@ -177,6 +182,8 @@ namespace
         std::FILE* file_ = nullptr;
         uint64_t base_ = 0;
         uint64_t imageSize_ = 0;
+        uint64_t tables_ = 0;            // bytes of folders' tables read
+        std::set<uint64_t> folders_;     // and where each is
         std::vector<File> files_, folderFiles_, deepFiles_;
     };
 

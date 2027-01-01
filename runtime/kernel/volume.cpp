@@ -310,11 +310,16 @@ std::shared_ptr<ReadVolume> ReadVolume::OpenPackage(const std::string& source, u
     }
 
     // A file's blocks, by the chain its hash tables keep: each block's entry
-    // in its group's table names the block after it.
+    // in its group's table names the block after it. No two files share a
+    // block, so together they have no more than the package does, wherever
+    // a chain leads.
     uint8_t table[kBlock];
     uint32_t tableOf = UINT32_MAX;
+    uint64_t left = volume->size_ / kBlock;
     const auto chain = [&](uint32_t start, uint32_t count, std::vector<Entry::Run>& runs)
     {
+        if (count > left) return false;
+        left -= count;
         uint32_t block = start;
         for (uint32_t i = 0; i < count; i++)
         {
