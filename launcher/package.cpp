@@ -11,6 +11,9 @@ namespace
     struct Reader
     {
         const std::vector<uint8_t>& d;
+        // Blocks the files may still have: no two share one, so together
+        // they have no more than the package does, wherever a chain leads.
+        size_t left = d.size() / kBlock;
 
         uint32_t Be32(size_t at) const { return uint32_t(d[at]) << 24 | uint32_t(d[at + 1]) << 16 | uint32_t(d[at + 2]) << 8 | d[at + 3]; }
         uint32_t Le24(size_t at) const { return uint32_t(d[at]) | uint32_t(d[at + 1]) << 8 | uint32_t(d[at + 2]) << 16; }
@@ -35,9 +38,11 @@ namespace
             return true;
         }
 
-        bool Chain(uint32_t start, uint32_t count, std::vector<uint8_t>& out) const
+        bool Chain(uint32_t start, uint32_t count, std::vector<uint8_t>& out)
         {
             out.clear();
+            if (count > left) return false;
+            left -= count;
             uint32_t block = start;
             for (uint32_t i = 0; i < count; i++)
             {
@@ -54,7 +59,7 @@ namespace
 bool install::ReadPackage(const std::vector<uint8_t>& package, std::map<std::string, std::vector<uint8_t>>& files,
                           std::string& error)
 {
-    const Reader r{ package };
+    Reader r{ package };
     if (package.size() < 0xC000 || (std::memcmp(package.data(), "LIVE", 4) != 0 && std::memcmp(package.data(), "PIRS", 4) != 0))
     {
         error = "it is not an Xbox 360 content package";

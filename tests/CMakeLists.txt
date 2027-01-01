@@ -59,6 +59,21 @@ add_executable(save-package-test
 target_include_directories(save-package-test PRIVATE "${MW2_RUNTIME}")
 add_test(NAME save_package COMMAND save-package-test)
 
+# ---- the installer's readers on files that lead in a circle ----------------
+# A title update's package whose blocks lead back to themselves is refused, and
+# a disc image whose folders hold each other is listed once (launcher/
+# package.cpp, launcher/disc.cpp).
+add_executable(update-package-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/update_package_test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../launcher/package.cpp")
+target_include_directories(update-package-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+add_test(NAME update-package COMMAND update-package-test)
+add_executable(disc-image-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/disc_image_test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../launcher/disc.cpp")
+target_include_directories(disc-image-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+add_test(NAME disc-image COMMAND disc-image-test)
+
 # ---- achievements ----------------------------------------------------------
 # The SPA's reader on an XDBF made in the test and on damaged ones, the XEX
 # resource the SPA is found by, the unlock file (once only, on disk before the
