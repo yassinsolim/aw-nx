@@ -116,14 +116,13 @@ namespace vk::renderer::detail
         // (CloseSegment), a frame slot's own: the slot is not used again
         // until the recorder has made its last frame's calls.
         constexpr uint32_t kGates = 1024;
-        enum : uint32_t { kPending, kJoin, kSplit };
-        std::atomic<uint32_t> gates[kFrameSlots][kGates];
+        SegmentGate gates[kFrameSlots][kGates];
         bool recorderInPass = false;
         // The thread that queues the frame's commands, which alone settles a
         // boundary, and the boundary it has pending, for any other thread
         // that has to wait for the recorder (ReleaseGate).
         thread_local bool consumer = false;
-        std::atomic<std::atomic<uint32_t>*> pending{ nullptr };
+        std::atomic<SegmentGate*> pending{ nullptr };
 
         // MW2_WAIT_STATS_EVERY=<frames>: the title's occlusion brackets, the
         // waits for the GPU that the query ring's reuse forced, and every wait
@@ -229,11 +228,7 @@ namespace vk::renderer::detail
             pending.store(nullptr, std::memory_order_release);
             // Already a split, if a thread waiting for the recorder made it
             // one (ReleaseGate).
-            uint32_t undecided = kPending;
-            if (!g.gate->compare_exchange_strong(undecided, split ? kSplit : kJoin,
-                                                 std::memory_order_acq_rel))
-                split = true;
-            g.gate->notify_one();
+            split = g.gate->Settle(split);
             g.gate = nullptr;
             if (split)
             {
@@ -254,12 +249,7 @@ namespace vk::renderer::detail
         // Another thread -- the one that ends the run, once the consumer has
         // stopped -- has only the recorder to set going: the consumer's own
         // account of the split is made when it next settles (SettleGate).
-        if (std::atomic<uint32_t>* gate = pending.load(std::memory_order_acquire))
-        {
-            uint32_t undecided = kPending;
-            if (gate->compare_exchange_strong(undecided, kSplit, std::memory_order_acq_rel))
-                gate->notify_one();
-        }
+        if (SegmentGate* gate = pending.load(std::memory_order_acquire)) gate->Settle(true);
     }
 
     // Destroying an image the GPU may still use. Waiting for the device is not
@@ -420,8 +410,8 @@ namespace vk::renderer::detail
         }
         if (defer)
         {
-            std::atomic<uint32_t>* const gate = &gates[g.slot][g.gatesUsed++];
-            gate->store(kPending, std::memory_order_release);
+            SegmentGate* const gate = &gates[g.slot][g.gatesUsed++];
+            gate->Open();
             g.gate = gate;
             pending.store(gate, std::memory_order_release);
             g.gateNext = slot.buffers[g.segment + 1];
@@ -430,13 +420,10 @@ namespace vk::renderer::detail
             const VkDescriptorSet memory = slot.memorySet;
             const uint32_t dynamicOffsets = DynamicOffsets();
             Record([=, queued = g.command, next = g.gateNext](VkCommandBuffer command) {
-                uint32_t decision;
                 {
                     hang::At at(hang::kRecorder, "segment gate");
-                    while ((decision = gate->load(std::memory_order_acquire)) == kPending)
-                        gate->wait(kPending, std::memory_order_acquire);
+                    if (!gate->Await()) return;
                 }
-                if (decision == kJoin) return;
                 EndRecordedPass(command);
                 if (vkEndCommandBuffer(command) != VK_SUCCESS)
                     LOGW("renderer: a segment's command buffer would not end");

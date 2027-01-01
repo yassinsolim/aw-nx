@@ -20,6 +20,7 @@
 #include "texture_answer.h"
 #include "pipeline.h"
 #include "recorder.h"
+#include "segment_gate.h"
 #include "shader_build.h"
 #include "shader_translator.h"
 #include "util.h"
@@ -481,7 +482,7 @@ namespace vk::renderer::detail
         // when none is pending; the buffer the segment's draws go into if it
         // is a split; how many of the slot's decisions the frame has used,
         // and how many boundaries were settled as joins.
-        std::atomic<uint32_t>* gate = nullptr;
+        SegmentGate* gate = nullptr;
         VkCommandBuffer gateNext = VK_NULL_HANDLE;
         uint32_t gatesUsed = 0;
         uint64_t segmentsJoined = 0;
@@ -1019,7 +1020,8 @@ namespace vk::renderer::detail
                       kPlayDestroy = 256, kPlayIndex = 512, kPlayBig = 1024, kPlayWide = 2048, kPlayTrust = 4096,
                       kPlayBalance = 8192, kPlayLive = 16384, kPlayPrepass = 32768, kPlaySpin = 65536,
                       kPlaySmall = 131072, kPlayGuest = 262144, kPlayStream = 524288,
-                      kPlayStraight = 1048576, kPlayExchange = 2097152, kPlayParts = 4194304 };
+                      kPlayStraight = 1048576, kPlayExchange = 2097152, kPlayParts = 4194304,
+                      kPlayShort = 8388608 };
     // The `nomerge` arm: every draw a hardware draw of its own for as long as
     // its turn lasts (MW2_NO_MERGE, for one comparison on one stretch of
     // play). Set between frames, on the ring consumer.

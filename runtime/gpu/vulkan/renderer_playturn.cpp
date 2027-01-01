@@ -27,6 +27,7 @@
 //   index    16-bit indices kept from frame to frame (MW2_INDEX_CACHE)
 //   big      the cull asks only draws of MW2_VIEW_CULL_BIG triangles or more
 //   wide     the write watch asked sixteen pages at a time (MW2_WATCH_WIDE)
+//   short    ranges of four to fifteen pages asked at once (MW2_WATCH_SHORT)
 //   trust    a texture read in the pages written not signed whole to find
 //            out whether it changed (MW2_TEXTURE_TRUST_WATCH)
 //   balance  the cull's least and the kept indices follow whichever of the
@@ -104,6 +105,7 @@ namespace vk::renderer::detail
             if (word == "index") return kPlayIndex;
             if (word == "big") return kPlayBig;
             if (word == "wide") return kPlayWide;
+            if (word == "short") return kPlayShort;
             if (word == "trust") return kPlayTrust;
             if (word == "balance") return kPlayBalance;
             if (word == "prepass") return kPlayPrepass;
@@ -148,7 +150,7 @@ namespace vk::renderer::detail
                     from = plus + 1;
                 }
                 if (known) t.arms.push_back(arm);
-                else if (!name.empty()) LOGW("renderer: MW2_PLAY_ARMS: %s is not base, cull, table, depth, post, all, outputs, live, window, lean, nomerge, destroy, index, big, wide, trust, balance, prepass, spin, small, guest, stream, straight, exchange or parts, joined by +", name.c_str());
+                else if (!name.empty()) LOGW("renderer: MW2_PLAY_ARMS: %s is not base, cull, table, depth, post, all, outputs, live, window, lean, nomerge, destroy, index, big, wide, short, trust, balance, prepass, spin, small, guest, stream, straight, exchange or parts, joined by +", name.c_str());
                 at = end + 1;
             }
             if (t.arms.empty()) { t.turn = 0; return; }
@@ -168,6 +170,7 @@ namespace vk::renderer::detail
             IndexCacheSet((arm.levers & kPlayIndex) != 0);
             ViewCullBig((arm.levers & kPlayBig) != 0);
             gpu::watch::Wide((arm.levers & kPlayWide) != 0);
+            gpu::watch::Short((arm.levers & kPlayShort) != 0);
             vk::textures::TrustWatch((arm.levers & kPlayTrust) != 0);
             // After the arm's own: a balance turn takes its side's.
             BalanceTurn((arm.levers & kPlayBalance) != 0);

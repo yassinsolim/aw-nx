@@ -7,6 +7,25 @@ port's changes, which this fork shares its runtime with, are in
 
 ## Unreleased
 
+- **The renderer's threads wake each other only when there is something to
+  wake for.** The compiler's library knows no Horizon call for a thread
+  waiting on a word, so its stand-in took a lock and a condition variable
+  shared by address, and a thread waiting for the recorder was woken at every
+  Vulkan call made until its own came. They wait on Horizon's own call now
+  (`runtime/word_wait.h`): the recorder wakes a waiting thread once, for the
+  call it waits for; a segment's boundary decided before the recorder is
+  there wakes nobody (`runtime/gpu/vulkan/segment_gate.h`); nor does a report
+  of the command stream that no thread of the title waits for. Nothing drawn
+  changes. On a PC, with the library's stand-in and 6,000 calls a frame that
+  the recorder is slower at than the renderer: 1,000 sleeps and wakes a frame
+  to 2. Built and linked for the Switch, **not run or measured on one yet**.
+
+- **A choice, off.** `MW2_WATCH_SHORT=1` has the write watch ask a range of
+  four to fifteen pages at once, where `MW2_WATCH_WIDE` leaves it to be asked
+  a page at a time (about 5% of the renderer's thread in Terminus). The
+  answers were the same over 400,000 made-up ranges under qemu-aarch64. Off
+  until a console has measured it: `short` is an arm of `MW2_PLAY_TURN`.
+
 - **Exo Zombies that cannot start says why, instead of opening the
   campaign.** With a Compatibility Pack missing or damaged, title update 17
   stops while Exo Zombies loads and asks for the campaign, and the launcher

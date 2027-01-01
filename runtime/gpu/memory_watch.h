@@ -100,6 +100,10 @@ namespace gpu::watch
     // Unwritten asks sixteen pages at a time where it asked one
     // (watch_wide.h has which sixteens). Ring consumer only.
     void Wide(bool on);
+    // MW2_WATCH_SHORT=1, or a `short` turn of MW2_PLAY_TURN: on the Switch, a
+    // range of four to fifteen pages, which Wide leaves to be asked a page at
+    // a time, is asked at once. Ring consumer only.
+    void Short(bool on);
     // Track for a reader whose copy is not worth making of pages the title
     // keeps writing -- a draw's vertex window kept from frame to frame: paced
     // as the shadow's copies are, and 0 while a page of the range waits.

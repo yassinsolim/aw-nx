@@ -106,6 +106,9 @@ namespace
     // MW2_WATCH_WIDE (gpu::watch::Wide): Unwritten asks sixteen pages at a
     // time. The ring consumer's alone.
     bool g_wide = false;
+    // MW2_WATCH_SHORT (gpu::watch::Short): a range of four to fifteen pages
+    // asked at once. The ring consumer's alone.
+    bool g_short = false;
 
     std::atomic<uint64_t> g_faults{ 0 }, g_bulkWrites{ 0 };
     std::atomic<uint64_t> g_protects{ 0 }, g_protectNanoseconds{ 0 };
@@ -289,6 +292,7 @@ void gpu::watch::Start(uint8_t* shadow, uint32_t bytes)
         g_shadow = nullptr;
         g_enabled.store(true, std::memory_order_release);
         g_wide = env::Flag("MW2_WATCH_WIDE");
+        g_short = env::Flag("MW2_WATCH_SHORT");
     }
     else
         LOGI("gpu: no memory watch (MW2_WATCH=0); readers hash what they read");
@@ -518,6 +522,7 @@ uint64_t gpu::watch::TrackSteady(uint32_t physical, uint32_t bytes, uint64_t (*c
 uint64_t gpu::watch::Stamp() { return g_stamp; }
 
 void gpu::watch::Wide(bool on) { g_wide = on; }
+void gpu::watch::Short(bool on) { g_short = on; }
 
 bool gpu::watch::Unwritten(uint32_t physical, uint32_t bytes, uint64_t since)
 {
@@ -534,27 +539,37 @@ bool gpu::watch::Unwritten(uint32_t physical, uint32_t bytes, uint64_t since)
     // street, most of it textures asked again at a segment's end. The pages
     // past a range's last whole sixteen are asked with the sixteen that end
     // at its last page (watch_wide.h): a texture's levels seldom end on one.
+    // The lanes of the sixteen pages from `at` that are not Watched or have
+    // a byte cleared.
+    const auto written = [](uint32_t at) {
+        // Read as sixteen bytes: a state is one byte and nothing more.
+        static_assert(sizeof(std::atomic<uint8_t>) == 1, "g_state is read sixteen states to a register");
+        const uint8x16_t state = vld1q_u8(reinterpret_cast<const uint8_t*>(&g_state[at]));
+        // The states before the dirty bytes, as StateOf's acquire has it.
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const uint8x16_t physicalBytes = vld1q_u8(mw2_dirty + kDirtyPhysical + at);
+        const uint8x16_t apertureBytes = vld1q_u8(mw2_dirty + kDirtyAperture + at);
+        uint8x16_t bad = vmvnq_u8(vceqq_u8(state, vdupq_n_u8(kWatched)));
+        bad = vorrq_u8(bad, vceqzq_u8(physicalBytes));
+        return vorrq_u8(bad, vceqzq_u8(apertureBytes));
+    };
     if (g_wide)
     {
-        const uint8x16_t watched = vdupq_n_u8(kWatched);
         const uint64x2_t stamp = vdupq_n_u64(since);
         q = wide::Walk(first, last, [&](uint32_t at) {
-            // Read as sixteen bytes: a state is one byte and nothing more.
-            static_assert(sizeof(std::atomic<uint8_t>) == 1, "g_state is read sixteen states to a register");
-            const uint8x16_t state = vld1q_u8(reinterpret_cast<const uint8_t*>(&g_state[at]));
-            // The states before the dirty bytes, as StateOf's acquire has it.
-            std::atomic_thread_fence(std::memory_order_acquire);
-            const uint8x16_t physicalBytes = vld1q_u8(mw2_dirty + kDirtyPhysical + at);
-            const uint8x16_t apertureBytes = vld1q_u8(mw2_dirty + kDirtyAperture + at);
-            uint8x16_t bad = vmvnq_u8(vceqq_u8(state, watched));
-            bad = vorrq_u8(bad, vceqzq_u8(physicalBytes));
-            bad = vorrq_u8(bad, vceqzq_u8(apertureBytes));
+            const uint8x16_t bad = written(at);
             if (g_latestArmed[at / 16] <= since && g_latestArmed[(at + 15) / 16] <= since) return !vmaxvq_u8(bad);
             uint64x2_t late = vcgtq_u64(vld1q_u64(&g_armedAt[at]), stamp);
             for (uint32_t k = 2; k < 16; k += 2) late = vorrq_u64(late, vcgtq_u64(vld1q_u64(&g_armedAt[at + k]), stamp));
             return !(vmaxvq_u8(bad) | vmaxvq_u32(vreinterpretq_u32_u64(late)));
         });
     }
+    // Fewer than sixteen: the pages past the range are read and not counted.
+    // Where either block of stamps has a later one, a page at a time below.
+    if (g_short && wide::Short(first, last, kPages) &&
+        g_latestArmed[first / 16] <= since && g_latestArmed[last / 16] <= since &&
+        !vmaxvq_u8(vandq_u8(written(first), vld1q_u8(wide::Lanes(last - first + 1)))))
+        return true;
 #endif
     for (; q <= last; q++)
         if (StateOf(q) != kWatched || g_armedAt[q] > since)
