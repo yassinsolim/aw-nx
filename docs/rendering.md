@@ -1017,6 +1017,13 @@ microseconds and the recorder is faster than that, so a recorder that spun
 until the next one never slept, and held a core; one that waited on the queue
 position itself woke at every call, because the wait spins first.
 
+A thread that waits for the recorder says which call it waits for, and sleeps
+until that one is made: the calls before it wake nobody (`WaitMade`, where the
+orders that keep a wake from being lost are). These sleeps are the system's own
+wait on an address (`runtime/word_wait.h`), not `std::atomic`'s: devkitA64's
+library knows no such call of Horizon's, and waits on a condition variable out
+of a table shared by address instead.
+
 Draws are made in runs. On the Adreno 740 the GPU pays about 5 us for every
 hardware draw whatever its size, and each entry of a
 `vkCmdDrawMultiIndexedEXT` is one, which is most of a frame of 6,600 draws.
@@ -1037,7 +1044,8 @@ A segment of the frame -- the draws between two points where the command
 processor reports work done -- has its texture uploads ahead of its draws,
 so it begins a command buffer when it has any. Whether it has is known at
 its end, so the boundary is a call that waits on the recorder for the
-consumer to say: nothing uploaded, and the segment's draws go on in the same
+consumer to say (`SegmentGate`, which wakes the recorder only if it is
+asleep there): nothing uploaded, and the segment's draws go on in the same
 buffer and rendering instance; something uploaded, and the buffer ends there
 and the segment's calls, queued for it, go into the next
 (`vk::record::Redirect`; `CloseSegment` in `renderer_frame.cpp` has the
