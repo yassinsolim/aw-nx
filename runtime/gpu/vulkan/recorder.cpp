@@ -35,6 +35,7 @@
 #include "../../hang_marks.h"
 #include "../../platform.h"
 #include "../../report.h"
+#include "../../word_wait.h"
 
 #include <atomic>
 #include <thread>
@@ -88,7 +89,7 @@ namespace
         uint64_t published = 0;     // `written` as last stored
         uint64_t madeSeen = 0;      // `made` as last read, which only grows
         uint64_t wokenFrom = ~0ull; // the sleep (its sleptAt) already woken for gathered calls
-        uint64_t roomWaits = 0, waits = 0;
+        uint64_t roomWaits = 0;
         alignas(64) std::atomic<uint64_t> written{ 0 };
         // Calls up to here are due now: a submission among them, or a thread
         // waiting for them. Only moves forward.
@@ -97,7 +98,11 @@ namespace
         std::atomic<bool> recorderAsleep{ false };
         std::atomic<uint64_t> sleptAt{ 0 };         // `made` when it went to sleep
         alignas(64) std::atomic<uint64_t> made{ 0 };
-        std::atomic<uint32_t> waiters{ 0 };         // threads waiting on `made`
+        // The least position a thread sleeps for, ~0 for none, and the word it
+        // sleeps on, which moves when `made` gets there.
+        std::atomic<uint64_t> wanted{ ~0ull };
+        std::atomic<uint32_t> reached{ 0 };
+        std::atomic<uint64_t> waits{ 0 };           // any thread's
         // The recorder's.
         alignas(64) bool stopping = false;
         std::atomic<uint64_t> calls{ 0 }, sleeps{ 0 };
@@ -136,7 +141,7 @@ namespace
                 {
                     q.sleeps.fetch_add(1, std::memory_order_relaxed);
                     hang::Set(hang::kRecorder, "asleep");
-                    q.wakes.wait(seen, std::memory_order_seq_cst);
+                    word::Wait(q.wakes, seen);
                 }
                 q.recorderAsleep.store(false, std::memory_order_relaxed);
                 continue;
@@ -154,7 +159,15 @@ namespace
                 at += header->bytes;
                 calls++;
                 q.made.store(at, std::memory_order_seq_cst);
-                if (q.waiters.load(std::memory_order_seq_cst)) q.made.notify_all();
+                // Only the call a thread sleeps for wakes it, not each one
+                // before it. One that asks after the exchange saw `made`, or
+                // sees `reached` moved and asks again (WaitMade).
+                if (at >= q.wanted.load(std::memory_order_seq_cst))
+                {
+                    q.wanted.store(~0ull, std::memory_order_seq_cst);
+                    q.reached.fetch_add(1, std::memory_order_seq_cst);
+                    word::WakeAll(q.reached);
+                }
             }
         }
         q.calls.store(calls, std::memory_order_relaxed);
@@ -169,7 +182,7 @@ namespace
     void Ring()
     {
         q.wakes.fetch_add(1, std::memory_order_seq_cst);
-        q.wakes.notify_one();
+        word::WakeOne(q.wakes);
     }
 
     // Everything published so far is due now, and a sleeping recorder is woken
@@ -211,14 +224,19 @@ namespace
             MW2_SPIN_HINT();
             if (q.made.load(std::memory_order_acquire) >= position) return;
         }
-        q.waiters.fetch_add(1, std::memory_order_seq_cst);
         for (;;)
         {
-            const uint64_t now = q.made.load(std::memory_order_seq_cst);
-            if (now >= position) break;
-            q.made.wait(now, std::memory_order_seq_cst);
+            // `reached` before asking, and `made` after: the recorder moves
+            // `made` before it looks at what is asked for, so it sees this or
+            // this sees it; and where it takes back what another thread asked
+            // for and this with it, `reached` has moved and the wait returns.
+            const uint32_t seen = q.reached.load(std::memory_order_seq_cst);
+            uint64_t least = q.wanted.load(std::memory_order_seq_cst);
+            while (position < least &&
+                   !q.wanted.compare_exchange_weak(least, position, std::memory_order_seq_cst)) {}
+            if (q.made.load(std::memory_order_seq_cst) >= position) return;
+            word::Wait(q.reached, seen);
         }
-        q.waiters.fetch_sub(1, std::memory_order_relaxed);
     }
 }
 
@@ -282,6 +300,7 @@ void vk::record::Start(void (*settle)())
     q.made.store(0);
     q.urgent.store(0);
     q.sleptAt.store(0);
+    q.wanted.store(~0ull);
     q.wokenFrom = ~0ull;
     q.stopping = false;
     detail::threaded = true;
@@ -322,7 +341,7 @@ void vk::record::WaitFor(uint64_t position)
 {
     if (Done(position)) return;
     if (detail::release) detail::release();
-    q.waits++;
+    q.waits.fetch_add(1, std::memory_order_relaxed);
     report::Timed spent(report::kRecorderWait);
     WaitMade(position);
 }
@@ -344,5 +363,5 @@ void vk::record::Report()
     LOGI("recorder: %llu calls made on its own thread; it slept %llu times; the consumer"
          " waited for it %llu times, %llu of them for room in the queue",
          (unsigned long long)calls, (unsigned long long)q.sleeps.load(),
-         (unsigned long long)(q.waits + q.roomWaits), (unsigned long long)q.roomWaits);
+         (unsigned long long)(q.waits.load() + q.roomWaits), (unsigned long long)q.roomWaits);
 }

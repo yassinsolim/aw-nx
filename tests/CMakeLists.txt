@@ -579,6 +579,52 @@ if(Threads_FOUND)
     target_link_libraries(decoder-pool-test PRIVATE Threads::Threads)
 endif()
 add_test(NAME decoder-pool COMMAND decoder-pool-test)
+
+# ---- the recorder's queue, its thread run for real ---------------------------
+# Every call is made once and in order, a sleeping recorder is woken by what is
+# due, and a thread waiting for a call is woken by that one
+# (runtime/gpu/vulkan/recorder.cpp, whose sleep is the system's own wait on an
+# address: runtime/word_wait.h). A lost wake is a wait for ever, which the
+# test's own watchdog fails. It calls nothing of Vulkan: the headers are enough.
+find_package(Threads REQUIRED)
+add_executable(recorder-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/recorder_test.cpp"
+    "${MW2_RUNTIME}/gpu/vulkan/recorder.cpp"
+    "${MW2_RUNTIME}/word_wait.cpp")
+target_compile_definitions(recorder-test PRIVATE MW2_HAVE_VULKAN=1)
+target_include_directories(recorder-test PRIVATE "${MW2_RUNTIME}" "${MW2_RUNTIME}/gpu/vulkan")
+target_link_libraries(recorder-test PRIVATE Threads::Threads)
+if(TARGET Vulkan::Headers)
+    target_link_libraries(recorder-test PRIVATE Vulkan::Headers)
+elseif(TARGET Vulkan::Vulkan)
+    target_include_directories(recorder-test PRIVATE
+        $<TARGET_PROPERTY:Vulkan::Vulkan,INTERFACE_INCLUDE_DIRECTORIES>)
+endif()
+add_test(NAME recorder COMMAND recorder-test)
+set_tests_properties(recorder PROPERTIES TIMEOUT 180)
+
+# ---- the boundaries the recorder waits at ------------------------------------
+# runtime/gpu/vulkan/segment_gate.h: the first decision stands, whichever
+# thread makes it, and the recorder is told it however late it comes.
+add_executable(segment-gate-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/segment_gate_test.cpp"
+    "${MW2_RUNTIME}/word_wait.cpp")
+target_include_directories(segment-gate-test PRIVATE "${MW2_RUNTIME}")
+target_link_libraries(segment-gate-test PRIVATE Threads::Threads)
+add_test(NAME segment-gate COMMAND segment-gate-test)
+set_tests_properties(segment-gate PROPERTIES TIMEOUT 120)
+
+# ---- D3D's wait for the command processor's reports --------------------------
+# runtime/gpu/arena.cpp: a report wakes whoever waits for it, though one that
+# nobody waits for wakes nobody, and a wait nothing ends is as long as asked.
+add_executable(arena-progress-test
+    "${CMAKE_CURRENT_SOURCE_DIR}/arena_progress_test.cpp"
+    "${MW2_RUNTIME}/gpu/arena.cpp")
+target_include_directories(arena-progress-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/stubs" "${MW2_RUNTIME}")
+target_link_libraries(arena-progress-test PRIVATE Threads::Threads)
+add_test(NAME arena-progress COMMAND arena-progress-test)
+set_tests_properties(arena-progress PROPERTIES TIMEOUT 120)
 if(WIN32)
     # The same rule the game is linked with: no C++ runtime beside the
     # executable. Without it a check that pulls in one more libstdc++ symbol

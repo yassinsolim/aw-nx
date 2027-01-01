@@ -30,6 +30,18 @@ namespace
     // looked under it either saw the report or is already asleep.
     std::mutex g_reportLock;
     std::condition_variable g_reported;
+    // Threads in a wait on it, under the lock. A report with nobody waiting
+    // wakes nobody: on Horizon the wake is a system call either way.
+    uint32_t g_waiting = 0;
+
+    template <typename Period, typename Done>
+    void AwaitReport(Period longest, Done done)
+    {
+        std::unique_lock held(g_reportLock);
+        g_waiting++;
+        g_reported.wait_for(held, longest, done);
+        g_waiting--;
+    }
 
     // D3D's own test in its wait: the low two bits of the position are the
     // sequence's, and the wait is over when they are the ones asked for, or
@@ -91,8 +103,9 @@ bool gpu::detail::ArenaProgress(uint32_t address, uint32_t value)
         g_havePosition = false;
     }
     WritePhysical(block, value);
-    { std::lock_guard held(g_reportLock); }
-    g_reported.notify_all();
+    bool waited;
+    { std::lock_guard held(g_reportLock); waited = g_waiting != 0; }
+    if (waited) g_reported.notify_all();
     return true;
 }
 
@@ -126,17 +139,14 @@ void gpu::AwaitArenaProgress(uint32_t block, uint32_t position, uint32_t sequenc
     // No longer than this asleep: the title's loop also watches a flag of
     // the device's and counts its own time-out, and takes over from here.
     constexpr auto kLongest = std::chrono::milliseconds(20);
-    std::unique_lock held(g_reportLock);
-    g_reported.wait_for(held, kLongest, [&] { return Reached(*current, position, sequence); });
+    AwaitReport(kLongest, [&] { return Reached(*current, position, sequence); });
 }
 
 void gpu::AwaitProgressChange(uint32_t block, uint32_t seen, uint32_t longestUs)
 {
     const be32* sequence = GuestPtr<be32>(block);
     if (uint32_t(*sequence) != seen) return;
-    std::unique_lock held(g_reportLock);
-    g_reported.wait_for(held, std::chrono::microseconds(longestUs),
-                        [&] { return uint32_t(*sequence) != seen; });
+    AwaitReport(std::chrono::microseconds(longestUs), [&] { return uint32_t(*sequence) != seen; });
 }
 
 uint32_t gpu::GetArenaSequence()

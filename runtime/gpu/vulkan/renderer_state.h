@@ -20,6 +20,7 @@
 #include "texture_answer.h"
 #include "pipeline.h"
 #include "recorder.h"
+#include "segment_gate.h"
 #include "shader_build.h"
 #include "shader_translator.h"
 #include "util.h"
@@ -481,7 +482,7 @@ namespace vk::renderer::detail
         // when none is pending; the buffer the segment's draws go into if it
         // is a split; how many of the slot's decisions the frame has used,
         // and how many boundaries were settled as joins.
-        std::atomic<uint32_t>* gate = nullptr;
+        SegmentGate* gate = nullptr;
         VkCommandBuffer gateNext = VK_NULL_HANDLE;
         uint32_t gatesUsed = 0;
         uint64_t segmentsJoined = 0;
